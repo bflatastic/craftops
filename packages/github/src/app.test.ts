@@ -1,0 +1,309 @@
+import { generateKeyPairSync } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import type { GitHubAppConfig } from './config';
+import { createGitHubApp, parseLinkedIssues } from './app';
+
+const { privateKey } = generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+});
+
+const TOKEN = 'ghs_fakeInstallationToken';
+const SHA = 'a'.repeat(40);
+const repo = { owner: 'acme', name: 'widgets' };
+const R = '/repos/acme/widgets';
+
+interface Call {
+  route: string;
+  url: URL;
+  body: any;
+  headers: Headers;
+}
+interface Reply {
+  status?: number;
+  body?: unknown;
+  headers?: Record<string, string>;
+}
+type Routes = Record<string, Reply | ((call: Call) => Reply)>;
+
+/** A GitHub App wired to an in-memory API: canned replies per "METHOD /path", 404 for everything else, every call recorded. */
+function setup(routes: Routes, config: Partial<GitHubAppConfig> = {}) {
+  const calls: Call[] = [];
+  const all: Routes = {
+    'POST /app/installations/7/access_tokens': { status: 201, body: { token: TOKEN, expires_at: '2099-01-01T00:00:00Z', permissions: {}, repository_selection: 'selected' } },
+    [`GET ${R}/installation`]: { body: { id: 7 } },
+    'GET /app': { body: { id: 1, slug: 'craftops-test' } },
+    ...routes,
+  };
+  const fakeFetch = async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const call: Call = { route: `${init?.method} ${url.pathname}`, url, body: init?.body ? JSON.parse(String(init.body)) : undefined, headers: new Headers(init?.headers) };
+    calls.push(call);
+    const route = all[call.route] ?? { status: 404, body: { message: 'Not Found' } };
+    const reply = typeof route === 'function' ? route(call) : route;
+    const isText = typeof reply.body === 'string';
+    const response = new Response(isText ? (reply.body as string) : JSON.stringify(reply.body), {
+      status: reply.status ?? 200,
+      headers: { 'content-type': isText ? 'application/vnd.github.diff; charset=utf-8' : 'application/json; charset=utf-8', ...reply.headers },
+    });
+    // octokit's paginator parses response.url, which a hand-built Response leaves empty
+    return Object.defineProperty(response, 'url', { value: url.href });
+  };
+  const github = createGitHubApp({ appId: '1', privateKey, webhookSecret: 'unused', fetch: fakeFetch as typeof fetch, ...config });
+  return { github, calls, count: (route: string) => calls.filter((call) => call.route === route).length };
+}
+
+const issue = (number: number, extra: Record<string, unknown> = {}) => ({
+  number,
+  title: `Item ${number}`,
+  body: `Body ${number}`,
+  html_url: `https://github.com/acme/widgets/issues/${number}`,
+  state: 'open',
+  user: { login: 'alice' },
+  author_association: 'MEMBER',
+  labels: [{ name: 'bug' }, 'good first issue'],
+  assignees: [{ login: 'bob' }],
+  milestone: { title: 'v1' },
+  updated_at: '2026-12-01T00:00:00Z',
+  ...extra,
+});
+
+const pull = (number: number, headRepo: { id: number; full_name: string } | null, extra: Record<string, unknown> = {}) => ({
+  number,
+  body: 'Fixes #1',
+  merged: false,
+  draft: true,
+  mergeable: null,
+  head: { ref: 'feature', sha: SHA, repo: headRepo },
+  base: { ref: 'main', sha: 'b'.repeat(40), repo: { id: 100, full_name: 'acme/widgets' } },
+  requested_reviewers: [{ login: 'carol' }],
+  ...extra,
+});
+
+describe('parseLinkedIssues', () => {
+  it('reads closing keywords for this repository only', () => {
+    const body = 'Fixes #12, closes ACME/Widgets#13 and resolved: #14.\nCloses other/repo#15. Fixes #12 again. See #16, prefixes #17, fix#18.';
+    expect(parseLinkedIssues(body, repo)).toEqual([12, 13, 14]);
+    expect(parseLinkedIssues(null, repo)).toEqual([]);
+  });
+});
+
+describe('work items', () => {
+  const routes: Routes = {
+    [`GET ${R}/issues`]: {
+      body: [
+        issue(1),
+        issue(2, { pull_request: {}, user: null, labels: [], assignees: null, milestone: null, body: null }),
+        issue(3, { pull_request: {}, state: 'closed' }),
+      ],
+    },
+    [`GET ${R}/pulls/2`]: { body: pull(2, { id: 100, full_name: 'acme/widgets' }) },
+    [`GET ${R}/pulls/3`]: { body: pull(3, { id: 200, full_name: 'mallory/widgets' }, { merged: true, draft: false, mergeable: true, body: 'closes #4', requested_reviewers: [] }) },
+  };
+
+  it('maps an issue, a same-repo PR and a fork PR from a single listing', async () => {
+    const { github, calls, count } = setup(routes);
+    const [plain, sameRepo, fork] = await github.listWorkItems(repo);
+
+    expect(plain).toEqual({
+      kind: 'issue',
+      number: 1,
+      title: 'Item 1',
+      body: 'Body 1',
+      url: 'https://github.com/acme/widgets/issues/1',
+      state: 'open',
+      merged: false,
+      draft: false,
+      author: 'alice',
+      authorAssociation: 'MEMBER',
+      labels: ['bug', 'good first issue'],
+      assignees: ['bob'],
+      milestone: 'v1',
+      updatedAt: '2026-12-01T00:00:00Z',
+      pr: null,
+    });
+    expect(sameRepo).toMatchObject({ kind: 'pull_request', number: 2, body: '', author: '', labels: [], assignees: [], milestone: null, draft: true, merged: false });
+    expect(sameRepo?.pr).toEqual({
+      headRef: 'feature',
+      headSha: SHA,
+      headRepo: 'acme/widgets',
+      baseRef: 'main',
+      baseSha: 'b'.repeat(40),
+      isFork: false,
+      mergeable: null,
+      linkedIssues: [1],
+      reviewRequested: ['carol'],
+    });
+    expect(fork).toMatchObject({ kind: 'pull_request', number: 3, state: 'closed', merged: true, draft: false });
+    expect(fork?.pr).toMatchObject({ headRepo: 'mallory/widgets', isFork: true, mergeable: true, linkedIssues: [4], reviewRequested: [] });
+
+    const listing = calls.find((call) => call.route === `GET ${R}/issues`);
+    expect(listing?.url.searchParams.get('state')).toBe('open');
+    expect(listing?.url.searchParams.has('since')).toBe(false);
+    expect(calls.filter((call) => call.route.startsWith(`GET ${R}/pulls/`))).toHaveLength(2);
+
+    // the installation lookup and its client are reused across calls
+    await github.listWorkItems(repo, '2026-12-01T00:00:00Z');
+    const incremental = calls.findLast((call) => call.route === `GET ${R}/issues`);
+    expect(incremental?.url.searchParams.get('state')).toBe('all');
+    expect(incremental?.url.searchParams.get('since')).toBe('2026-12-01T00:00:00Z');
+    expect(count(`GET ${R}/installation`)).toBe(1);
+    expect(count('POST /app/installations/7/access_tokens')).toBe(1);
+  });
+
+  it('treats a PR whose fork was deleted as a fork', async () => {
+    const { github } = setup({ [`GET ${R}/issues/2`]: { body: issue(2, { pull_request: {} }) }, [`GET ${R}/pulls/2`]: { body: pull(2, null) } });
+    expect((await github.getWorkItem(repo, 2))?.pr).toMatchObject({ headRepo: '', isFork: true });
+  });
+
+  it('returns null for a missing work item', async () => {
+    expect(await setup({}).github.getWorkItem(repo, 404)).toBeNull();
+  });
+});
+
+describe('getChecks', () => {
+  const run = (name: string, status: string, conclusion: string | null) => ({ name, status, conclusion, html_url: `https://ci.test/${name}`, details_url: null });
+  const routes: Routes = {
+    [`GET ${R}/commits/${SHA}/check-runs`]: {
+      body: { total_count: 4, check_runs: [run('build', 'completed', 'success'), run('lint', 'in_progress', null), run('e2e', 'completed', 'timed_out'), run('docs', 'completed', 'skipped')] },
+    },
+    [`GET ${R}/commits/${SHA}/status`]: {
+      body: {
+        state: 'pending',
+        sha: SHA,
+        total_count: 3,
+        url: 'https://api.github.com/status',
+        statuses: [
+          { context: 'deploy/preview', state: 'pending', target_url: null },
+          { context: 'legacy-ci', state: 'success', target_url: 'https://ci.test/legacy' },
+          { context: 'coverage', state: 'error', target_url: null },
+        ],
+      },
+    },
+    [`GET ${R}/commits/${SHA}/pulls`]: { body: [{ number: 2, base: { ref: 'main' } }] },
+    [`GET ${R}/branches/main`]: {
+      body: { name: 'main', protected: true, protection: { enabled: true, required_status_checks: { enforcement_level: 'non_admins', contexts: ['build'], checks: [{ context: 'legacy-ci', app_id: null }] } } },
+    },
+  };
+
+  it('combines check runs and commit statuses, marking the base branch required checks', async () => {
+    expect(await setup(routes).github.getChecks(repo, SHA)).toEqual([
+      { name: 'build', status: 'passed', required: true, url: 'https://ci.test/build' },
+      { name: 'lint', status: 'pending', required: false, url: 'https://ci.test/lint' },
+      { name: 'e2e', status: 'failed', required: false, url: 'https://ci.test/e2e' },
+      { name: 'docs', status: 'skipped', required: false, url: 'https://ci.test/docs' },
+      { name: 'deploy/preview', status: 'pending', required: false, url: null },
+      { name: 'legacy-ci', status: 'passed', required: true, url: 'https://ci.test/legacy' },
+      { name: 'coverage', status: 'failed', required: false, url: null },
+    ]);
+  });
+
+  it('never marks a check required when protection cannot be read', async () => {
+    const checks = await setup({ ...routes, [`GET ${R}/branches/main`]: { status: 403, body: { message: 'Resource not accessible by integration' } } }).github.getChecks(repo, SHA);
+    expect(checks).toHaveLength(7);
+    expect(checks.every((check) => !check.required)).toBe(true);
+  });
+});
+
+describe('reads', () => {
+  it('requests the diff media type', async () => {
+    const { github } = setup({
+      [`GET ${R}/pulls/2`]: ({ headers }) => (headers.get('accept')?.includes('diff') ? { body: 'diff --git a/x b/x\n' } : { status: 500, body: { message: 'expected the diff media type' } }),
+    });
+    expect(await github.getPullRequestDiff(repo, 2)).toBe('diff --git a/x b/x\n');
+  });
+
+  it('reports branch protection and fails closed when it cannot be read', async () => {
+    const { github } = setup({
+      [`GET ${R}/branches/main`]: { body: { name: 'main', protected: true } },
+      [`GET ${R}/branches/craftops/issue-1`]: { body: { name: 'craftops/issue-1', protected: false } },
+      [`GET ${R}/branches/secret`]: { status: 403, body: { message: 'Resource not accessible by integration' } },
+    });
+    expect(await github.isBranchProtected(repo, 'main')).toBe(true);
+    expect(await github.isBranchProtected(repo, 'craftops/issue-1')).toBe(false);
+    expect(await github.isBranchProtected(repo, 'does-not-exist')).toBe(false);
+    expect(await github.isBranchProtected(repo, 'secret')).toBe(true);
+  });
+
+  it('surfaces rate limits as GitHubRateLimitError instead of a protection answer or a retry', async () => {
+    const reset = String(Math.floor(Date.now() / 1000) + 120);
+    const { github, count } = setup({
+      [`GET ${R}/branches/main`]: { status: 403, body: { message: 'API rate limit exceeded' }, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': reset } },
+      [`GET ${R}/branches/busy`]: { status: 429, body: { message: 'You have exceeded a secondary rate limit' }, headers: { 'retry-after': '30' } },
+    });
+    const primary = await github.isBranchProtected(repo, 'main').catch((error: unknown) => error);
+    expect(primary).toMatchObject({ name: 'GitHubRateLimitError' });
+    expect((primary as { retryAfterMs: number }).retryAfterMs).toBeGreaterThan(100_000);
+    expect((primary as { retryAfterMs: number }).retryAfterMs).toBeLessThanOrEqual(120_000);
+
+    await expect(github.isBranchProtected(repo, 'busy')).rejects.toMatchObject({ name: 'GitHubRateLimitError', retryAfterMs: 30_000 });
+    expect(count(`GET ${R}/branches/busy`)).toBe(1);
+  });
+
+  it('lists the repositories of the configured installation', async () => {
+    const { github, count } = setup(
+      { 'GET /installation/repositories': { body: { total_count: 1, repositories: [{ name: 'widgets', owner: { login: 'acme' }, default_branch: 'main' }] } } },
+      { installationId: 7 },
+    );
+    expect(await github.listRepos()).toEqual([{ owner: 'acme', name: 'widgets', defaultBranch: 'main' }]);
+    expect(count(`GET ${R}/installation`)).toBe(0);
+  });
+
+  it('caches the bot login', async () => {
+    const { github, count } = setup({});
+    expect(await github.botLogin()).toBe('craftops-test[bot]');
+    expect(await github.botLogin()).toBe('craftops-test[bot]');
+    expect(count('GET /app')).toBe(1);
+  });
+
+  it('hands git a basic auth header and a URL without the token', async () => {
+    const { github } = setup({ [`GET ${R}`]: { body: { clone_url: 'https://github.com/acme/widgets.git' } } });
+    const access = await github.gitAccess(repo);
+    expect(access.url).toBe('https://github.com/acme/widgets.git');
+    expect(access.url).not.toContain(TOKEN);
+    expect(access.authHeader).toBe(`Authorization: Basic ${Buffer.from(`x-access-token:${TOKEN}`).toString('base64')}`);
+  });
+});
+
+describe('publication', () => {
+  it('finds an open PR by head branch', async () => {
+    const { github, calls } = setup({
+      [`GET ${R}/pulls`]: ({ url }) => ({ body: url.searchParams.get('head') === 'acme:craftops/issue-1' ? [{ number: 9, html_url: 'https://github.com/acme/widgets/pull/9', head: { sha: SHA } }] : [] }),
+    });
+    expect(await github.findOpenPrByHead(repo, 'craftops/issue-1')).toEqual({ number: 9, url: 'https://github.com/acme/widgets/pull/9', headSha: SHA });
+    expect(await github.findOpenPrByHead(repo, 'craftops/issue-2')).toBeNull();
+    expect(calls.at(-1)?.url.searchParams.get('state')).toBe('open');
+  });
+
+  it('always opens pull requests as drafts', async () => {
+    const { github, calls } = setup({ [`POST ${R}/pulls`]: { status: 201, body: { number: 9, html_url: 'https://github.com/acme/widgets/pull/9' } } });
+    const input = { head: 'craftops/issue-1', base: 'main', title: 'fix: thing', body: 'Fixes #1', draft: false };
+    expect(await github.createDraftPr(repo, input)).toEqual({ number: 9, url: 'https://github.com/acme/widgets/pull/9' });
+    expect(calls.at(-1)?.body).toEqual({ head: 'craftops/issue-1', base: 'main', title: 'fix: thing', body: 'Fixes #1', draft: true });
+  });
+
+  it('creates the marked comment once, then updates it', async () => {
+    const tag = '<!-- craftops:review -->';
+    // someone else quoting the marker must not be taken for the bot's comment
+    const comments = [{ id: 1, user: { login: 'mallory' }, body: `quoting ${tag}`, html_url: 'https://github.com/acme/widgets/pull/9#issuecomment-1' }];
+    const { github, count } = setup({
+      [`GET ${R}/issues/9/comments`]: () => ({ body: comments }),
+      [`POST ${R}/issues/9/comments`]: ({ body }) => {
+        const created = { id: 2, user: { login: 'craftops-test[bot]' }, body: body.body, html_url: 'https://github.com/acme/widgets/pull/9#issuecomment-2' };
+        comments.push(created);
+        return { status: 201, body: created };
+      },
+      [`PATCH ${R}/issues/comments/2`]: ({ body }) => ({ body: Object.assign(comments[1] as object, { body: body.body }) }),
+    });
+
+    const first = await github.upsertComment(repo, 9, { marker: 'craftops:review', body: 'first' });
+    const second = await github.upsertComment(repo, 9, { marker: 'craftops:review', body: 'second' });
+
+    expect(first).toEqual({ url: 'https://github.com/acme/widgets/pull/9#issuecomment-2' });
+    expect(second).toEqual(first);
+    expect(comments.map((comment) => comment.body)).toEqual([`quoting ${tag}`, `second\n\n${tag}`]);
+    expect(count(`POST ${R}/issues/9/comments`)).toBe(1);
+    expect(count(`PATCH ${R}/issues/comments/2`)).toBe(1);
+  });
+});
