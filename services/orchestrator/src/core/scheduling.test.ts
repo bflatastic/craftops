@@ -1,0 +1,477 @@
+import { describe, expect, it } from 'vitest';
+import type { AgentRunRequest, TriageOutput } from '@craftops/contracts';
+import { defaultOutput, workItemNumberOf } from '@craftops/test-fixtures';
+import type { FakeStep } from '@craftops/test-fixtures';
+import { REPO, USER, gate, harness, sleep } from './testing';
+import type { Harness } from './testing';
+
+/** worker exit grace + a little: after a run is stopped its task is not dispatched again before this */
+const GRACE = 9_000;
+const triage = (req: AgentRunRequest, over: Partial<TriageOutput>): FakeStep => ({ output: { ...defaultOutput(req), ...over } });
+const running = (h: Harness) => h.core.snapshot().runs.filter((r) => r.status === 'running');
+
+describe('concurrency limits', () => {
+  it('never runs more than two AI agents at once by default, counting triage and review', async () => {
+    const h = harness();
+    await h.enable();
+    for (const adapter of [h.claude, h.codex]) adapter.script = { triage: { delayMs: 4 }, implement: { delayMs: 6 }, review: { delayMs: 5 } };
+    let peak = 0;
+    h.core.onChange(() => (peak = Math.max(peak, h.core.snapshot().server.slots.aiActive)));
+    for (let i = 0; i < 6; i++) h.issue(`Task ${i + 1}`);
+    h.github.addPr(REPO, { title: 'Community fix', author: 'mika' });
+    await h.settle(200);
+
+    expect(h.tasks().map((t) => t.state).sort()).toEqual(['ready_for_merge', ...Array<string>(6).fill('waiting_ci')]);
+    expect(peak).toBe(2);
+    // both providers were busy at the same time at some point, and never more than two agents in total
+    expect(h.claude.maxActive).toBeLessThanOrEqual(2);
+    expect(h.claude.maxActive + h.codex.maxActive).toBeGreaterThanOrEqual(2);
+    expect(h.core.snapshot().server.slots).toMatchObject({ aiLimit: 2, aiActive: 0 });
+    await h.core.stop();
+  });
+
+  it('applies a raised limit from the policy, and explains why the rest are waiting', async () => {
+    const h = harness();
+    await h.enable();
+    const held = gate();
+    h.claude.script.triage = { until: held.promise };
+    for (let i = 0; i < 5; i++) h.issue(`Task ${i + 1}`);
+    await h.pump();
+    expect(running(h)).toHaveLength(2);
+    expect(h.tasks().filter((t) => t.stateReason === 'Waiting for a free agent slot (2 of 2 in use)')).toHaveLength(3);
+
+    h.policy('concurrency:\n  global: 4\n  perRepo: 4\n');
+    await h.pump();
+    expect(running(h)).toHaveLength(4);
+    expect(h.core.snapshot().server.slots).toMatchObject({ aiLimit: 4, aiActive: 4 });
+    held.open();
+    await h.settle(200);
+    expect(h.claude.maxActive).toBe(4);
+    await h.core.stop();
+  });
+
+  it('gives deterministic validation its own slot next to the two agents', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy('validation:\n  commands:\n    - { name: test, run: npm test }\n');
+    const held = gate();
+    // #1 gets through implementation; #2 and #3 then hold both agent slots
+    h.claude.script.implement = (req) => (workItemNumberOf(req) === 1 ? {} : { until: held.promise });
+    h.workspace.validationDelayMs = 400;
+    h.issue('First');
+    await h.pump(4);
+    h.issue('Second');
+    h.issue('Third');
+    const slots = () => h.core.snapshot().server.slots;
+    for (let i = 0; i < 60 && !(slots().validationActive === 1 && slots().aiActive === 2); i++) {
+      await h.core.tick();
+      await sleep(2);
+    }
+
+    expect(h.core.snapshot().server.slots).toEqual({ aiLimit: 2, aiActive: 2, validationLimit: 1, validationActive: 1 });
+    expect(running(h).map((r) => r.role).sort()).toEqual(['implement', 'implement', 'validate']);
+    held.open();
+    await h.settle(200);
+    await h.core.stop();
+  });
+
+  it('refuses a claim that would exceed the limit even when asked directly (the claim is transactional)', async () => {
+    const h = harness();
+    await h.enable();
+    const held = gate();
+    h.claude.script.triage = { until: held.promise };
+    for (let i = 0; i < 4; i++) h.issue(`Task ${i + 1}`);
+    // overlapping passes must not double-book a slot
+    await Promise.all([h.core.tick(), h.core.tick(), h.core.tick()]);
+    await h.pump();
+    expect(running(h)).toHaveLength(2);
+    expect(new Set(running(h).map((r) => r.taskId)).size).toBe(2);
+    held.open();
+    await h.settle(200);
+    await h.core.stop();
+  });
+});
+
+describe('scope locks', () => {
+  it('runs disjoint issues together, makes an overlapping one wait and name the holder, and lets it go once the holder is gone', async () => {
+    const h = harness();
+    await h.enable();
+    const held = gate();
+    h.claude.script.triage = (req) => triage(req, workItemNumberOf(req) === 3 ? { scope: ['src/issue-1/toolbar/'] } : {});
+    h.claude.script.implement = (req) => (workItemNumberOf(req) === 3 ? {} : { until: held.promise });
+    h.workspace.changes = ({ branch }) => (branch.includes('issue-3') ? ['src/issue-1/toolbar/button.ts'] : [`src/${/issue-\d+/.exec(branch)![0]}/index.ts`]);
+    h.issue('Canvas zoom');
+    h.issue('Export dialog');
+    h.issue('Toolbar button');
+    await h.pump(10);
+
+    expect([h.task(1).state, h.task(2).state]).toEqual(['implementing', 'implementing']);
+    expect(running(h).map((r) => r.role)).toEqual(['implement', 'implement']);
+    const waiting = h.detail(3);
+    expect(waiting.task.state).toBe('waiting_scope_lock');
+    expect(waiting.task.stateReason).toBe('Waiting for #1 "Canvas zoom" to release overlapping files');
+    expect(waiting.blockedByTaskIds).toEqual([h.task(1).id]);
+
+    // the holder keeps its files while its draft PR waits for a human: an overlapping PR would conflict with it
+    held.open();
+    await h.settle();
+    expect(h.task(1).state).toBe('waiting_ci');
+    expect(h.task(3).state).toBe('waiting_scope_lock');
+    expect(h.claude.calls.filter((c) => c.role === 'implement' && workItemNumberOf(c) === 3)).toHaveLength(0);
+
+    expect(h.core.taskAction(h.task(1).id, { action: 'cancel' }, USER).ok).toBe(true);
+    await h.settle();
+    expect(h.task(3).state).toBe('waiting_ci');
+    await h.core.stop();
+  });
+
+  it('parks a task whose real changes reach into files another task holds, keeps its work, and continues without redoing it', async () => {
+    const h = harness();
+    await h.enable();
+    const held = gate();
+    h.claude.script.implement = (req) => (workItemNumberOf(req) === 1 ? { until: held.promise } : {});
+    // triage expected #2 to stay in its own directory; it also edited a file inside #1's
+    h.workspace.changes = ({ branch }) => (branch.includes('issue-2') ? ['src/issue-2/index.ts', 'src/issue-1/shared.ts'] : ['src/issue-1/index.ts']);
+    h.issue('Holder');
+    h.issue('Wanderer');
+    await h.pump(10);
+
+    const parked = h.detail(2);
+    expect(parked.task.state).toBe('waiting_scope_lock');
+    expect(parked.task.stateReason).toBe('Waiting for #1 "Holder" to release src/issue-1/shared.ts');
+    expect(parked.task.scope).toEqual(['src/issue-2/', 'src/issue-1/shared.ts']);
+    expect(parked.blockedByTaskIds).toEqual([h.task(1).id]);
+    expect(parked.task.headSha).not.toBeNull();
+    expect(parked.changedFiles.map((f) => f.path)).toEqual(['src/issue-2/index.ts', 'src/issue-1/shared.ts']);
+
+    h.core.taskAction(h.task(1).id, { action: 'cancel' }, USER);
+    held.open();
+    await h.settle();
+    const done = h.task(2);
+    expect(done).toMatchObject({ state: 'waiting_ci', headSha: parked.task.headSha });
+    // the commit made before parking is the one that was validated, reviewed and published: the agent ran once
+    expect(h.claude.calls.filter((c) => c.role === 'implement' && workItemNumberOf(c) === 2)).toHaveLength(1);
+    await h.core.stop();
+  });
+
+  it('serialises tasks that touch a shared file from the coarse-lock list', async () => {
+    const h = harness();
+    await h.enable();
+    const held = gate();
+    h.claude.script.triage = (req) => triage(req, { scope: [`src/issue-${workItemNumberOf(req)}/`, 'package.json'] });
+    h.claude.script.implement = { until: held.promise };
+    h.issue('Bump a dependency');
+    h.issue('Add a script');
+    await h.pump(10);
+
+    expect(h.tasks().map((t) => t.state).sort()).toEqual(['implementing', 'waiting_scope_lock']);
+    held.open();
+    await h.settle();
+    await h.core.stop();
+  });
+});
+
+describe('dependencies', () => {
+  it('waits for a dependency to be merged, then starts', async () => {
+    const h = harness();
+    await h.enable();
+    h.claude.script.triage = (req) => triage(req, workItemNumberOf(req) === 2 ? { dependsOn: [1, 99] } : {});
+    h.issue('Extract geometry module');
+    h.issue('Lasso tool');
+    await h.settle();
+
+    const waiting = h.detail(2);
+    // #99 is not tracked, so it is not a dependency
+    expect(waiting.task).toMatchObject({ state: 'waiting_dependency', dependsOn: [h.task(1).id], stateReason: 'Waiting for #1 "Extract geometry module" to complete' });
+    expect(waiting.blockedByTaskIds).toEqual([h.task(1).id]);
+    expect(h.claude.calls.filter((c) => c.role === 'implement').map(workItemNumberOf)).toEqual([1]);
+
+    // merge-ready is not enough: the dependency has to be merged
+    const dep = h.task(1);
+    h.github.setChecks(REPO, dep.headSha!, [{ name: 'build' }]);
+    await h.settle();
+    expect(h.task(1).state).toBe('ready_for_merge');
+    expect(h.task(2).state).toBe('waiting_dependency');
+
+    h.github.merge(REPO, dep.prNumber!);
+    h.clock.advance(1000);
+    await h.settle();
+    expect(h.task(1).state).toBe('completed');
+    expect(h.task(2).state).toBe('waiting_ci');
+    await h.core.stop();
+  });
+
+  it('blocks a task whose dependency was cancelled, and never lets two tasks wait on each other', async () => {
+    const h = harness();
+    await h.enable();
+    const held = gate();
+    h.claude.script.triage = (req) => triage(req, { dependsOn: workItemNumberOf(req) === 1 ? [2] : [1] });
+    h.claude.script.implement = { until: held.promise };
+    h.issue('One');
+    h.issue('Two');
+    await h.pump(10);
+
+    // each named the other; only one of the two edges was kept
+    const [one, two] = [h.task(1), h.task(2)];
+    expect(one.dependsOn.length + two.dependsOn.length).toBe(1);
+    const [free, dependent] = one.dependsOn.length ? [two, one] : [one, two];
+    expect(h.task(dependent.number).state).toBe('waiting_dependency');
+
+    h.core.taskAction(free.id, { action: 'cancel' }, USER);
+    held.open();
+    await h.settle();
+    expect(h.task(dependent.number)).toMatchObject({ state: 'blocked', stateReason: `Dependency did not complete: #${free.number} "${free.title}" (cancelled)` });
+    await h.core.stop();
+  });
+});
+
+describe('budgets and rate limits', () => {
+  it('starts no new AI run once the daily budget is spent, and says so on the waiting tasks', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy('budgets:\n  dailyUsd: 0.015\n');
+    h.issue('One');
+    h.issue('Two');
+    await h.settle();
+
+    // two triage runs at $0.01 each crossed the cap
+    expect(h.core.snapshot().usage).toMatchObject({ todayUsd: 0.02, dailyLimitUsd: 0.015 });
+    expect(h.claude.calls.map((c) => c.role)).toEqual(['triage', 'triage']);
+    for (const task of h.tasks()) expect(task).toMatchObject({ state: 'queued', stateReason: 'Daily budget reached ($0.02 of $0.01)' });
+
+    // a new day: the budget is available again, until it is spent again
+    h.clock.advance(24 * 3600_000);
+    await h.settle();
+    expect(h.claude.calls.filter((c) => c.role === 'implement')).toHaveLength(2);
+    expect(h.codex.calls).toEqual([]);
+    for (const task of h.tasks()) expect(task).toMatchObject({ state: 'reviewing', stateReason: 'Daily budget reached ($0.02 of $0.01)' });
+    await h.core.stop();
+  });
+
+  it('parks a task that reaches its own budget', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy('budgets:\n  perTaskUsd: 0.015\n');
+    const number = h.issue('Expensive');
+    await h.settle();
+
+    expect(h.task(number)).toMatchObject({ state: 'blocked', stateReason: 'Task budget reached ($0.02 of $0.01)', usage: { costUsd: 0.02 } });
+    expect(h.codex.calls).toEqual([]);
+    // the remaining budget was passed down as the run's cost limit
+    const { limits } = h.claude.calls.find((c) => c.role === 'implement')!;
+    expect(limits).toMatchObject({ maxTurns: 60, timeoutMs: 30 * 60_000 });
+    expect(limits.maxCostUsd).toBeCloseTo(0.005);
+    await h.core.stop();
+  });
+
+  it('backs a rate-limited provider off while the other keeps working, without consuming attempts', async () => {
+    const h = harness();
+    await h.enable();
+    h.claude.script.implement = [{ fail: { failureClass: 'rate_limit', retryAfterMs: 300_000 }, sessionRef: 'kept-session' }, {}];
+    const issue = h.issue('Implement me');
+    await h.settle();
+    const other = h.issue('Me too');
+    const pr = h.github.addPr(REPO, { title: 'Community fix', author: 'mika' });
+    await h.settle();
+
+    // fresh implementation: nothing to lose, so it goes back through the queue; the reason is visible
+    const limited = h.task(issue);
+    expect(limited).toMatchObject({ state: 'rate_limited', attempts: 0 });
+    expect(limited.stateReason).toMatch(/^Claude is rate limited; retrying after \d\d:\d\d UTC$/);
+    expect(h.detail(issue).runs[0]).toMatchObject({ status: 'failed', failureClass: 'rate_limit' });
+    // the other claude task is held back too, with the scheduler's explanation; codex kept working
+    expect(h.task(other)).toMatchObject({ state: 'discovered', stateReason: 'claude is rate limited for another 5 min' });
+    expect(h.claude.calls.filter((c) => c.role === 'triage')).toHaveLength(1);
+    expect(h.task(pr.number, 'pr_review').state).toBe('ready_for_merge');
+    expect(h.claude.calls.filter((c) => c.role === 'implement')).toHaveLength(1);
+
+    // nothing is retried inside the window
+    h.clock.advance(299_000);
+    await h.settle();
+    expect(h.claude.calls.filter((c) => c.role === 'implement')).toHaveLength(1);
+
+    h.clock.advance(2_000);
+    await h.settle();
+    expect(h.task(issue).state).toBe('waiting_ci');
+    expect(h.task(other).state).toBe('waiting_ci');
+    expect(h.claude.calls.filter((c) => c.role === 'implement' && workItemNumberOf(c) === issue)[1]!.resumeSession).toBe('kept-session');
+    await h.core.stop();
+  });
+
+  it('keeps a task in its stage when the limit hits after work exists, and re-dispatches that stage later', async () => {
+    const h = harness();
+    await h.enable();
+    h.codex.script.review = [{ fail: { failureClass: 'quota' } }, {}];
+    const number = h.issue('Review me');
+    await h.settle();
+
+    const waiting = h.task(number);
+    expect(waiting).toMatchObject({ state: 'reviewing', attempts: 0 });
+    expect(waiting.stateReason).toMatch(/^Codex quota is used up; retrying after/);
+    // no hint from the provider: the first backoff is the configured base (30 s)
+    h.clock.advance(29_000);
+    await h.settle();
+    expect(h.codex.calls).toHaveLength(1);
+    h.clock.advance(2_000);
+    await h.settle();
+    expect(h.task(number)).toMatchObject({ state: 'waiting_ci', headSha: waiting.headSha });
+    expect(h.claude.calls.filter((c) => c.role === 'implement')).toHaveLength(1);
+    await h.core.stop();
+  });
+
+  it('retries a failing provider with growing backoff and gives up after the attempt budget: no retry storm', async () => {
+    const h = harness();
+    await h.enable();
+    h.claude.script.implement = { fail: { failureClass: 'provider_error', detail: 'upstream 502' } };
+    const number = h.issue('Unlucky');
+    const implementCalls = () => h.claude.calls.filter((c) => c.role === 'implement').length;
+    await h.settle();
+
+    expect(h.task(number)).toMatchObject({ state: 'implementing', attempts: 1, stateReason: 'Attempt 1 of 3 failed: upstream 502. It will be retried.' });
+    for (let i = 0; i < 5; i++) await h.round();
+    expect(implementCalls()).toBe(1);
+
+    h.clock.advance(30_000);
+    await h.settle();
+    expect(h.task(number).attempts).toBe(2);
+    expect(implementCalls()).toBe(2);
+    // the second wait is longer than the first
+    h.clock.advance(30_000);
+    await h.settle();
+    expect(implementCalls()).toBe(2);
+    h.clock.advance(30_000);
+    await h.settle();
+
+    expect(implementCalls()).toBe(3);
+    expect(h.task(number)).toMatchObject({ state: 'failed', attempts: 3, stateReason: 'Gave up after 3 attempts: upstream 502' });
+    h.clock.advance(3600_000);
+    await h.settle();
+    expect(implementCalls()).toBe(3);
+    await h.core.stop();
+  });
+
+  it('parks the task when the provider rejects the credentials or a run hits its turn limit', async () => {
+    const h = harness();
+    await h.enable();
+    h.claude.script.triage = (req) => ({ fail: workItemNumberOf(req) === 1 ? { failureClass: 'auth' } : { failureClass: 'budget', detail: 'turn limit of 60 reached' } });
+    h.issue('One');
+    h.issue('Two');
+    await h.settle();
+
+    expect(h.task(1)).toMatchObject({ state: 'blocked', stateReason: 'Claude credentials rejected — check provider settings', attempts: 0 });
+    expect(h.task(2)).toMatchObject({ state: 'blocked', stateReason: 'The triage run stopped at its limit (turn limit of 60 reached) — needs human review' });
+    await h.core.stop();
+  });
+});
+
+describe('operator controls', () => {
+  it('global pause stops running agents and all dispatch, keeps tasks in place, and resume continues', async () => {
+    const h = harness();
+    await h.enable();
+    const held = gate();
+    h.claude.script.implement = [{ until: held.promise }, { until: held.promise }, {}];
+    h.issue('One');
+    h.issue('Two');
+    h.issue('Three');
+    await h.pump(10);
+    expect(running(h)).toHaveLength(2);
+    const before = h.tasks().map((t) => [t.number, t.state, t.attempts]);
+
+    const status = h.core.setPaused(true, 'Investigating', USER);
+    expect(status).toMatchObject({ paused: true, pausedReason: 'Investigating', slots: { aiActive: 0 } });
+    await h.core.idle();
+    expect(running(h)).toEqual([]);
+    expect(h.core.snapshot().runs.filter((r) => r.role === 'implement').map((r) => [r.status, r.failureClass])).toEqual([['cancelled', 'cancelled'], ['cancelled', 'cancelled']]);
+    // tasks stay where they were and no attempt was spent
+    expect(h.tasks().map((t) => [t.number, t.state, t.attempts])).toEqual(before);
+
+    h.clock.advance(GRACE);
+    for (let i = 0; i < 5; i++) await h.round();
+    expect(running(h)).toEqual([]);
+    expect(h.claude.calls.filter((c) => c.role === 'implement')).toHaveLength(2);
+
+    expect(h.core.setPaused(false, null, USER)).toMatchObject({ paused: false, pausedReason: null });
+    held.open();
+    await h.settle();
+    expect(h.tasks().map((t) => t.state)).toEqual(['waiting_ci', 'waiting_ci', 'waiting_ci']);
+    expect(h.eventTypes()).toEqual(expect.arrayContaining(['server.paused', 'server.resumed']));
+    const paused = h.core.events({ type: 'server.paused', limit: 1 })[0]!;
+    expect(paused).toMatchObject({ actor: USER, level: 'warn' });
+    await h.core.stop();
+  });
+
+  it('remembers the pause across a restart', async () => {
+    const h = harness({ core: { startPaused: true } });
+    expect(h.core.snapshot().server.paused).toBe(true);
+    await h.enable();
+    h.issue('One');
+    await h.settle();
+    // discovery still happens; nothing is dispatched
+    expect(h.tasks().map((t) => t.state)).toEqual(['discovered']);
+    expect(h.claude.calls).toEqual([]);
+    await h.core.stop();
+  });
+
+  it('pauses, resumes, cancels, retries and reprioritises tasks, and refuses what is not legal in plain language', async () => {
+    const h = harness();
+    await h.enable();
+    const held = gate();
+    h.claude.script.implement = [{ until: held.promise }, {}];
+    const number = h.issue('Work');
+    await h.pump(8);
+    const id = h.task(number).id;
+    const act = (action: Parameters<typeof h.core.taskAction>[1]) => h.core.taskAction(id, action, USER);
+    expect(h.task(number).state).toBe('implementing');
+
+    // pause aborts the run; the task remembers where it was
+    expect(act({ action: 'pause' })).toEqual({ taskId: id, ok: true, error: null });
+    await h.core.idle();
+    expect(h.task(number)).toMatchObject({ state: 'paused', pausedFrom: 'implementing', attempts: 0 });
+    expect(h.detail(number).runs[0]).toMatchObject({ role: 'implement', status: 'cancelled' });
+    expect(act({ action: 'pause' })).toEqual({ taskId: id, ok: false, error: 'Task is already paused' });
+    expect(act({ action: 'retry' })).toEqual({ taskId: id, ok: false, error: 'Only failed or blocked tasks can be retried; this task is paused' });
+    h.clock.advance(GRACE);
+    await h.settle();
+    expect(h.task(number).state).toBe('paused');
+
+    // resume goes back through the queue (the run is gone), then the work continues
+    expect(act({ action: 'resume' }).ok).toBe(true);
+    expect(h.task(number)).toMatchObject({ state: 'queued', pausedFrom: null });
+    expect(act({ action: 'resume' })).toEqual({ taskId: id, ok: false, error: 'Task is not paused' });
+    expect(act({ action: 'reprioritize', priority: 0 }).ok).toBe(true);
+    expect(h.task(number).priority).toBe(0);
+    held.open();
+    await h.settle();
+    expect(h.task(number).state).toBe('waiting_ci');
+
+    // cancel releases the files and removes the worktree
+    expect(act({ action: 'cancel' }).ok).toBe(true);
+    await h.core.idle();
+    expect(h.task(number).state).toBe('cancelled');
+    expect(h.workspace.removed).toEqual([id]);
+    for (const action of ['cancel', 'pause', 'resume', 'retry'] as const) expect(act({ action }).ok).toBe(false);
+    expect(act({ action: 'cancel' }).error).toBe('Task is already cancelled');
+    expect(act({ action: 'reprioritize', priority: 1 }).error).toBe('Task is already cancelled');
+    expect(h.core.taskAction('missing', { action: 'pause' }, USER)).toEqual({ taskId: 'missing', ok: false, error: 'Task not found' });
+    // every action is on the audit trail with its actor
+    expect(h.detail(number).timeline.filter((e) => e.actor.kind === 'user').map((e) => (e.type === 'task.transition' ? e.data.to : e.type))).toEqual(['paused', 'queued', 'task.reprioritized', 'cancelled']);
+    await h.core.stop();
+  });
+
+  it('retry gives a failed task a fresh attempt budget and clears its backoff', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy('retries:\n  maxAttempts: 1\n');
+    h.claude.script.implement = [{ fail: { failureClass: 'timeout' } }, {}];
+    const number = h.issue('Flaky');
+    await h.settle();
+    expect(h.task(number)).toMatchObject({ state: 'failed', attempts: 1 });
+    expect(h.detail(number).runs[0]).toMatchObject({ status: 'timeout', failureClass: 'timeout' });
+
+    expect(h.core.taskAction(h.task(number).id, { action: 'retry' }, USER).ok).toBe(true);
+    expect(h.task(number)).toMatchObject({ state: 'queued', attempts: 0 });
+    await h.settle();
+    expect(h.task(number).state).toBe('waiting_ci');
+    await h.core.stop();
+  });
+});

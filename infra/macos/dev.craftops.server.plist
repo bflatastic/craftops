@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  CraftOps server as a per-user launchd agent.
+  UNVERIFIED: written on a Windows host; never loaded by launchd. Check with `plutil -lint` before use.
+
+  Replace /Users/YOU and the node path, copy to ~/Library/LaunchAgents/, then:
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.craftops.server.plist
+  launchd does not read env files: add the variables from infra/env.example to EnvironmentVariables below.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.craftops.server</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/node</string>
+    <string>/Users/YOU/craftops/services/orchestrator/dist/craftops-server.mjs</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/Users/YOU/craftops</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>CRAFTOPS_MODE</key>
+    <string>demo</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>/Users/YOU/Library/Logs/craftops-server.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/YOU/Library/Logs/craftops-server.log</string>
+</dict>
+</plist>

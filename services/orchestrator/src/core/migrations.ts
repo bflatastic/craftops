@@ -1,0 +1,68 @@
+/** Append-only (see ../db `migrate`). Column names are the snake_case of the contract field names. */
+export const MIGRATIONS: readonly string[] = [
+  `
+  CREATE TABLE meta ("key" TEXT PRIMARY KEY, "value" TEXT NOT NULL);
+
+  CREATE TABLE repos (
+    id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, default_branch TEXT NOT NULL, enabled INTEGER NOT NULL, mode TEXT NOT NULL,
+    priority INTEGER NOT NULL, policy_override TEXT, health TEXT NOT NULL, health_detail TEXT, last_synced_at TEXT,
+    UNIQUE (owner, name)
+  );
+
+  CREATE TABLE tasks (
+    id TEXT PRIMARY KEY, repo_id TEXT NOT NULL REFERENCES repos(id), kind TEXT NOT NULL, number INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL,
+    author TEXT NOT NULL, contributor_owned INTEGER NOT NULL, labels TEXT NOT NULL, state TEXT NOT NULL, state_reason TEXT, paused_from TEXT,
+    priority INTEGER NOT NULL, complexity TEXT, scope TEXT NOT NULL, depends_on TEXT NOT NULL, "plan" TEXT, base_ref TEXT, base_sha TEXT, branch TEXT,
+    head_sha TEXT, validated_sha TEXT, reviewed_sha TEXT, review_verdict TEXT, pr_number INTEGER, pr_url TEXT, revision INTEGER NOT NULL,
+    attempts INTEGER NOT NULL, usage TEXT NOT NULL, policy_version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, version INTEGER NOT NULL,
+    UNIQUE (repo_id, kind, number)
+  );
+  CREATE INDEX tasks_state ON tasks (state);
+
+  CREATE TABLE runs (
+    id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), repo_id TEXT NOT NULL, role TEXT NOT NULL, stage TEXT NOT NULL, provider TEXT NOT NULL,
+    model TEXT, status TEXT NOT NULL, failure_class TEXT, failure_detail TEXT, sha TEXT, fencing_token INTEGER NOT NULL, session_ref TEXT,
+    last_activity TEXT, usage TEXT NOT NULL, started_at TEXT NOT NULL, heartbeat_at TEXT NOT NULL, ended_at TEXT
+  );
+  CREATE INDEX runs_task ON runs (task_id);
+  CREATE INDEX runs_status ON runs (status);
+  CREATE INDEX runs_started ON runs (started_at);
+
+  CREATE TABLE checks (
+    id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), sha TEXT NOT NULL, name TEXT NOT NULL, source TEXT NOT NULL, required INTEGER NOT NULL,
+    status TEXT NOT NULL, command TEXT, duration_ms REAL, output_tail TEXT, url TEXT, finished_at TEXT
+  );
+  CREATE INDEX checks_task ON checks (task_id);
+
+  CREATE TABLE findings (
+    id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), run_id TEXT NOT NULL, sha TEXT NOT NULL, severity TEXT NOT NULL, file TEXT, line INTEGER,
+    title TEXT NOT NULL, rationale TEXT NOT NULL, suggestion TEXT, status TEXT NOT NULL
+  );
+  CREATE INDEX findings_task ON findings (task_id);
+
+  CREATE TABLE events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, ts TEXT NOT NULL, type TEXT NOT NULL, level TEXT NOT NULL, repo_id TEXT, task_id TEXT, run_id TEXT,
+    actor TEXT NOT NULL, message TEXT NOT NULL, data TEXT NOT NULL, correlation_id TEXT
+  );
+  CREATE INDEX events_task ON events (task_id, seq);
+
+  CREATE TABLE locks (task_id TEXT NOT NULL REFERENCES tasks(id), repo_id TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (task_id, path));
+
+  CREATE TABLE policy_versions (
+    repo_id TEXT, version INTEGER NOT NULL, yaml TEXT NOT NULL, workflow_md TEXT, author TEXT NOT NULL, note TEXT, created_at TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX policy_versions_key ON policy_versions (COALESCE(repo_id, ''), version);
+
+  CREATE TABLE artifacts (task_id TEXT PRIMARY KEY REFERENCES tasks(id), diff TEXT, changed_files TEXT NOT NULL DEFAULT '[]', log_tail TEXT NOT NULL DEFAULT '[]');
+
+  CREATE TABLE publications (
+    task_id TEXT NOT NULL REFERENCES tasks(id), operation TEXT NOT NULL, head_sha TEXT NOT NULL, status TEXT NOT NULL, pr_number INTEGER, pr_url TEXT,
+    created_at TEXT NOT NULL, UNIQUE (task_id, operation, head_sha)
+  );
+
+  CREATE TABLE webhook_deliveries (delivery_id TEXT PRIMARY KEY, received_at TEXT NOT NULL);
+
+  -- kind: 'provider' (key = provider) or 'task' (key = task id); until = epoch ms
+  CREATE TABLE backoffs (kind TEXT NOT NULL, "key" TEXT NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (kind, "key"));
+  `,
+];
