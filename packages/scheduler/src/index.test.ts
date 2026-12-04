@@ -1,0 +1,376 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_POLICY, Policy, ZERO_USAGE, canTransition } from '@craftops/contracts';
+import type { Repo, Run, SchedulerDecision, SchedulerInput, Task } from '@craftops/contracts';
+import { backoffMs, planDispatch, scopesOverlap } from './index';
+
+const NOW = Date.UTC(2026, 0, 15, 12);
+const MIN = 60_000;
+
+let seq = 0;
+const task = (over: Partial<Task> = {}): Task => {
+  const n = ++seq;
+  return {
+    id: `t${n}`, repoId: 'r1', kind: 'issue', number: n, title: `Task ${n}`, url: '', author: 'alice', contributorOwned: false, labels: [],
+    state: 'queued', stateReason: null, pausedFrom: null, priority: 2, complexity: null, scope: [`area${n}/`], dependsOn: [], plan: null,
+    baseRef: null, baseSha: null, branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null,
+    revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: 1, createdAt: new Date(NOW - 1e9 + n * 1000).toISOString(), updatedAt: '', version: 1,
+    ...over,
+  };
+};
+const repo = (over: Partial<Repo> = {}): Repo => ({
+  id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null,
+  ...over,
+});
+const run = (over: Partial<Run> = {}): Run => ({
+  id: `run${++seq}`, taskId: `other${seq}`, repoId: 'r1', role: 'implement', stage: 'implementing', provider: 'claude', model: 'm', status: 'running', failureClass: null, failureDetail: null,
+  sha: null, fencingToken: 1, sessionRef: null, lastActivity: null, usage: ZERO_USAGE, startedAt: '', heartbeatAt: '', endedAt: null,
+  ...over,
+});
+const policy = (over: unknown = {}) => Policy.parse(over);
+const roomy = policy({ concurrency: { global: 8, perRepo: 8, validation: 4 } });
+const plan = (over: Partial<SchedulerInput>) =>
+  planDispatch({
+    now: NOW, paused: false, tasks: [], repos: [repo()], activeRuns: [], locks: [], policies: {}, globalPolicy: DEFAULT_POLICY,
+    spend: { todayUsd: 0, monthUsd: 0 }, providerBackoffUntil: {}, taskNotBefore: {},
+    ...over,
+  });
+const of = (decisions: SchedulerDecision[], t: Task) => decisions.find((d) => d.taskId === t.id);
+const starts = (decisions: SchedulerDecision[]) => decisions.filter((d) => d.type === 'start');
+
+describe('scopesOverlap', () => {
+  it('uses path-prefix semantics in both directions', () => {
+    expect(scopesOverlap(['src/canvas/'], ['src/canvas/tools/x.ts'])).toBe(true);
+    expect(scopesOverlap(['src/canvas/tools/x.ts'], ['src/canvas/'])).toBe(true);
+    expect(scopesOverlap(['src/canvas'], ['src/canvas/tools/'])).toBe(true);
+    expect(scopesOverlap(['package.json'], ['docs/', 'package.json'])).toBe(true);
+  });
+  it('does not treat a shared name prefix as a shared directory', () => {
+    expect(scopesOverlap(['src/can'], ['src/canvas/'])).toBe(false);
+    expect(scopesOverlap(['src/api/'], ['src/canvas/'])).toBe(false);
+    expect(scopesOverlap(['package.json'], ['package.json5'])).toBe(false);
+  });
+  it('normalises backslashes and a leading ./', () => {
+    expect(scopesOverlap(['.\\src\\canvas\\'], ['./src/canvas/tools/x.ts'])).toBe(true);
+    expect(scopesOverlap(['./'], ['anything/at/all.ts'])).toBe(true);
+    expect(scopesOverlap(['.github/'], ['github/'])).toBe(false);
+  });
+  it('treats "*" as the whole repository and an empty scope as nothing', () => {
+    expect(scopesOverlap(['*'], ['docs/readme.md'])).toBe(true);
+    expect(scopesOverlap(['docs/readme.md'], ['*'])).toBe(true);
+    expect(scopesOverlap([], ['*'])).toBe(false);
+    expect(scopesOverlap(['*'], [])).toBe(false);
+  });
+});
+
+describe('backoffMs', () => {
+  it('doubles per attempt, is capped and deterministic', () => {
+    expect([1, 2, 3, 4].map((a) => backoffMs(a, 30, 1800))).toEqual([30_000, 60_000, 120_000, 240_000]);
+    expect(backoffMs(7, 30, 1800)).toBe(1_800_000);
+    expect(backoffMs(5000, 30, 1800)).toBe(1_800_000);
+    expect(backoffMs(0, 30, 1800)).toBe(30_000);
+  });
+});
+
+describe('planDispatch: slots', () => {
+  it('returns nothing while paused', () => {
+    expect(plan({ paused: true, tasks: [task(), task({ state: 'triaged' })] })).toEqual([]);
+  });
+
+  it('starts at most 2 AI runs by default', () => {
+    const tasks = [task({ state: 'discovered' }), task({ state: 'discovered' }), task({ state: 'discovered' })];
+    const decisions = plan({ tasks });
+    expect(starts(decisions)).toHaveLength(2);
+    expect(of(decisions, tasks[2]!)).toEqual({ type: 'explain', taskId: tasks[2]!.id, reason: 'Waiting for a free agent slot (2 of 2 in use)' });
+  });
+
+  it('counts running triage and review against the AI limit', () => {
+    const t = task();
+    const activeRuns = [run({ role: 'triage', stage: 'discovered' }), run({ role: 'review', stage: 'reviewing', provider: 'codex' })];
+    expect(plan({ tasks: [t], activeRuns })).toEqual([{ type: 'explain', taskId: t.id, reason: 'Waiting for a free agent slot (2 of 2 in use)' }]);
+  });
+
+  it('honours the per-repository limit of the repo policy', () => {
+    const [a, b, c] = [task(), task(), task({ repoId: 'r2' })];
+    const decisions = plan({
+      tasks: [a, b, c],
+      repos: [repo(), repo({ id: 'r2', name: 'site' })],
+      globalPolicy: roomy,
+      policies: { r1: policy({ concurrency: { perRepo: 1 } }), r2: roomy },
+    });
+    expect(of(decisions, a)?.type).toBe('start');
+    expect(of(decisions, b)).toMatchObject({ type: 'explain', reason: 'Waiting for a free agent slot in acme/app (1 of 1 in use)' });
+    expect(of(decisions, c)?.type).toBe('start');
+  });
+
+  it('honours a per-provider limit without holding back other providers', () => {
+    const limited = policy({ concurrency: { global: 8, perRepo: 8, perProvider: { claude: 1 } } });
+    const [a, b, review] = [task(), task(), task({ state: 'reviewing' })];
+    const decisions = plan({ tasks: [a, b, review], globalPolicy: limited, policies: { r1: limited } });
+    expect(of(decisions, review)).toMatchObject({ type: 'start', provider: 'codex' });
+    expect(of(decisions, a)).toMatchObject({ type: 'start', provider: 'claude' });
+    expect(of(decisions, b)).toMatchObject({ type: 'explain', reason: 'Waiting for a free claude slot (1 of 1 in use)' });
+  });
+
+  it('keeps the validation limit independent of AI slots', () => {
+    const [pr1, pr2] = [task({ kind: 'pr_review' }), task({ kind: 'pr_review' })];
+    const busy = [run(), run()];
+    const decisions = plan({ tasks: [pr1, pr2], activeRuns: busy });
+    expect(of(decisions, pr1)).toEqual({ type: 'start', taskId: pr1.id, stage: 'validating', role: 'validate', provider: 'none', model: null, lockPaths: [] });
+    expect(of(decisions, pr2)).toMatchObject({ type: 'explain', reason: 'Waiting for a free validation slot (1 of 1 in use)' });
+
+    const issues = [task(), task()];
+    const validating = [run({ role: 'validate', stage: 'validating', provider: 'none', model: null })];
+    expect(starts(plan({ tasks: issues, activeRuns: validating }))).toHaveLength(2);
+  });
+});
+
+describe('planDispatch: scope locks', () => {
+  it('starts disjoint issues together and parks an overlapping third behind the named blocker', () => {
+    const a = task({ scope: ['src/canvas/'] });
+    const b = task({ scope: ['src/api/'] });
+    const c = task({ scope: ['src/canvas/tools/x.ts'] });
+    const decisions = plan({ tasks: [a, b, c], globalPolicy: roomy });
+    expect(of(decisions, a)).toMatchObject({ type: 'start', stage: 'planning', role: 'implement', lockPaths: ['src/canvas/'] });
+    expect(of(decisions, b)).toMatchObject({ type: 'start', lockPaths: ['src/api/'] });
+    expect(of(decisions, c)).toEqual({
+      type: 'move', taskId: c.id, to: 'waiting_scope_lock', blockedByTaskIds: [a.id],
+      reason: `Waiting for #${a.number} "${a.title}" to release overlapping files`,
+    });
+  });
+
+  it('waits on a held lock and is queued again once it is released', () => {
+    const holder = task({ state: 'draft_pr', scope: ['src/canvas/'] });
+    const queued = task({ scope: ['src/canvas/zoom.ts'] });
+    const waiting = task({ state: 'waiting_scope_lock', scope: ['src/canvas/'] });
+    const locks = [{ taskId: holder.id, repoId: 'r1', paths: holder.scope }];
+    const held = plan({ tasks: [holder, queued, waiting], locks });
+    expect(of(held, queued)).toMatchObject({ type: 'move', to: 'waiting_scope_lock', blockedByTaskIds: [holder.id] });
+    expect(of(held, waiting)).toBeUndefined();
+    expect(of(plan({ tasks: [holder, waiting] }), waiting)).toMatchObject({ type: 'move', to: 'queued' });
+  });
+
+  it('treats "*" as a lock on the whole repository, but only that repository', () => {
+    const wide = task({ scope: ['*'] });
+    const narrow = task({ scope: ['docs/readme.md'] });
+    const elsewhere = task({ repoId: 'r2', scope: ['docs/readme.md'] });
+    const decisions = plan({ tasks: [wide, narrow, elsewhere], repos: [repo(), repo({ id: 'r2', name: 'site' })], globalPolicy: roomy });
+    expect(of(decisions, wide)).toMatchObject({ type: 'start', lockPaths: ['*'] });
+    expect(of(decisions, narrow)).toMatchObject({ type: 'move', to: 'waiting_scope_lock', blockedByTaskIds: [wide.id] });
+    expect(of(decisions, elsewhere)?.type).toBe('start');
+
+    const late = task({ scope: ['*'] });
+    const lock = [{ taskId: 'someone', repoId: 'r1', paths: ['src/tiny.ts'] }];
+    expect(of(plan({ tasks: [late], locks: lock }), late)).toMatchObject({ type: 'move', to: 'waiting_scope_lock', blockedByTaskIds: ['someone'] });
+  });
+
+  it('never locks for a read-only pull request review', () => {
+    const pr = task({ kind: 'pr_review', scope: ['src/canvas/'] });
+    const locks = [{ taskId: 'someone', repoId: 'r1', paths: ['*'] }];
+    expect(of(plan({ tasks: [pr], locks }), pr)).toMatchObject({ type: 'start', role: 'validate', lockPaths: [] });
+  });
+});
+
+describe('planDispatch: dependencies', () => {
+  it('parks a triaged task behind an unfinished dependency and queues one without', () => {
+    const dep = task({ state: 'implementing' });
+    const blocked = task({ state: 'triaged', dependsOn: [dep.id] });
+    const free = task({ state: 'triaged' });
+    const decisions = plan({ tasks: [dep, blocked, free], activeRuns: [run({ taskId: dep.id })] });
+    expect(of(decisions, blocked)).toEqual({
+      type: 'move', taskId: blocked.id, to: 'waiting_dependency', blockedByTaskIds: [dep.id],
+      reason: `Waiting for #${dep.number} "${dep.title}" to complete`,
+    });
+    expect(of(decisions, free)).toMatchObject({ type: 'move', to: 'queued' });
+  });
+
+  it('unblocks when the dependency completes or no longer exists', () => {
+    const done = task({ state: 'completed' });
+    const pending = task({ state: 'ready_for_merge' });
+    const a = task({ state: 'waiting_dependency', dependsOn: [done.id] });
+    const b = task({ state: 'waiting_dependency', dependsOn: ['deleted'] });
+    const c = task({ state: 'waiting_dependency', dependsOn: [done.id, pending.id] });
+    const decisions = plan({ tasks: [done, pending, a, b, c] });
+    expect(of(decisions, a)).toMatchObject({ type: 'move', to: 'queued' });
+    expect(of(decisions, b)).toMatchObject({ type: 'move', to: 'queued' });
+    expect(of(decisions, c)).toBeUndefined();
+  });
+
+  it.each(['cancelled', 'closed', 'superseded', 'failed'] as const)('blocks when a dependency ended %s', (state) => {
+    const dep = task({ state });
+    const t = task({ state: 'waiting_dependency', dependsOn: [dep.id] });
+    expect(of(plan({ tasks: [dep, t] }), t)).toEqual({
+      type: 'move', taskId: t.id, to: 'blocked', blockedByTaskIds: [dep.id],
+      reason: `Dependency did not complete: #${dep.number} "${dep.title}" (${state})`,
+    });
+  });
+});
+
+describe('planDispatch: ordering', () => {
+  const order = (decisions: SchedulerDecision[]) => decisions.map((d) => d.taskId);
+
+  it('reviews community pull requests before issue work of the same priority', () => {
+    const issue = task();
+    const pr = task({ kind: 'pr_review' });
+    const urgent = task({ priority: 0 });
+    expect(order(plan({ tasks: [issue, pr, urgent], globalPolicy: roomy }))).toEqual([urgent.id, pr.id, issue.id]);
+    const fifo = policy({ concurrency: { global: 8, perRepo: 8 }, eligibility: { prioritizeCommunityPrs: false } });
+    expect(order(plan({ tasks: [issue, pr, urgent], globalPolicy: fifo }))).toEqual([urgent.id, issue.id, pr.id]);
+  });
+
+  it('breaks ties by repository priority, then age', () => {
+    const old = task({ repoId: 'r2' });
+    const young = task({ repoId: 'r2' });
+    const preferred = task();
+    const repos = [repo({ priority: 1 }), repo({ id: 'r2', name: 'site', priority: 2 })];
+    expect(order(plan({ tasks: [young, old, preferred], repos, globalPolicy: roomy }))).toEqual([preferred.id, old.id, young.id]);
+  });
+
+  it('finishes started work before queued work when slots are scarce', () => {
+    const queued = task({ priority: 0 });
+    const crashed = task({ state: 'implementing', priority: 3 });
+    const one = policy({ concurrency: { global: 1 } });
+    const decisions = plan({ tasks: [queued, crashed], globalPolicy: one, locks: [{ taskId: crashed.id, repoId: 'r1', paths: crashed.scope }] });
+    expect(of(decisions, crashed)).toMatchObject({ type: 'start', stage: 'implementing', role: 'implement', lockPaths: [] });
+    expect(of(decisions, queued)?.type).toBe('explain');
+  });
+
+  it('skips a queued task until its retry time', () => {
+    const t = task();
+    expect(plan({ tasks: [t], taskNotBefore: { [t.id]: NOW + 1 } })).toEqual([]);
+    expect(starts(plan({ tasks: [t], taskNotBefore: { [t.id]: NOW } }))).toHaveLength(1);
+  });
+});
+
+describe('planDispatch: stages and models', () => {
+  it('triages discovered issues and takes pull request scope from the diff', () => {
+    const issue = task({ state: 'discovered' });
+    const pr = task({ state: 'discovered', kind: 'pr_review' });
+    const decisions = plan({ tasks: [issue, pr] });
+    expect(of(decisions, issue)).toEqual({ type: 'start', taskId: issue.id, stage: 'discovered', role: 'triage', provider: 'claude', model: DEFAULT_POLICY.models.triage.model, lockPaths: [] });
+    expect(of(decisions, pr)).toEqual({ type: 'move', taskId: pr.id, to: 'triaged', reason: "Scope taken from the pull request's changed files" });
+  });
+
+  it('re-dispatches every active stage that has no run after a crash', () => {
+    const stages = (['planning', 'implementing', 'revising', 'validating', 'reviewing'] as const).map((state) => task({ state }));
+    const decisions = plan({ tasks: stages, globalPolicy: roomy });
+    expect(decisions.map((d) => d.type === 'start' && [d.stage, d.role, d.provider, d.lockPaths.length])).toEqual([
+      ['planning', 'implement', 'claude', 0],
+      ['implementing', 'implement', 'claude', 0],
+      ['revising', 'implement', 'claude', 0],
+      ['validating', 'validate', 'none', 0],
+      ['reviewing', 'review', 'codex', 0],
+    ]);
+    expect(decisions[4]).toMatchObject({ model: 'default', reasoningEffort: 'medium' });
+  });
+
+  it('leaves a task with a run in flight alone', () => {
+    const t = task({ state: 'implementing', attempts: 99, usage: { ...ZERO_USAGE, costUsd: 99 } });
+    expect(plan({ tasks: [t], activeRuns: [run({ taskId: t.id })] })).toEqual([]);
+  });
+
+  it('escalates models for large tasks only when the policy allows it', () => {
+    const impl = task({ complexity: 'large' });
+    const review = task({ state: 'reviewing', complexity: 'large' });
+    const base = plan({ tasks: [impl, review] });
+    expect(of(base, impl)).toMatchObject({ model: DEFAULT_POLICY.models.implement.model });
+    expect(of(base, review)).toMatchObject({ reasoningEffort: 'medium' });
+    const escalating = policy({ models: { allowComplexEscalation: true }, review: { escalateComplexReview: true } });
+    const escalated = plan({ tasks: [impl, review], policies: { r1: escalating } });
+    expect(of(escalated, impl)).toMatchObject({ model: DEFAULT_POLICY.models.implementComplex.model });
+    expect(of(escalated, review)).toMatchObject({ reasoningEffort: 'high' });
+  });
+});
+
+describe('planDispatch: budgets, retries and backoff', () => {
+  it('stops AI starts at the daily budget but still runs validation', () => {
+    const issue = task();
+    const pr = task({ kind: 'pr_review' });
+    const decisions = plan({ tasks: [issue, pr], spend: { todayUsd: 25, monthUsd: 25 } });
+    expect(of(decisions, issue)).toEqual({ type: 'explain', taskId: issue.id, reason: 'Daily budget reached ($25.00 of $25.00)' });
+    expect(of(decisions, pr)).toMatchObject({ type: 'start', role: 'validate' });
+  });
+
+  it('stops AI starts at the monthly budget', () => {
+    const t = task({ state: 'reviewing' });
+    expect(plan({ tasks: [t], spend: { todayUsd: 1, monthUsd: 300.5 } })).toEqual([{ type: 'explain', taskId: t.id, reason: 'Monthly budget reached ($300.50 of $300.00)' }]);
+  });
+
+  it('parks a task that reached its own budget', () => {
+    const t = task({ usage: { ...ZERO_USAGE, costUsd: 5 } });
+    const cheap = task({ repoId: 'r2', usage: { ...ZERO_USAGE, costUsd: 1 } });
+    const decisions = plan({ tasks: [t, cheap], repos: [repo(), repo({ id: 'r2' })], policies: { r2: policy({ budgets: { perTaskUsd: 1 } }) } });
+    expect(of(decisions, t)).toEqual({ type: 'move', taskId: t.id, to: 'blocked', reason: 'Task budget reached ($5.00 of $5.00)' });
+    expect(of(decisions, cheap)).toMatchObject({ type: 'move', to: 'blocked' });
+  });
+
+  it('fails a task that used up its attempts', () => {
+    const t = task({ state: 'implementing', attempts: 3 });
+    expect(plan({ tasks: [t] })).toEqual([{ type: 'move', taskId: t.id, to: 'failed', reason: 'Gave up after 3 of 3 dispatch attempts' }]);
+  });
+
+  it('holds back only the rate-limited provider', () => {
+    const review = task({ state: 'reviewing' });
+    const issue = task();
+    const decisions = plan({ tasks: [review, issue], providerBackoffUntil: { codex: NOW + 4 * MIN - 5 } });
+    expect(of(decisions, review)).toEqual({ type: 'explain', taskId: review.id, reason: 'codex is rate limited for another 4 min' });
+    expect(of(decisions, issue)).toMatchObject({ type: 'start', provider: 'claude' });
+  });
+
+  it('re-queues a rate-limited task once provider and task backoff have passed', () => {
+    const t = task({ state: 'rate_limited' });
+    expect(plan({ tasks: [t], providerBackoffUntil: { claude: NOW + 1 } })).toEqual([]);
+    expect(plan({ tasks: [t], taskNotBefore: { [t.id]: NOW + 1 } })).toEqual([]);
+    expect(plan({ tasks: [t], providerBackoffUntil: { claude: NOW, codex: NOW + MIN }, taskNotBefore: { [t.id]: NOW } })).toEqual([
+      { type: 'move', taskId: t.id, to: 'queued', reason: 'Rate limit window has passed' },
+    ]);
+  });
+});
+
+describe('planDispatch: invariants', () => {
+  it('never starts work in a disabled or unknown repository', () => {
+    const [a, b, c] = [task({ repoId: 'off' }), task({ repoId: 'ghost', state: 'triaged' }), task({ repoId: 'off', stateReason: 'Repository is disabled' })];
+    const decisions = plan({ tasks: [a, b, c], repos: [repo({ id: 'off', enabled: false })] });
+    expect(decisions).toEqual([
+      { type: 'explain', taskId: a.id, reason: 'Repository is disabled' },
+      { type: 'explain', taskId: b.id, reason: 'Repository is disabled' },
+    ]);
+  });
+
+  it('does not repeat an explanation the task already carries', () => {
+    const t = task({ stateReason: 'Waiting for a free agent slot (2 of 2 in use)' });
+    expect(plan({ tasks: [t], activeRuns: [run(), run()] })).toEqual([]);
+  });
+
+  it('ignores states owned by humans, GitHub or a finished lifecycle', () => {
+    const states = ['draft_pr', 'waiting_ci', 'ready_for_merge', 'changes_requested', 'paused', 'blocked', 'failed', 'completed', 'cancelled', 'superseded', 'closed'] as const;
+    expect(plan({ tasks: states.map((state) => task({ state, attempts: 99, usage: { ...ZERO_USAGE, costUsd: 99 } })) })).toEqual([]);
+  });
+
+  it('emits at most one decision per task, only legal moves, and never over-commits slots', () => {
+    const done = task({ state: 'completed' });
+    const dead = task({ state: 'cancelled' });
+    const running = task({ state: 'implementing', scope: ['src/'] });
+    const tasks = [
+      done, dead, running,
+      task({ state: 'discovered' }), task({ state: 'discovered', kind: 'pr_review' }),
+      task({ state: 'triaged', dependsOn: [running.id] }), task({ state: 'triaged', dependsOn: [dead.id] }),
+      task({ state: 'waiting_dependency', dependsOn: [done.id] }), task({ state: 'waiting_scope_lock', scope: ['src/a.ts'] }),
+      task({ state: 'rate_limited' }), task({ state: 'reviewing' }), task({ state: 'validating' }), task({ state: 'revising', attempts: 3 }),
+      task({ scope: ['src/b.ts'] }), task({ scope: ['lib/'] }), task({ scope: ['lib/x.ts'] }), task({ kind: 'pr_review' }), task({ kind: 'pr_review' }),
+      task({ usage: { ...ZERO_USAGE, costUsd: 9 } }), task({ state: 'paused' }), task({ state: 'blocked' }),
+    ];
+    const byId = new Map(tasks.map((t) => [t.id, t]));
+    const decisions = plan({
+      tasks,
+      activeRuns: [run({ taskId: running.id })],
+      locks: [{ taskId: running.id, repoId: 'r1', paths: running.scope }],
+      globalPolicy: policy({ concurrency: { global: 3, perRepo: 3 } }),
+    });
+    expect(new Set(decisions.map((d) => d.taskId)).size).toBe(decisions.length);
+    expect(decisions.some((d) => d.taskId === running.id)).toBe(false);
+    for (const d of decisions) if (d.type === 'move') expect(canTransition(byId.get(d.taskId)!.state, d.to)).toBe(true);
+    const started = starts(decisions);
+    expect(started.filter((d) => d.role !== 'validate')).toHaveLength(2);
+    expect(started.filter((d) => d.role === 'validate')).toHaveLength(1);
+  });
+});

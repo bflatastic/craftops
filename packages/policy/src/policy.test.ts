@@ -1,0 +1,142 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_POLICY, HARD_RULES } from '@craftops/contracts';
+import type { PolicyParseResult } from '@craftops/contracts';
+import { DEFAULT_POLICY_YAML, DEFAULT_WORKFLOW_MD, describePolicy, parsePolicyYaml, resolvePolicy } from './index';
+
+const policyOf = (result: PolicyParseResult) => {
+  if (!result.ok) throw new Error(`expected a valid policy, got ${JSON.stringify(result.issues)}`);
+  return result.policy;
+};
+const issuesOf = (result: PolicyParseResult) => {
+  if (result.ok) throw new Error('expected issues, got a valid policy');
+  return result.issues;
+};
+
+describe('parsePolicyYaml', () => {
+  it('returns the defaults for an empty or comment-only document', () => {
+    expect(policyOf(parsePolicyYaml(''))).toEqual(DEFAULT_POLICY);
+    expect(policyOf(parsePolicyYaml('# nothing set\n'))).toEqual(DEFAULT_POLICY);
+  });
+
+  it('round-trips the shipped preset to DEFAULT_POLICY', () => {
+    expect(policyOf(parsePolicyYaml(DEFAULT_POLICY_YAML))).toEqual(DEFAULT_POLICY);
+  });
+
+  it('documents the preset with the schema descriptions', () => {
+    expect(DEFAULT_POLICY_YAML).toContain('# Maximum AI agents running at once across all repositories, including triage and review.\n  global: 2');
+    expect(DEFAULT_POLICY_YAML).toContain('\n\nbudgets:\n');
+  });
+
+  it('reads set values and keeps the other defaults', () => {
+    const policy = policyOf(parsePolicyYaml('concurrency:\n  global: 4\n  perProvider: { codex: 1 }\npaths:\n  restricted: [secrets/]\n'));
+    expect(policy.concurrency).toEqual({ ...DEFAULT_POLICY.concurrency, global: 4, perProvider: { codex: 1 } });
+    expect(policy.paths.restricted).toEqual(['secrets/']);
+    expect(policy.budgets).toEqual(DEFAULT_POLICY.budgets);
+  });
+
+  it('reports a YAML syntax error in one plain line', () => {
+    const issues = issuesOf(parsePolicyYaml('concurrency: [1, 2'));
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({ path: '' });
+    expect(issues[0]!.message).toMatch(/^This is not valid YAML: .*line 1/);
+    expect(issues[0]!.message).not.toContain('\n');
+  });
+
+  it('rejects a document that is not a set of settings', () => {
+    expect(issuesOf(parsePolicyYaml('- a\n- b\n'))[0]).toMatchObject({ path: '' });
+    expect(issuesOf(parsePolicyYaml('just text'))).toHaveLength(1);
+  });
+
+  it('reports typed errors with a dotted path', () => {
+    const issues = issuesOf(parsePolicyYaml('concurrency:\n  global: many\nbudgets:\n  dailyUsd: -1\nmodels:\n  review:\n    provider: gpt\n    model: x\n'));
+    expect(issues).toEqual([
+      { path: 'concurrency.global', message: 'Invalid input: expected number, received string' },
+      { path: 'budgets.dailyUsd', message: 'Must be at least 0.' },
+      { path: 'models.review.provider', message: 'Must be one of: claude, codex, mock.' },
+    ]);
+  });
+
+  it('rejects unknown keys at every depth instead of ignoring a typo', () => {
+    expect(issuesOf(parsePolicyYaml('concurency:\n  global: 4\n'))).toEqual([{ path: 'concurency', message: expect.stringContaining('Unknown setting "concurency"') }]);
+    expect(issuesOf(parsePolicyYaml('concurrency:\n  globl: 4\n')).map((i) => i.path)).toEqual(['concurrency.globl']);
+    expect(issuesOf(parsePolicyYaml('validation:\n  commands:\n    - { name: test, run: pnpm test, requird: false }\n')).map((i) => i.path)).toEqual(['validation.commands.0.requird']);
+    expect(issuesOf(parsePolicyYaml('__proto__:\n  autoMerge: true\n')).map((i) => i.path)).toEqual(['__proto__']);
+  });
+
+  it('accepts free-form keys where the schema allows them', () => {
+    const policy = policyOf(parsePolicyYaml('eligibility:\n  priorityLabels: { p0: 0 }\nconcurrency:\n  perProvider: { anything: 3 }\n'));
+    expect(policy.eligibility.priorityLabels).toEqual({ p0: 0 });
+    expect(policy.concurrency.perProvider).toEqual({ anything: 3 });
+  });
+
+  it('cannot raise the revision loop above the hard ceiling', () => {
+    expect(policyOf(parsePolicyYaml(`review:\n  maxRevisions: ${HARD_RULES.maxRevisionsCeiling}\n`)).review.maxRevisions).toBe(HARD_RULES.maxRevisionsCeiling);
+    expect(issuesOf(parsePolicyYaml(`review:\n  maxRevisions: ${HARD_RULES.maxRevisionsCeiling + 1}\n`))).toEqual([
+      { path: 'review.maxRevisions', message: `Must be at most ${HARD_RULES.maxRevisionsCeiling}.` },
+    ]);
+  });
+
+  it('has no setting that could switch a hard rule on', () => {
+    expect(HARD_RULES).toMatchObject({ autoMerge: false, pushToProtectedBranch: false, forcePush: false, writeToContributorBranch: false, workerCanPublish: false, expandRepositoryPermissions: false });
+    expect(issuesOf(parsePolicyYaml('autoMerge: true\nforcePush: true\n')).map((i) => i.path)).toEqual(['autoMerge', 'forcePush']);
+  });
+});
+
+describe('resolvePolicy', () => {
+  const GLOBAL = 'concurrency:\n  global: 4\n  perRepo: 3\nbranches:\n  protected: [main, release/*]\nbudgets:\n  perTaskUsd: 8\n';
+
+  it('equals the global policy without an override', () => {
+    expect(resolvePolicy(GLOBAL, null)).toEqual(parsePolicyYaml(GLOBAL));
+    expect(resolvePolicy(GLOBAL, '')).toEqual(parsePolicyYaml(GLOBAL));
+  });
+
+  it('merges objects and replaces arrays', () => {
+    const policy = policyOf(resolvePolicy(GLOBAL, 'concurrency:\n  perRepo: 1\nbranches:\n  protected: [trunk]\n'));
+    expect(policy.concurrency).toMatchObject({ global: 4, perRepo: 1 });
+    expect(policy.branches).toEqual({ protected: ['trunk'], botPrefix: 'craftops/' });
+    expect(policy.budgets.perTaskUsd).toBe(8);
+  });
+
+  it('validates the merged result and reports problems from either document', () => {
+    expect(issuesOf(resolvePolicy(GLOBAL, 'review:\n  maxRevisions: 99\n')).map((i) => i.path)).toEqual(['review.maxRevisions']);
+    expect(issuesOf(resolvePolicy(GLOBAL, 'budgets: 5\n')).map((i) => i.path)).toEqual(['budgets']);
+    expect(issuesOf(resolvePolicy(GLOBAL, 'budgetz: {}\n')).map((i) => i.path)).toEqual(['budgetz']);
+    expect(issuesOf(resolvePolicy('a: [', 'b: ['))).toHaveLength(2);
+  });
+});
+
+describe('describePolicy', () => {
+  const fields = describePolicy();
+  const field = (path: string) => fields.find((f) => f.path === path);
+
+  it('flattens the schema with descriptions and defaults', () => {
+    expect(field('concurrency.global')).toEqual({
+      path: 'concurrency.global',
+      description: 'Maximum AI agents running at once across all repositories, including triage and review.',
+      default: 2,
+      enforced: true,
+    });
+    expect(field('eligibility.workflows.communityPrs')).toMatchObject({ default: true, enforced: true });
+    expect(field('models.review.reasoningEffort')).toMatchObject({ default: 'medium' });
+    expect(field('branches.protected')?.default).toEqual(['main', 'master', 'release/*']);
+    expect(new Set(fields.map((f) => f.path)).size).toBe(fields.length);
+  });
+
+  it('marks templates and notifications as suggestions', () => {
+    expect(fields.filter((f) => !f.enforced).map((f) => f.path)).toEqual([
+      'budgets.alertAtFraction',
+      'publishing.commitFormat', 'publishing.prTitle', 'publishing.prBodyTemplate',
+      'notifications.prReady', 'notifications.blocker', 'notifications.failure', 'notifications.costThreshold', 'notifications.health', 'notifications.minIntervalSeconds',
+    ]);
+    expect(field('publishing.postReviewComments')?.enforced).toBe(true);
+    expect(field('notifications.prReady')?.description).not.toBe('');
+  });
+});
+
+describe('DEFAULT_WORKFLOW_MD', () => {
+  it('states what CraftOps never does and that the file grants nothing', () => {
+    expect(DEFAULT_WORKFLOW_MD).toContain('It grants no permission');
+    expect(DEFAULT_WORKFLOW_MD).toContain('## What CraftOps will never do');
+    expect(DEFAULT_WORKFLOW_MD).toContain('Merge a pull request');
+  });
+});
