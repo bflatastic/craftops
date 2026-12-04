@@ -1,0 +1,232 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, readdirSync } from 'node:fs';
+import type { CodexOptions, ThreadEvent, ThreadOptions, TurnOptions } from '@openai/codex-sdk';
+import type { AgentEvent, AgentRunRequest } from '@craftops/contracts';
+import { createCodexAdapter } from './codex';
+import type { CodexAdapterOptions } from './codex';
+
+afterEach(() => vi.unstubAllEnvs());
+
+const KEY = 'sk-test-openai-0000000000000000';
+const CWD = process.platform === 'win32' ? 'C:\\craftops\\worktrees\\t1' : '/srv/craftops/worktrees/t1';
+const SCHEMA = { type: 'object', properties: { verdict: { type: 'string' } }, required: ['verdict'], additionalProperties: false };
+
+const request = (over: Partial<AgentRunRequest> = {}): AgentRunRequest => ({
+  runId: 'run-1',
+  role: 'review',
+  model: 'default',
+  reasoningEffort: 'medium',
+  cwd: CWD,
+  readOnly: true,
+  system: 'You are the reviewer.',
+  prompt: 'Review this change.',
+  outputSchema: SCHEMA,
+  limits: { maxTurns: 12, timeoutMs: 5_000, maxCostUsd: 2 },
+  resumeSession: null,
+  ...over,
+});
+
+const started: ThreadEvent = { type: 'thread.started', thread_id: 'thread-1' };
+const answer = (text: string): ThreadEvent => ({ type: 'item.completed', item: { id: 'i9', type: 'agent_message', text } });
+const completed: ThreadEvent = { type: 'turn.completed', usage: { input_tokens: 1_000_000, cached_input_tokens: 400_000, cache_write_input_tokens: 0, output_tokens: 100_000, reasoning_output_tokens: 60_000 } };
+const never = new Promise<never>(() => {});
+
+function harness(script: (signal: AbortSignal) => AsyncGenerator<ThreadEvent>, adapterOptions: CodexAdapterOptions = { apiKey: KEY }) {
+  const seen: { codex?: CodexOptions; thread?: ThreadOptions; resumed?: string; input?: string; turn?: TurnOptions; factoryCalls: number } = { factoryCalls: 0 };
+  const events: AgentEvent[] = [];
+  const controller = new AbortController();
+  const thread = {
+    runStreamed: async (input: string, turn?: TurnOptions) => {
+      Object.assign(seen, { input, turn });
+      return { events: script(turn!.signal!) };
+    },
+  };
+  const adapter = createCodexAdapter({
+    ...adapterOptions,
+    codexFactory: (codex) => {
+      seen.factoryCalls++;
+      seen.codex = codex;
+      return {
+        startThread: (options) => (Object.assign(seen, { thread: options }), thread),
+        resumeThread: (id, options) => (Object.assign(seen, { thread: options, resumed: id }), thread),
+      };
+    },
+  });
+  const run = (req: AgentRunRequest) => adapter.run(req, { signal: controller.signal, onEvent: (e) => void events.push(e) });
+  return { adapter, seen, events, controller, run };
+}
+
+describe('codex adapter', () => {
+  it('runs a review read-only without network and estimates cost from the price table', async () => {
+    const h = harness(
+      async function* () {
+        yield started;
+        yield { type: 'turn.started' };
+        yield { type: 'item.completed', item: { id: 'i1', type: 'reasoning', text: 'private reasoning' } };
+        yield { type: 'item.completed', item: { id: 'i2', type: 'command_execution', command: 'git diff HEAD~1', aggregated_output: 'FILE CONTENTS', exit_code: 0, status: 'completed' } };
+        yield answer('{"verdict":"approve"}');
+        yield completed;
+      },
+      { apiKey: KEY, prices: { default: { inputPerMTok: 2, cachedInputPerMTok: 0.5, outputPerMTok: 10 } } },
+    );
+    const res = await h.run(request());
+
+    // 600k fresh × $2 + 400k cached × $0.5 + 100k output × $10, per million
+    const usage = { inputTokens: 600_000, outputTokens: 100_000, cacheReadTokens: 400_000, cacheWriteTokens: 0, costUsd: 2.4, estimated: true };
+    expect(res).toEqual({ status: 'succeeded', failureClass: null, failureDetail: null, retryAfterMs: null, output: { verdict: 'approve' }, usage, sessionRef: 'thread-1' });
+    expect(h.events).toEqual([
+      { type: 'tool', name: 'shell', summary: 'git diff HEAD~1' },
+      { type: 'log', line: '{"verdict":"approve"}' },
+      { type: 'usage', usage },
+    ]);
+    expect(h.seen.input).toBe('Review this change.');
+    expect(h.seen.turn).toMatchObject({ outputSchema: SCHEMA });
+    expect(h.seen.thread).toEqual({
+      model: undefined,
+      modelReasoningEffort: 'medium',
+      workingDirectory: CWD,
+      skipGitRepoCheck: false,
+      sandboxMode: 'read-only',
+      networkAccessEnabled: false,
+      webSearchMode: 'disabled',
+      approvalPolicy: 'never',
+    });
+    expect(h.seen.codex).toMatchObject({ apiKey: KEY, config: { developer_instructions: 'You are the reviewer.', project_doc_max_bytes: 0 } });
+    expect(h.seen.resumed).toBeUndefined();
+  });
+
+  it('lets an implement run write to its workspace only, resumes a thread and passes an explicit model', async () => {
+    const h = harness(async function* () {
+      yield { type: 'item.completed', item: { id: 'i1', type: 'file_change', status: 'completed', changes: [{ path: 'src/a.ts', kind: 'update' }, { path: 'src/b.ts', kind: 'add' }] } };
+      yield answer('{"verdict":"ok"}');
+      yield completed;
+    });
+    const res = await h.run(request({ role: 'implement', readOnly: false, model: 'gpt-test-model', reasoningEffort: undefined, resumeSession: 'thread-0' }));
+
+    // no price entry for the model: cost is unknown, reported as 0 and still flagged as an estimate
+    expect(res).toMatchObject({ status: 'succeeded', sessionRef: 'thread-0', usage: { inputTokens: 600_000, cacheReadTokens: 400_000, costUsd: 0, estimated: true } });
+    expect(h.seen.resumed).toBe('thread-0');
+    expect(h.seen.thread).toMatchObject({ model: 'gpt-test-model', modelReasoningEffort: undefined, sandboxMode: 'workspace-write', networkAccessEnabled: false, approvalPolicy: 'never' });
+    expect(h.events[0]).toEqual({ type: 'tool', name: 'apply_patch', summary: 'update src/a.ts, add src/b.ts' });
+  });
+
+  it('fails with invalid_output when the final message is not JSON, keeping usage', async () => {
+    const h = harness(async function* () {
+      yield started;
+      yield answer('Looks good to me!');
+      yield completed;
+    });
+    expect(await h.run(request())).toMatchObject({ status: 'failed', failureClass: 'invalid_output', output: null, sessionRef: 'thread-1', usage: { outputTokens: 100_000, estimated: true } });
+
+    const silent = harness(async function* () {
+      yield completed;
+    });
+    expect(await silent.run(request())).toMatchObject({ status: 'failed', failureClass: 'invalid_output' });
+  });
+
+  it('classifies rate limits with the retry hint, quota and authentication failures', async () => {
+    const limited = harness(async function* () {
+      yield started;
+      yield { type: 'turn.failed', error: { message: 'Rate limit reached for the model. Please try again in 1.5s.' } };
+    });
+    expect(await limited.run(request())).toMatchObject({ status: 'failed', failureClass: 'rate_limit', retryAfterMs: 1500, sessionRef: 'thread-1', output: null });
+
+    const quota = harness(async function* () {
+      yield { type: 'error', message: "You've hit your usage limit. Try again in 2 hours." };
+    });
+    expect(await quota.run(request())).toMatchObject({ status: 'failed', failureClass: 'quota', retryAfterMs: 7_200_000 });
+
+    const auth = harness(async function* () {
+      yield started;
+      throw new Error(`Codex Exec exited with code 1: unexpected status 401 Unauthorized: Incorrect API key provided: ${KEY}`);
+    });
+    const res = await auth.run(request());
+    expect(res).toMatchObject({ status: 'failed', failureClass: 'auth', retryAfterMs: null });
+    expect(res.failureDetail).toContain('[REDACTED]');
+    expect(res.failureDetail).not.toContain(KEY);
+
+    const crashed = harness(async function* () {
+      yield started;
+      throw new Error('Codex Exec exited with code 101: thread panicked');
+    });
+    expect(await crashed.run(request())).toMatchObject({ status: 'failed', failureClass: 'provider_error' });
+  });
+
+  it('recovers from a transient stream error when the turn still completes', async () => {
+    const h = harness(async function* () {
+      yield { type: 'error', message: 'stream disconnected, retrying 1/5' };
+      yield answer('{"verdict":"approve"}');
+      yield completed;
+    });
+    expect(await h.run(request())).toMatchObject({ status: 'succeeded', output: { verdict: 'approve' } });
+  });
+
+  it('refuses to run without a key and reports availability without creating a client', async () => {
+    vi.stubEnv('CODEX_API_KEY', '');
+    vi.stubEnv('OPENAI_API_KEY', '');
+    const h = harness(async function* () {
+      yield completed;
+    }, {});
+    expect(await h.adapter.available()).toEqual({ ok: false, detail: expect.stringContaining('OPENAI_API_KEY') });
+    expect(await h.run(request())).toMatchObject({ status: 'failed', failureClass: 'auth' });
+    expect(h.seen.factoryCalls).toBe(0);
+
+    vi.stubEnv('OPENAI_API_KEY', KEY);
+    expect(await h.adapter.available()).toMatchObject({ ok: true });
+    await h.run(request());
+    expect(h.seen.codex!.apiKey).toBe(KEY);
+    expect(h.adapter.provider).toBe('codex');
+  });
+
+  it('times out a turn that never finishes and aborts it', async () => {
+    const h = harness(async function* () {
+      yield started;
+      await never;
+    });
+    const res = await h.run(request({ limits: { maxTurns: 12, timeoutMs: 60, maxCostUsd: 2 } }));
+    expect(res).toMatchObject({ status: 'timeout', failureClass: 'timeout', output: null, sessionRef: 'thread-1' });
+    expect(h.seen.turn!.signal!.aborted).toBe(true);
+  });
+
+  it('reports external cancellation as cancelled', async () => {
+    const h = harness(async function* (signal) {
+      yield started;
+      h.controller.abort();
+      // the real SDK kills the CLI when its signal fires, which makes the stream throw
+      await new Promise((resolve) => signal.addEventListener('abort', resolve));
+      throw new Error('The operation was aborted');
+    });
+    expect(await h.run(request())).toMatchObject({ status: 'cancelled', failureClass: 'cancelled', failureDetail: 'The run was cancelled.' });
+    expect(h.seen.turn!.signal!.aborted).toBe(true);
+  });
+
+  it('passes an allowlisted environment, never the whole process environment', async () => {
+    vi.stubEnv('GITHUB_TOKEN', 'ghp_must_not_leak');
+    vi.stubEnv('ANTHROPIC_API_KEY', 'sk-ant-other-provider');
+    vi.stubEnv('CRAFTOPS_SESSION_SECRET', 'hunter2');
+    vi.stubEnv('CODEX_HOME', '/var/lib/craftops/codex');
+    const h = harness(async function* () {
+      yield answer('{}');
+      yield completed;
+    });
+    await h.run(request());
+    const env = h.seen.codex!.env!;
+    expect(env).toMatchObject({ PATH: process.env.PATH, CODEX_HOME: '/var/lib/craftops/codex' });
+    expect(JSON.stringify(env)).not.toMatch(/must_not_leak|sk-ant-other-provider|hunter2/);
+    const allowed = ['PATH', 'HOME', 'USERPROFILE', 'TEMP', 'TMP', 'TMPDIR', 'SystemRoot', 'ComSpec', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'LANG', 'CODEX_HOME'];
+    expect(Object.keys(env).filter((k) => !allowed.includes(k))).toEqual([]);
+  });
+
+  it('runs triage read-only in an empty temporary directory that is removed afterwards', async () => {
+    const dir = { path: '', entries: ['not run'] };
+    const h = harness(async function* () {
+      Object.assign(dir, { path: h.seen.thread!.workingDirectory!, entries: readdirSync(h.seen.thread!.workingDirectory!) });
+      yield answer('{"eligible":true}');
+      yield completed;
+    });
+    expect((await h.run(request({ role: 'triage', cwd: null }))).status).toBe('succeeded');
+    expect(dir.entries).toEqual([]);
+    expect(existsSync(dir.path)).toBe(false);
+    expect(h.seen.thread).toMatchObject({ sandboxMode: 'read-only', skipGitRepoCheck: true, networkAccessEnabled: false });
+  });
+});
