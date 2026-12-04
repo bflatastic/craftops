@@ -1,4 +1,62 @@
-# Design System Master File
+# CraftOps Design System — Master
+
+> **Order of authority:** (1) `pages/<page>.md` overrides, (2) the **Curated direction** section below, (3) the generated guidance further down.
+> Tokens are implemented in `packages/design-tokens` (TypeScript + generated `tokens.css`). Never hardcode a color, size or radius in a client — use a token.
+> Generated with UI UX Pro Max v2.15.0 (project-local copy in `.claude/skills/ui-ux-pro-max`, upstream revision `9ef93c0d`), then curated by hand.
+
+## Curated direction (authoritative)
+
+**Character:** a quiet, fast developer command center. Minimal and clean in the spirit of the best modern issue trackers — calm neutral surfaces, hairline borders, tight typography, one restrained accent, generous alignment. It must feel like a precise instrument, not a SaaS dashboard. Do not copy any other product's layout, iconography or assets.
+
+### Intentional changes from the generated recommendation
+
+| Generated | Curated | Why |
+|---|---|---|
+| JetBrains Mono headings | Inter (variable) for all UI text; monospace only for code, logs, SHAs, diffs | Mono headings read as "hacker theme"; the product direction is minimal and neutral |
+| Navy `#020617` background + green `#22C55E` CTA | Neutral near-black / white surfaces + one indigo accent | Green is reserved for *success status*; a saturated CTA competes with status colors in an operational tool |
+| `--shadow-md/lg/xl` on cards | Borders, not shadows. One soft shadow for floating layers only (menus, popovers, dialogs, command palette) | Flat, crisp surfaces; less visual noise at high density |
+| White focus ring | Accent-tinted 2px ring with 2px offset | Visible in both themes (≥ 3:1 on every surface, enforced by a test) |
+| Dark only | Dark, light and system themes with identical semantics | Product requirement |
+
+### Principles
+
+1. **Hierarchy through type weight and color, not boxes.** Prefer a list with dividers over a grid of cards. A screen should rarely have more than one level of bordered container.
+2. **One accent.** Accent marks the primary action, the current selection and focus. Everything else is neutral. Status colors (success/warning/danger/info) carry meaning only.
+3. **Status is never color alone.** Always an icon + a label (`STATE_META` in `@craftops/design-tokens` is the single mapping for every client).
+4. **Say why.** Every waiting, blocked or failed item shows its plain-language cause (`task.stateReason`) where the item is listed, not only in detail.
+5. **Density with air.** 13px base, 32px rows, 4px spacing grid, but 16–24px gutters between regions. Numbers are tabular (`font-variant-numeric: tabular-nums`).
+6. **Truthful state.** Pending, success, failure, offline and stale are all rendered explicitly. Optimistic UI is not used for server actions; a control shows pending until the server confirms.
+7. **Keyboard first on desktop, thumb first on mobile.** Every desktop action is reachable from the keyboard and the command palette; mobile primary actions sit in the lower half with ≥ 44pt targets.
+8. **Motion is functional.** 100–160ms opacity/transform only; nothing loops except an in-progress indicator; all motion is removed under reduced-motion.
+9. **No decoration.** No gradients, glows, illustrations, emoji-as-icons or oversized headings. Page titles are 14–16px semibold.
+
+### Tokens (summary — the package is the source of truth)
+
+- **Color roles:** `bg`, `surface`, `surfaceRaised`, `surfaceActive`, `border`, `borderStrong`, `text`, `textMuted`, `textFaint`, `accent`, `onAccent`, `accentSubtle`, `focusRing`, `success|warning|danger|info` (+ `…Subtle` tints), `diffAdd`, `diffRemove`, `overlay`. CSS variables are `--co-<kebab-name>`.
+- **Type:** Inter Variable (bundled, no network fetch), 11 / 12 / **13** / 14 / 16 / 20 / 24. Weights 400 / 500 / 600. Mono stack for code. Mobile uses the platform font and scales with Dynamic Type.
+- **Spacing:** 2, 4, 6, 8, 12, 16, 20, 24, 32, 48. **Radius:** 4 (controls), 6 (inputs, rows), 8 (panels, dialogs).
+- **Layout:** sidebar 224px, top bar 44px, row 32px (28px compact), detail pane 420px, touch target 44pt.
+- **Contrast:** text and muted text ≥ 4.5:1 on all four surfaces, status colors ≥ 4.5:1 on surfaces and on their tints, focus ring ≥ 3:1 — asserted in `packages/design-tokens/src/index.test.ts`.
+
+### Component guidance
+
+- **Buttons:** 28px high (32px for the primary action of a view), 6px radius. Variants: primary (accent fill), secondary (surfaceRaised + border), ghost (no border), danger (danger text; fill only inside a confirmation). Icon-only buttons have an accessible name and a tooltip.
+- **Rows / tables:** 32px, hover `surfaceRaised`, selected `surfaceActive` with a 2px accent inset on the leading edge. Columns align on a shared grid; secondary columns use `textMuted`.
+- **Status badge:** icon (14px) + label, tone-colored icon, neutral text; subtle tint only in dense boards.
+- **Inputs:** `surfaceRaised`, 1px `border`, focus ring on keyboard focus, labels always visible (no placeholder-only fields), inline validation text below the field.
+- **Overlays:** prefer side panels and inline expansion to modal dialogs. Dialogs only for consequential confirmation (cancel task, revoke device, restore backup, enable publishing).
+- **Empty / loading / error:** every list has all three. Skeleton rows for loading (no spinners over content), a one-line explanation plus one action for empty, the actual error message plus Retry for errors.
+- **Demo mode:** a persistent, unmissable but calm banner strip — "Demo mode — simulated data, nothing is sent to GitHub".
+- **Stale / offline:** a persistent strip with the time of the last sync; actions are disabled with an explanation while offline.
+
+### Anti-patterns (reject in review)
+
+Card grids for lists · gradient or glow accents · color-only status · modal chains · toast-only errors · placeholder-as-label · disabled controls with no explanation · spinners that block content · icon buttons with no accessible name · hover-only actions with no keyboard path · fake/optimistic success · hardcoded hex values.
+
+---
+
+# Generated guidance (UI UX Pro Max)
+
 
 > **LOGIC:** When building a specific page, first check `design-system/pages/[page-name].md`.
 > If that file exists, its rules **override** this Master file.

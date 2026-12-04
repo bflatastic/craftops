@@ -13,6 +13,7 @@ export const TASK_STATES = [
   'draft_pr',
   'waiting_ci',
   'ready_for_merge',
+  'changes_requested',
   'completed',
   'waiting_dependency',
   'waiting_scope_lock',
@@ -53,17 +54,19 @@ const EDGES: Record<TaskState, readonly TaskState[]> = {
   planning: ['implementing', 'queued', 'rate_limited'],
   implementing: ['validating', 'waiting_scope_lock', 'queued', 'rate_limited'],
   validating: ['reviewing', 'revising', 'queued'],
-  reviewing: ['revising', 'draft_pr', 'ready_for_merge', 'queued', 'rate_limited'],
+  // pr_review tasks end a review at ready_for_merge (approved) or changes_requested (waiting for the author)
+  reviewing: ['revising', 'draft_pr', 'ready_for_merge', 'changes_requested', 'queued', 'rate_limited'],
   revising: ['validating', 'queued', 'rate_limited'],
   draft_pr: ['waiting_ci', 'ready_for_merge'],
   waiting_ci: ['ready_for_merge', 'revising', 'queued'],
   // queued again when the head SHA moves and the stored review no longer matches
   ready_for_merge: ['completed', 'queued'],
+  changes_requested: ['queued'],
   waiting_dependency: ['queued'],
   waiting_scope_lock: ['queued'],
   rate_limited: ['queued'],
   // resume never re-enters an active state directly: the run was cancelled, so it is re-dispatched
-  paused: ['discovered', 'triaged', 'queued', 'draft_pr', 'waiting_ci', 'ready_for_merge', 'waiting_dependency', 'waiting_scope_lock'],
+  paused: ['discovered', 'triaged', 'queued', 'draft_pr', 'waiting_ci', 'ready_for_merge', 'changes_requested', 'waiting_dependency', 'waiting_scope_lock'],
   blocked: ['queued'],
   failed: ['queued'],
   completed: [],
@@ -127,6 +130,8 @@ export const Task = z.object({
   stateReason: z.string().nullable(),
   pausedFrom: TaskState.nullable(),
   priority: Priority,
+  /** set by triage; drives optional model escalation */
+  complexity: z.enum(['small', 'medium', 'large']).nullable(),
   /** path prefixes reserved while the task is active, e.g. ["src/canvas/", "package.json"]; ["*"] = whole repo */
   scope: z.array(z.string()),
   /** task ids that must reach a terminal/merge-ready state first */
