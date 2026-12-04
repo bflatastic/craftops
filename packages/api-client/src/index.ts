@@ -267,6 +267,11 @@ export function createClient(opts: ClientOptions) {
       socket = null;
       set({ status: 'idle', stale: true });
     },
+    /** Manual refresh (pull-to-refresh): refetch the snapshot when connected, otherwise retry the connection now. */
+    async refresh() {
+      if (socket?.readyState === 1) await resync();
+      else realtime.retryNow();
+    },
     /** Reconnect immediately (app foregrounded, network came back). */
     retryNow() {
       if (!wanted || socket) return;

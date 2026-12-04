@@ -1,0 +1,372 @@
+import { ApiRequestError } from '@craftops/api-client';
+import { PRIORITY_LABELS, type Check, type Finding, type Task, type TaskAction, type TaskDetail } from '@craftops/contracts';
+import { STATE_META, space, type Tone } from '@craftops/design-tokens';
+import { Stack, useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+
+import { EventRow } from '@/components/EventRow';
+import { Icon, type IconName } from '@/components/Icon';
+import { StatusStrip } from '@/components/StatusStrip';
+import { Button, Chips, Field, ListPlaceholder, Note, Row, SectionHeader, StatusBadge, T } from '@/components/ui';
+import { ACTION_LABELS, controlBlock, legalActions, type ActionId } from '@/lib/actions';
+import { formatUsd, shortSha } from '@/lib/format';
+import { confirmTaskAction, openExternal, performTaskAction } from '@/lib/perform';
+import { repoLabel, selectLive, selectRepos } from '@/lib/selectors';
+import { errorMessage, getActive, until, useRealtime } from '@/lib/session';
+import { toneColor, useColors } from '@/lib/theme';
+
+const PLAN_LINES_COLLAPSED = 8;
+const FILES_SHOWN = 30;
+const TIMELINE_SHOWN = 8;
+const PRIORITY_OPTIONS = PRIORITY_LABELS.map((label, id) => ({ id, label }));
+
+interface Mark {
+  label: string;
+  icon: IconName;
+  tone: Tone;
+}
+const VERDICTS: Record<NonNullable<Task['reviewVerdict']>, Mark> = {
+  approve: { label: 'Approved', icon: 'circle-check', tone: 'success' },
+  request_changes: { label: 'Changes requested', icon: 'message-square-warning', tone: 'warning' },
+  needs_human: { label: 'Needs a human decision', icon: 'octagon-alert', tone: 'warning' },
+};
+const CHECK_STATUS: Record<Check['status'], Mark> = {
+  passed: { label: 'Passed', icon: 'circle-check', tone: 'success' },
+  failed: { label: 'Failed', icon: 'circle-x', tone: 'danger' },
+  pending: { label: 'Pending', icon: 'clock', tone: 'neutral' },
+  skipped: { label: 'Skipped', icon: 'skipped', tone: 'neutral' },
+};
+
+/** A row led by a status mark: icon, title, then muted detail lines. */
+function MarkRow({ mark, title, lines, onPress, hint }: { mark: Mark; title: string; lines: (string | null)[]; onPress?: () => void; hint?: string }) {
+  const c = useColors();
+  const detail = lines.filter((line): line is string => Boolean(line));
+  return (
+    <Row onPress={onPress} accessible accessibilityLabel={[`${mark.label}. ${title}`, ...detail].join('. ')} accessibilityHint={hint} style={styles.line}>
+      <Icon name={mark.icon} color={toneColor(c, mark.tone)} />
+      <View style={styles.fill}>
+        <T>{title}</T>
+        {detail.map((line) => (
+          <T key={line} variant="secondary" color="textMuted">
+            {line}
+          </T>
+        ))}
+      </View>
+    </Row>
+  );
+}
+
+function Findings({ title, findings }: { title: string; findings: Finding[] }) {
+  if (findings.length === 0) return null;
+  return (
+    <>
+      <SectionHeader title={title} detail={String(findings.length)} />
+      {findings.map((finding) => (
+        <Row key={finding.id} accessible style={styles.column}>
+          <T>{finding.title}</T>
+          <T variant="secondary" color="textMuted">
+            {finding.severity}
+            {finding.file ? ` · ${finding.file}${finding.line === null ? '' : `:${finding.line}`}` : ''}
+          </T>
+          <T variant="secondary" color="textMuted" numberOfLines={4}>
+            {finding.rationale}
+          </T>
+        </Row>
+      ))}
+    </>
+  );
+}
+
+/** Everything that only the server can tell: review, evidence, files, timeline. */
+function Evidence({ task, detail }: { task: Task; detail: TaskDetail }) {
+  const c = useColors();
+  const open = detail.findings.filter((finding) => finding.status === 'open');
+  const settled = detail.findings.length - open.length;
+  const additions = detail.changedFiles.reduce((sum, file) => sum + file.additions, 0);
+  const deletions = detail.changedFiles.reduce((sum, file) => sum + file.deletions, 0);
+  const timeline = [...detail.timeline].sort((a, b) => b.seq - a.seq).slice(0, TIMELINE_SHOWN);
+  const verdict = task.reviewVerdict ? VERDICTS[task.reviewVerdict] : null;
+
+  return (
+    <>
+      {verdict || detail.findings.length > 0 ? (
+        <>
+          <SectionHeader title="Review" />
+          {detail.reviewStale ? (
+            <View style={styles.block}>
+              <Note tone="warning" icon="warning">
+                {`Stale: the branch moved${task.headSha ? ` to ${shortSha(task.headSha)}` : ''} after this review and its checks. They no longer describe the current code.`}
+              </Note>
+            </View>
+          ) : null}
+          {verdict ? <MarkRow mark={verdict} title={verdict.label} lines={[task.reviewedSha ? `Reviewed at ${shortSha(task.reviewedSha)}` : null, settled > 0 ? `${settled} earlier findings addressed or dismissed` : null]} /> : null}
+          <Findings title="Blocking findings" findings={open.filter((finding) => finding.severity === 'blocking')} />
+          <Findings title="Optional findings" findings={open.filter((finding) => finding.severity !== 'blocking')} />
+        </>
+      ) : null}
+
+      <SectionHeader title="Validation" detail={task.validatedSha ? `at ${shortSha(task.validatedSha)}` : undefined} />
+      {detail.checks.length === 0 ? (
+        <Row>
+          <T variant="secondary" color="textMuted">
+            No checks have run yet.
+          </T>
+        </Row>
+      ) : (
+        detail.checks.map((check) => {
+          const stale = task.headSha !== null && check.sha !== task.headSha;
+          return (
+            <MarkRow
+              key={check.id}
+              mark={CHECK_STATUS[check.status]}
+              title={check.name}
+              lines={[`${CHECK_STATUS[check.status].label} · ${check.source === 'ci' ? 'CI' : 'Local'}${check.required ? ' · required' : ''} · ${shortSha(check.sha)}`, stale ? 'Stale: ran on an older commit' : null]}
+              onPress={check.url ? () => openExternal(check.url) : undefined}
+              hint={check.url ? 'Opens the check on GitHub.' : undefined}
+            />
+          );
+        })
+      )}
+
+      <SectionHeader title="Changed files" detail={detail.changedFiles.length ? `${detail.changedFiles.length} files · +${additions} −${deletions}` : undefined} />
+      {detail.changedFiles.length === 0 ? (
+        <Row>
+          <T variant="secondary" color="textMuted">
+            No changes yet.
+          </T>
+        </Row>
+      ) : (
+        detail.changedFiles.slice(0, FILES_SHOWN).map((file) => (
+          <Row key={file.path} accessible accessibilityLabel={`${file.path}, ${file.status}. ${file.additions} additions, ${file.deletions} deletions.`}>
+            <T variant="mono" numberOfLines={1} ellipsizeMode="head" style={styles.fill}>
+              {file.path}
+            </T>
+            <T variant="mono" style={{ color: c.success }}>
+              +{file.additions}
+            </T>
+            <T variant="mono" style={{ color: c.danger }}>
+              −{file.deletions}
+            </T>
+          </Row>
+        ))
+      )}
+      {detail.changedFiles.length > FILES_SHOWN ? (
+        <Row>
+          <T variant="secondary" color="textMuted">
+            And {detail.changedFiles.length - FILES_SHOWN} more. The full diff is on GitHub and in the desktop app.
+          </T>
+        </Row>
+      ) : null}
+
+      <SectionHeader title="Timeline" />
+      {timeline.map((event) => (
+        <EventRow key={event.id} event={event} linkToTask={false} />
+      ))}
+    </>
+  );
+}
+
+export default function TaskScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const c = useColors();
+  const live = useRealtime(selectLive);
+  const repos = useRealtime(selectRepos);
+  // the same object until this task changes, so other tasks' updates do not re-render the screen
+  const snapshotTask = useRealtime((s) => s.snapshot?.tasks.find((t) => t.id === id) ?? null);
+  const [detail, setDetail] = useState<TaskDetail | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false);
+  const [pending, setPending] = useState<ActionId | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const load = useCallback(
+    () =>
+      getActive()
+        .client.api.task(id)
+        .then(
+          (next) => {
+            // a slow answer must not replace a newer one
+            setDetail((current) => (current && current.task.version > next.task.version ? current : next));
+            setLoadError(null);
+          },
+          (err: unknown) => setLoadError(err instanceof ApiRequestError && err.status === 404 ? 'This task no longer exists on the server.' : errorMessage(err, 'Could not load the task.')),
+        ),
+    [id],
+  );
+  // Refetch when the server reports a newer version of this task, and when the connection comes back.
+  const version = snapshotTask?.version;
+  useEffect(() => {
+    if (live) void load();
+  }, [live, version, load]);
+
+  const task = snapshotTask ?? detail?.task ?? null;
+  if (!task) {
+    return (
+      <ScrollView contentInsetAdjustmentBehavior="automatic">
+        <StatusStrip />
+        <ListPlaceholder phase={loadError ? 'error' : live ? 'loading' : 'ready'} error={loadError} onRetry={() => void load()} title="This task is not in the offline copy. It will load when the server is reachable." />
+      </ScrollView>
+    );
+  }
+
+  const meta = STATE_META[task.state];
+  const repo = repos.find((r) => r.id === task.repoId);
+  const actions = legalActions(task.state);
+  const block = controlBlock(getActive().session.device.role, live);
+  const buttons = actions.filter((action): action is Exclude<ActionId, 'reprioritize'> => action !== 'reprioritize');
+
+  const run = async (action: TaskAction) => {
+    if (!(await confirmTaskAction(task, action))) return;
+    setActionError(null);
+    setPending(action.action);
+    const failure = await performTaskAction(task.id, action);
+    // stay pending until the server's own update shows the change
+    if (!failure) await until((s) => s.status !== 'live' || (s.snapshot?.tasks.find((t) => t.id === task.id)?.version ?? task.version) > task.version);
+    setPending(null);
+    setActionError(failure);
+  };
+  const refresh = async () => {
+    setRefreshing(true);
+    await load();
+    setRefreshing(false);
+  };
+
+  return (
+    <View style={styles.fill}>
+      <Stack.Screen options={{ title: `#${task.number}` }} />
+      <ScrollView contentInsetAdjustmentBehavior="automatic" stickyHeaderIndices={[0]} contentContainerStyle={styles.content} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={c.textMuted} />}>
+        <StatusStrip />
+        <View style={styles.header}>
+          <T variant="title" accessibilityRole="header" selectable>
+            {task.title}
+          </T>
+          <View style={styles.meta}>
+            <StatusBadge state={task.state} />
+            <T variant="secondary" color="textMuted">
+              {task.kind === 'pr_review' ? 'PR' : 'Issue'} #{task.number}
+            </T>
+            <T variant="secondary" color="textMuted" style={styles.shrink}>
+              {repo ? repoLabel(repo) : 'Unknown repository'}
+            </T>
+          </View>
+          <T variant="secondary" color="textMuted">
+            {meta.description}
+          </T>
+          {task.stateReason ? (
+            <Note tone={meta.tone === 'danger' || meta.tone === 'warning' ? meta.tone : 'neutral'} icon={meta.tone === 'danger' || meta.tone === 'warning' ? 'warning' : 'info'}>
+              {task.stateReason}
+            </Note>
+          ) : null}
+        </View>
+
+        <Row onPress={() => openExternal(task.prUrl ?? task.url)} accessibilityLabel={task.prUrl ? `Open pull request ${task.prNumber ?? ''} on GitHub` : 'Open on GitHub'}>
+          <T color="accent" style={styles.fill}>
+            {task.prUrl ? `Open pull request #${task.prNumber ?? task.number} on GitHub` : 'Open on GitHub'}
+          </T>
+          <Icon name="external" color={c.accent} size={16} />
+        </Row>
+
+        <SectionHeader title="Priority" detail={pending === 'reprioritize' ? 'Saving…' : undefined} />
+        <Chips label="Priority" options={PRIORITY_OPTIONS} value={task.priority} disabled={block !== null || pending !== null || !actions.includes('reprioritize')} onChange={(priority) => priority !== task.priority && void run({ action: 'reprioritize', priority })} />
+
+        {task.plan ? (
+          <>
+            <SectionHeader title="Plan" />
+            <View style={styles.block}>
+              <T variant="secondary" numberOfLines={planOpen ? undefined : PLAN_LINES_COLLAPSED} selectable>
+                {task.plan}
+              </T>
+            </View>
+            <Row onPress={() => setPlanOpen((open) => !open)} accessibilityState={{ expanded: planOpen }}>
+              <T variant="secondary" color="accent">
+                {planOpen ? 'Show less' : 'Show the full plan'}
+              </T>
+            </Row>
+          </>
+        ) : null}
+
+        <SectionHeader title="Pull request" />
+        <Field label="Draft PR" value={task.prNumber === null ? 'Not opened yet' : `#${task.prNumber}`} />
+        {task.branch ? <Field label="Branch" value={task.branch} mono /> : null}
+        {task.headSha ? <Field label="Head commit" value={shortSha(task.headSha)} mono /> : null}
+        <Field label="Revisions" value={String(task.revision)} />
+
+        {detail ? (
+          <Evidence task={task} detail={detail} />
+        ) : (
+          <View style={styles.block}>
+            {loadError ? (
+              <>
+                <Note tone="danger" icon="warning">
+                  {loadError}
+                </Note>
+                <Button label="Retry" onPress={() => void load()} />
+              </>
+            ) : live ? (
+              <View style={styles.loading} accessible accessibilityRole="progressbar" accessibilityLabel="Loading review, checks and files">
+                <ActivityIndicator color={c.textMuted} />
+                <T variant="secondary" color="textMuted">
+                  Loading review, checks and files
+                </T>
+              </View>
+            ) : (
+              <Note icon="offline">Review findings, checks, changed files and the timeline load from the server and are not available offline.</Note>
+            )}
+          </View>
+        )}
+
+        <SectionHeader title="Cost" detail={task.usage.estimated ? 'Estimated' : undefined} />
+        <Field label="Spent" value={formatUsd(task.usage.costUsd)} />
+        <Field label="Tokens" value={`${task.usage.inputTokens.toLocaleString()} in · ${task.usage.outputTokens.toLocaleString()} out`} />
+        <Field label="Attempts" value={String(task.attempts)} />
+      </ScrollView>
+
+      <SafeAreaView edges={['bottom', 'left', 'right']} style={{ backgroundColor: c.bg }}>
+        <View style={[styles.actions, { borderTopColor: c.border }]}>
+          {actionError ? (
+            <Note tone="danger" icon="warning">
+              {actionError}
+            </Note>
+          ) : buttons.length === 0 ? (
+            <Note>{`This task is ${meta.label.toLowerCase()}. No actions are available.`}</Note>
+          ) : block ? (
+            <Note>{block}</Note>
+          ) : null}
+          {buttons.length > 0 ? (
+            <View style={styles.buttons}>
+              {buttons.map((action) => (
+                <Button
+                  key={action}
+                  style={styles.button}
+                  variant={action === 'cancel' ? 'danger' : action === 'pause' ? 'secondary' : 'primary'}
+                  label={ACTION_LABELS[action]}
+                  pending={pending === action}
+                  disabled={block !== null || pending !== null}
+                  onPress={() => void run({ action })}
+                />
+              ))}
+            </View>
+          ) : null}
+        </View>
+      </SafeAreaView>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  fill: { flex: 1 },
+  shrink: { flexShrink: 1 },
+  content: { paddingBottom: space[8] },
+  header: { gap: space[4], paddingHorizontal: space[6], paddingVertical: space[6] },
+  meta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: space[5], rowGap: space[1] },
+  line: { flexWrap: 'nowrap', alignItems: 'flex-start' },
+  column: { flexDirection: 'column', flexWrap: 'nowrap', alignItems: 'stretch' },
+  block: { gap: space[5], paddingHorizontal: space[6], paddingVertical: space[5] },
+  loading: { flexDirection: 'row', alignItems: 'center', gap: space[4] },
+  actions: { gap: space[4], paddingHorizontal: space[6], paddingVertical: space[5], borderTopWidth: StyleSheet.hairlineWidth },
+  buttons: { flexDirection: 'row', flexWrap: 'wrap', gap: space[4] },
+  button: { flexGrow: 1 },
+});
