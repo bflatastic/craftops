@@ -155,7 +155,7 @@ The code is shared. Differences:
   (`android.googleServicesFile` in `app.config.ts`), and upload the FCM V1 service account key with
   `eas credentials`. This is not set up in the repository.
 - Plain http is allowed by `android:usesCleartextTraffic`, set by the inline plugin in `app.config.ts`.
-- Icons are Material Symbols rendered by `expo-symbols`. Task row actions are a long-press dialog, where
+- Icons are Material Symbols rendered by `expo-symbols`. Task row actions are a long-press bottom sheet, where
   iOS has a native context menu.
 
 ## Checks
@@ -166,8 +166,7 @@ cd apps/mobile && npx expo-doctor
 cd apps/mobile && npx expo export --platform ios --output-dir <a directory outside the repository>
 ```
 
-Unit tests are `apps/mobile/src/**/*.test.ts` (vitest, pure logic only, no network). The root
-`vitest.config.ts` must include that pattern for `pnpm test` to run them.
+Unit tests are `apps/mobile/src/**/*.test.ts` (vitest, pure logic only, no network): `pnpm vitest run apps/mobile`.
 
 ## Verified
 
@@ -176,14 +175,16 @@ Checked on Windows 11 on 2026-12-05, with no Mac, no iOS Simulator, no Android e
 Run, with result:
 
 - `pnpm --filter @craftops/mobile typecheck`: passed, no errors.
-- Unit tests, 7 files, 41 tests: passed. Run with a temporary vitest config that includes
-  `apps/mobile/src/**/*.test.ts`, because the root config does not include that pattern yet.
+- `pnpm vitest run apps/mobile`: 7 files, 47 tests passed.
 - `npx expo-doctor`: "20/20 checks passed. No issues detected!"
 - `npx expo export --platform ios`: succeeded, one Hermes bundle of 3.6 MB. Code from the three workspace
   packages is in the bundle. No `metro.config.js` was needed.
 - `npx expo export --platform android`: succeeded, one Hermes bundle of 3.7 MB.
 - `npx oxlint apps/mobile`: exit code 0.
 - `npx expo config`: resolves `app.config.ts`.
+- The app's data layer against a demo server on `127.0.0.1`, from a Node script (not the app, not iOS):
+  demo pairing, the live connection, the app's own filters and counts on the real snapshot, event paging,
+  a task pause seen as a server update, global pause and resume, task detail, device revocation. All passed.
 
 Not run:
 
@@ -191,8 +192,9 @@ Not run:
   offline strip, context menus, the pairing redirect, Dynamic Type, VoiceOver, landscape, dark mode.
 - No `eas` command (`init`, `build`, `submit`, `device:create`, `credentials`). The steps above follow
   the EAS documentation and have not been exercised for this project.
-- Pairing, live updates, task actions and pause/resume against a running server. `pnpm demo` did not start
-  on this host on that date (a missing module in `packages/test-fixtures`).
+- Any screen against a running server: the check above exercised the client and the pure logic, not the
+  interface.
+- Screen readers: what VoiceOver and TalkBack actually speak, and the row accessibility actions.
 - Push: permission prompt, token registration, delivery, opening a task from a notification.
 - SecureStore and the SQLite key-value cache at runtime.
 - Android beyond the JavaScript bundle export.

@@ -9,6 +9,7 @@ import { Icon } from '@/components/Icon';
 import { StatusStrip } from '@/components/StatusStrip';
 import { Button, Field, Note, Row, SectionHeader, T } from '@/components/ui';
 import { ROLE_SUMMARY } from '@/lib/actions';
+import { announce } from '@/lib/announce';
 import { formatSyncTime } from '@/lib/format';
 import { PUSH_KINDS, type PushKind } from '@/lib/notify';
 import { confirm, haptic } from '@/lib/perform';
@@ -96,7 +97,10 @@ function Notifications() {
     const result = await enablePush();
     refreshPermission();
     setEnabling(false);
-    if (result.ok) return haptic.confirmed();
+    if (result.ok) {
+      haptic.confirmed();
+      return announce('Push notifications are set up for this device.');
+    }
     haptic.error();
     setProblem(result.reason);
   };
@@ -126,14 +130,23 @@ function Notifications() {
         </Note>
       </View>
       {(Object.keys(PUSH_KINDS) as PushKind[]).map((kind) => (
-        <Row key={kind} style={styles.switchRow}>
+        // one element for screen readers: the whole row is the switch, and the control inside it is hidden from them
+        <Row
+          key={kind}
+          style={styles.switchRow}
+          onPress={() => setNotifyPref(kind, !prefs[kind])}
+          accessibilityRole="switch"
+          accessibilityState={{ checked: prefs[kind] }}
+          accessibilityLabel={PUSH_KINDS[kind].label}
+          accessibilityHint={PUSH_KINDS[kind].description}
+        >
           <View style={styles.fill}>
             <T>{PUSH_KINDS[kind].label}</T>
             <T variant="secondary" color="textMuted">
               {PUSH_KINDS[kind].description}
             </T>
           </View>
-          <Switch value={prefs[kind]} onValueChange={(on) => setNotifyPref(kind, on)} trackColor={{ true: c.accent }} accessibilityLabel={PUSH_KINDS[kind].label} accessibilityHint={PUSH_KINDS[kind].description} />
+          <Switch value={prefs[kind]} onValueChange={(on) => setNotifyPref(kind, on)} trackColor={{ true: c.accent }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" />
         </Row>
       ))}
       <View style={styles.block}>

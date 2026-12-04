@@ -1,13 +1,13 @@
 import type { Task, TaskAction } from '@craftops/contracts';
 import { STATE_META, space } from '@craftops/design-tokens';
 import { Link } from 'expo-router';
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import { Alert, Platform, StyleSheet, View } from 'react-native';
 
-import { ACTION_LABELS, legalActions, type ActionId } from '@/lib/actions';
+import { ACTION_LABELS, ACTION_PENDING, legalActions, type ActionId } from '@/lib/actions';
 import { confirmTaskAction, openExternal, performTaskAction } from '@/lib/perform';
 
-import { Row, StatusBadge, T } from './ui';
+import { ActionSheet, Row, StatusBadge, T, type Choice } from './ui';
 
 type RowAction = Exclude<ActionId, 'reprioritize'>;
 
@@ -21,61 +21,70 @@ const SHOWS_CAUSE = new Set(['waiting', 'review', 'attention']);
 export const TaskRow = memo(function TaskRow({ task, repo, block }: { task: Task; repo: string; block: string | null }) {
   const meta = STATE_META[task.state];
   const cause = SHOWS_CAUSE.has(meta.group) ? task.stateReason : null;
-  // priority has four choices, so it is changed from the task screen rather than a menu item
-  const actions = block ? [] : legalActions(task.state).filter((action): action is RowAction => action !== 'reprioritize');
+  const [pending, setPending] = useState<RowAction | null>(null);
+  const [sheetOpen, setSheetOpen] = useState(false);
 
   const run = async (action: RowAction) => {
     const request: TaskAction = { action };
     if (!(await confirmTaskAction(task, request))) return;
-    const error = await performTaskAction(task.id, request);
+    setPending(action);
+    const error = await performTaskAction(task, request);
+    setPending(null);
     if (error) Alert.alert(`${ACTION_LABELS[action]} failed`, error);
   };
-  const openOnGitHub = () => openExternal(task.prUrl ?? task.url);
 
-  // iOS gets the native context menu below; elsewhere a long press offers the two most useful choices (a native alert holds three buttons).
-  const fallbackMenu = () => {
-    const first = actions[0];
-    Alert.alert(`#${task.number} ${task.title}`, block ?? undefined, [
-      { text: 'Open on GitHub', onPress: openOnGitHub },
-      ...(first ? [{ text: ACTION_LABELS[first], onPress: () => void run(first) }] : []),
-      { text: 'Close', style: 'cancel' as const },
-    ]);
-  };
+  // One list for the iOS context menu, the sheet elsewhere, and the screen-reader actions.
+  // Priority has four choices, so it is changed from the task screen rather than a menu item.
+  const actions = block || pending ? [] : legalActions(task.state).filter((action): action is RowAction => action !== 'reprioritize');
+  const choices: Choice[] = [
+    { id: 'github', label: 'Open on GitHub', onPress: () => openExternal(task.prUrl ?? task.url) },
+    ...actions.map((action) => ({ id: action, label: ACTION_LABELS[action], destructive: action === 'cancel', onPress: () => void run(action) })),
+  ];
+  const progress = pending ? ACTION_PENDING[pending] : null;
 
   return (
-    <Link href={{ pathname: '/tasks/[id]', params: { id: task.id } }} asChild>
-      <Link.Trigger>
-        <Row
-          onLongPress={Platform.OS === 'ios' ? undefined : fallbackMenu}
-          accessibilityLabel={`${meta.label}. Number ${task.number}, ${task.title}. ${repo}.${cause ? ` ${cause}` : ''}`}
-          accessibilityHint="Opens the task. Touch and hold for actions."
-        >
-          <View style={styles.body}>
-            <T numberOfLines={2}>{task.title}</T>
-            <View style={styles.meta}>
-              <StatusBadge state={task.state} />
-              <T variant="secondary" color="textMuted" style={styles.tabular}>
-                #{task.number}
-              </T>
-              <T variant="secondary" color="textMuted" numberOfLines={1} style={styles.shrink}>
-                {repo}
-              </T>
+    <>
+      <Link href={{ pathname: '/tasks/[id]', params: { id: task.id } }} asChild>
+        <Link.Trigger>
+          <Row
+            onLongPress={Platform.OS === 'ios' ? undefined : () => setSheetOpen(true)}
+            accessibilityLabel={`${meta.label}. Number ${task.number}, ${task.title}. ${repo}.${cause ? ` ${cause}` : ''}${progress ? ` ${progress}` : ''}`}
+            accessibilityHint="Opens the task. Touch and hold for actions."
+            accessibilityState={{ busy: pending !== null }}
+            accessibilityActions={choices.map(({ id, label }) => ({ name: id, label }))}
+            onAccessibilityAction={(event) => choices.find((choice) => choice.id === event.nativeEvent.actionName)?.onPress()}
+          >
+            <View style={styles.body}>
+              <T numberOfLines={2}>{task.title}</T>
+              <View style={styles.meta}>
+                <StatusBadge state={task.state} />
+                <T variant="secondary" color="textMuted" style={styles.tabular}>
+                  #{task.number}
+                </T>
+                <T variant="secondary" color="textMuted" numberOfLines={1} style={styles.shrink}>
+                  {repo}
+                </T>
+              </View>
+              {progress ? (
+                <T variant="secondary" color="accent">
+                  {progress}
+                </T>
+              ) : cause ? (
+                <T variant="secondary" color="textMuted" numberOfLines={3}>
+                  {cause}
+                </T>
+              ) : null}
             </View>
-            {cause ? (
-              <T variant="secondary" color="textMuted" numberOfLines={3}>
-                {cause}
-              </T>
-            ) : null}
-          </View>
-        </Row>
-      </Link.Trigger>
-      <Link.Menu title={block ?? undefined}>
-        <Link.MenuAction title="Open on GitHub" icon="arrow.up.right.square" onPress={openOnGitHub} />
-        {actions.map((action) => (
-          <Link.MenuAction key={action} title={ACTION_LABELS[action]} destructive={action === 'cancel'} onPress={() => void run(action)} />
-        ))}
-      </Link.Menu>
-    </Link>
+          </Row>
+        </Link.Trigger>
+        <Link.Menu title={block ?? undefined}>
+          {choices.map((choice) => (
+            <Link.MenuAction key={choice.id} title={choice.label} icon={choice.id === 'github' ? 'arrow.up.right.square' : undefined} destructive={choice.destructive} onPress={choice.onPress} />
+          ))}
+        </Link.Menu>
+      </Link>
+      {sheetOpen ? <ActionSheet title={`#${task.number} ${task.title}`} message={block} choices={choices} onClose={() => setSheetOpen(false)} /> : null}
+    </>
   );
 });
 

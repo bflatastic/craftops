@@ -3,7 +3,9 @@ import * as Haptics from 'expo-haptics';
 import * as Linking from 'expo-linking';
 import { Alert } from 'react-native';
 
-import { errorMessage, getActive } from './session';
+import { ACTION_LABELS } from './actions';
+import { announce } from './announce';
+import { errorMessage, getActive, until } from './session';
 
 const quiet = () => {};
 /** Haptics mark outcomes only: a server-confirmed action, or an error. Routine updates stay silent. */
@@ -27,11 +29,15 @@ export function confirm(title: string, message: string, confirmLabel: string, di
   );
 }
 
-/** Runs a server call and reports its outcome with haptics. Resolves to the error message, or null once the server confirmed. */
-export async function confirmed(call: () => Promise<unknown>): Promise<string | null> {
+/**
+ * Runs a server call and reports its outcome: haptics, and `done` spoken to a screen reader once the server confirmed.
+ * Resolves to the error message (the caller shows it, which also speaks it), or null on success.
+ */
+export async function confirmed(call: () => Promise<unknown>, done?: string): Promise<string | null> {
   try {
     await call();
     haptic.confirmed();
+    if (done) announce(done);
     return null;
   } catch (err) {
     haptic.error();
@@ -47,12 +53,17 @@ export async function confirmTaskAction(task: Pick<Task, 'number' | 'state'>, ac
   return true;
 }
 
-/** Sends one task action. Resolves to the error message, or null once the server accepted it; the task itself changes when the server's update arrives. */
-export function performTaskAction(taskId: string, action: TaskAction): Promise<string | null> {
-  return confirmed(async () => {
-    const result = await getActive().client.api.taskAction(taskId, action);
+/**
+ * Sends one task action and resolves to the error message, or null. On success it resolves only when the
+ * server's own update of the task has arrived, so a control can stay pending until what it shows is true.
+ */
+export async function performTaskAction(task: Pick<Task, 'id' | 'number' | 'version'>, action: TaskAction): Promise<string | null> {
+  const failure = await confirmed(async () => {
+    const result = await getActive().client.api.taskAction(task.id, action);
     if (!result.ok) throw new Error(result.error ?? 'The server refused the action.');
-  });
+  }, `Task ${task.number}: ${ACTION_LABELS[action.action].toLowerCase()} accepted by the server.`);
+  if (!failure) await until((s) => s.status !== 'live' || (s.snapshot?.tasks.find((t) => t.id === task.id)?.version ?? task.version) > task.version);
+  return failure;
 }
 
 /** Task and PR links come from the server; only https is ever handed to the system. */

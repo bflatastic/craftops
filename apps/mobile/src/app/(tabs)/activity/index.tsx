@@ -1,13 +1,13 @@
 import type { ActivityEvent } from '@craftops/contracts';
 import { space } from '@craftops/design-tokens';
 import { useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, RefreshControl, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, FlatList, StyleSheet, View } from 'react-native';
 
 import { EventRow, LEVELS } from '@/components/EventRow';
 import { StatusStrip } from '@/components/StatusStrip';
-import { Button, Chips, ListPlaceholder, Note, T, type ChipOption } from '@/components/ui';
+import { Button, Chips, ListPlaceholder, Note, T, useRefresh, type ChipOption } from '@/components/ui';
 import { mergeEvents, selectEvents, selectLive, selectPhase, type LevelFilter } from '@/lib/selectors';
-import { errorMessage, getActive, useRealtime } from '@/lib/session';
+import { errorMessage, getActive, resync, useRealtime } from '@/lib/session';
 import { useColors } from '@/lib/theme';
 
 const PAGE_SIZE = 50;
@@ -30,7 +30,6 @@ export default function ActivityScreen() {
   const c = useColors();
   const [level, setLevel] = useState<LevelFilter>('all');
   const [history, setHistory] = useState(NO_HISTORY);
-  const [refreshing, setRefreshing] = useState(false);
   // a page that answers after the filter changed or a refresh started belongs to nothing on screen
   const generation = useRef(0);
 
@@ -62,11 +61,8 @@ export default function ActivityScreen() {
     if (live && next !== 'all') void load(next, undefined, true);
     else generation.current++;
   };
-  const refresh = async () => {
-    setRefreshing(true);
-    await load(level, undefined, true);
-    setRefreshing(false);
-  };
+  // offline there is nothing to page through: retry the connection, and reload history only once it is back
+  const { refreshControl, refreshing } = useRefresh(async () => (await resync()) && load(level, undefined, true));
 
   return (
     <FlatList
@@ -78,7 +74,7 @@ export default function ActivityScreen() {
       contentContainerStyle={styles.content}
       onEndReached={loadOlder}
       onEndReachedThreshold={0.5}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={c.textMuted} />}
+      refreshControl={refreshControl}
       ListHeaderComponent={
         <View style={{ backgroundColor: c.bg }}>
           <StatusStrip />

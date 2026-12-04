@@ -3,18 +3,18 @@ import { PRIORITY_LABELS, type Check, type Finding, type Task, type TaskAction, 
 import { STATE_META, space, type Tone } from '@craftops/design-tokens';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { EventRow } from '@/components/EventRow';
 import { Icon, type IconName } from '@/components/Icon';
 import { StatusStrip } from '@/components/StatusStrip';
-import { Button, Chips, Field, ListPlaceholder, Note, Row, SectionHeader, StatusBadge, T } from '@/components/ui';
-import { ACTION_LABELS, controlBlock, legalActions, type ActionId } from '@/lib/actions';
+import { Button, Chips, Field, ListPlaceholder, Note, Row, SectionHeader, StatusBadge, T, useRefresh } from '@/components/ui';
+import { ACTION_LABELS, ACTION_PENDING, controlBlock, legalActions, type ActionId } from '@/lib/actions';
 import { formatUsd, shortSha } from '@/lib/format';
 import { confirmTaskAction, openExternal, performTaskAction } from '@/lib/perform';
 import { repoLabel, selectLive, selectRepos } from '@/lib/selectors';
-import { errorMessage, getActive, until, useRealtime } from '@/lib/session';
+import { errorMessage, getActive, resync, useRealtime } from '@/lib/session';
 import { toneColor, useColors } from '@/lib/theme';
 
 const PLAN_LINES_COLLAPSED = 8;
@@ -32,6 +32,8 @@ const VERDICTS: Record<NonNullable<Task['reviewVerdict']>, Mark> = {
   request_changes: { label: 'Changes requested', icon: 'message-square-warning', tone: 'warning' },
   needs_human: { label: 'Needs a human decision', icon: 'octagon-alert', tone: 'warning' },
 };
+/** Shown only where the section header does not already say it. */
+const SEVERITY_LABELS: Record<Finding['severity'], string | null> = { blocking: null, major: 'Major', minor: 'Minor', nit: 'Nit' };
 const CHECK_STATUS: Record<Check['status'], Mark> = {
   passed: { label: 'Passed', icon: 'circle-check', tone: 'success' },
   failed: { label: 'Failed', icon: 'circle-x', tone: 'danger' },
@@ -63,18 +65,22 @@ function Findings({ title, findings }: { title: string; findings: Finding[] }) {
   return (
     <>
       <SectionHeader title={title} detail={String(findings.length)} />
-      {findings.map((finding) => (
-        <Row key={finding.id} accessible style={styles.column}>
-          <T>{finding.title}</T>
-          <T variant="secondary" color="textMuted">
-            {finding.severity}
-            {finding.file ? ` · ${finding.file}${finding.line === null ? '' : `:${finding.line}`}` : ''}
-          </T>
-          <T variant="secondary" color="textMuted" numberOfLines={4}>
-            {finding.rationale}
-          </T>
-        </Row>
-      ))}
+      {findings.map((finding) => {
+        const where = [SEVERITY_LABELS[finding.severity], finding.file ? `${finding.file}${finding.line === null ? '' : `:${finding.line}`}` : null].filter(Boolean).join(' · ');
+        return (
+          <Row key={finding.id} accessible style={styles.column}>
+            <T>{finding.title}</T>
+            {where ? (
+              <T variant="secondary" color="textMuted">
+                {where}
+              </T>
+            ) : null}
+            <T variant="secondary" color="textMuted">
+              {finding.rationale}
+            </T>
+          </Row>
+        );
+      })}
     </>
   );
 }
@@ -177,7 +183,6 @@ export default function TaskScreen() {
   const snapshotTask = useRealtime((s) => s.snapshot?.tasks.find((t) => t.id === id) ?? null);
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
   const [planOpen, setPlanOpen] = useState(false);
   const [pending, setPending] = useState<ActionId | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -196,6 +201,8 @@ export default function TaskScreen() {
         ),
     [id],
   );
+  // offline the request could hang until the system gives up: retry the connection first, and load only once it is back
+  const { refreshControl } = useRefresh(async () => (await resync()) && load());
   // Refetch when the server reports a newer version of this task, and when the connection comes back.
   const version = snapshotTask?.version;
   useEffect(() => {
@@ -222,22 +229,16 @@ export default function TaskScreen() {
     if (!(await confirmTaskAction(task, action))) return;
     setActionError(null);
     setPending(action.action);
-    const failure = await performTaskAction(task.id, action);
-    // stay pending until the server's own update shows the change
-    if (!failure) await until((s) => s.status !== 'live' || (s.snapshot?.tasks.find((t) => t.id === task.id)?.version ?? task.version) > task.version);
+    // resolves once the server's own update shows the change
+    const failure = await performTaskAction(task, action);
     setPending(null);
     setActionError(failure);
-  };
-  const refresh = async () => {
-    setRefreshing(true);
-    await load();
-    setRefreshing(false);
   };
 
   return (
     <View style={styles.fill}>
       <Stack.Screen options={{ title: `#${task.number}` }} />
-      <ScrollView contentInsetAdjustmentBehavior="automatic" stickyHeaderIndices={[0]} contentContainerStyle={styles.content} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={c.textMuted} />}>
+      <ScrollView contentInsetAdjustmentBehavior="automatic" stickyHeaderIndices={[0]} contentContainerStyle={styles.content} refreshControl={refreshControl}>
         <StatusStrip />
         <View style={styles.header}>
           <T variant="title" accessibilityRole="header" selectable>
@@ -256,7 +257,7 @@ export default function TaskScreen() {
             {meta.description}
           </T>
           {task.stateReason ? (
-            <Note tone={meta.tone === 'danger' || meta.tone === 'warning' ? meta.tone : 'neutral'} icon={meta.tone === 'danger' || meta.tone === 'warning' ? 'warning' : 'info'}>
+            <Note quiet tone={meta.tone === 'danger' || meta.tone === 'warning' ? meta.tone : 'neutral'} icon={meta.tone === 'danger' || meta.tone === 'warning' ? 'warning' : 'info'}>
               {task.stateReason}
             </Note>
           ) : null}
@@ -269,7 +270,7 @@ export default function TaskScreen() {
           <Icon name="external" color={c.accent} size={16} />
         </Row>
 
-        <SectionHeader title="Priority" detail={pending === 'reprioritize' ? 'Saving…' : undefined} />
+        <SectionHeader title="Priority" detail={pending === 'reprioritize' ? ACTION_PENDING.reprioritize : undefined} />
         <Chips label="Priority" options={PRIORITY_OPTIONS} value={task.priority} disabled={block !== null || pending !== null || !actions.includes('reprioritize')} onChange={(priority) => priority !== task.priority && void run({ action: 'reprioritize', priority })} />
 
         {task.plan ? (
@@ -342,7 +343,7 @@ export default function TaskScreen() {
                   key={action}
                   style={styles.button}
                   variant={action === 'cancel' ? 'danger' : action === 'pause' ? 'secondary' : 'primary'}
-                  label={ACTION_LABELS[action]}
+                  label={pending === action ? ACTION_PENDING[action] : ACTION_LABELS[action]}
                   pending={pending === action}
                   disabled={block !== null || pending !== null}
                   onPress={() => void run({ action })}

@@ -2,28 +2,30 @@ import type { Task } from '@craftops/contracts';
 import { STATE_GROUPS, space } from '@craftops/design-tokens';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
-import { FlatList, RefreshControl, StyleSheet, View } from 'react-native';
+import { FlatList, StyleSheet, View } from 'react-native';
 import type { SearchBarCommands } from 'react-native-screens';
 
 import { StatusStrip } from '@/components/StatusStrip';
 import { TaskRow } from '@/components/TaskRow';
-import { Chips, ListPlaceholder, Row, T, type ChipOption } from '@/components/ui';
+import { Chips, ListPlaceholder, Row, T, useRefresh, type ChipOption } from '@/components/ui';
 import { controlBlock } from '@/lib/actions';
 import { filterTasks, groupCounts, isGroupFilter, repoLabel, selectLive, selectPhase, selectRepos, selectTasks, type GroupFilter } from '@/lib/selectors';
 import { getActive, resync, useRealtime } from '@/lib/session';
 import { useColors } from '@/lib/theme';
 
+/** The default list: everything that still needs work. Finished tasks are one tap away, under Done. */
+const DEFAULT_GROUP: GroupFilter = 'open';
 const keyOf = (task: Task) => task.id;
 
 export default function TasksScreen() {
   const c = useColors();
   // The filters live in the route, so the Overview can link straight to a group and there is one source of truth.
   const params = useLocalSearchParams<{ group?: string; repo?: string }>();
-  const group: GroupFilter = isGroupFilter(params.group) ? params.group : 'all';
+  const group: GroupFilter = isGroupFilter(params.group) ? params.group : DEFAULT_GROUP;
   const [query, setQuery] = useState('');
   // typing stays responsive while a long list re-filters
   const deferredQuery = useDeferredValue(query);
-  const [refreshing, setRefreshing] = useState(false);
+  const { refreshControl } = useRefresh(resync);
   const searchBar = useRef<SearchBarCommands>(null);
 
   const tasks = useRealtime(selectTasks);
@@ -37,15 +39,10 @@ export default function TasksScreen() {
   const repoNames = useMemo(() => new Map(repos.map((r) => [r.id, repoLabel(r)])), [repos]);
   const counts = useMemo(() => groupCounts(tasks, repoId), [tasks, repoId]);
   const visible = useMemo(() => filterTasks(tasks, { group, repoId, query: deferredQuery }), [tasks, group, repoId, deferredQuery]);
-  const groupOptions = useMemo<ChipOption<GroupFilter>[]>(() => [{ id: 'all', label: 'All', count: counts.all }, ...STATE_GROUPS.map((g) => ({ id: g.id, label: g.label, count: counts[g.id] }))], [counts]);
+  const groupOptions = useMemo<ChipOption<GroupFilter>[]>(() => [{ id: DEFAULT_GROUP, label: 'Open', count: counts.open }, ...STATE_GROUPS.map((g) => ({ id: g.id, label: g.label, count: counts[g.id] }))], [counts]);
 
   const renderItem = useCallback(({ item }: { item: Task }) => <TaskRow task={item} repo={repoNames.get(item.repoId) ?? 'Unknown repository'} block={block} />, [repoNames, block]);
-  const refresh = async () => {
-    setRefreshing(true);
-    await resync();
-    setRefreshing(false);
-  };
-  const filtered = group !== 'all' || repoId !== null || query !== '';
+  const filtered = group !== DEFAULT_GROUP || repoId !== null || query !== '';
   const clearFilters = () => {
     // the native search field keeps its own text
     searchBar.current?.clearText();
@@ -78,12 +75,12 @@ export default function TasksScreen() {
         keyboardShouldPersistTaps="handled"
         stickyHeaderIndices={[0]}
         contentContainerStyle={styles.content}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={c.textMuted} />}
+        refreshControl={refreshControl}
         ListHeaderComponent={
           <View style={{ backgroundColor: c.bg }}>
             <StatusStrip />
             <View style={[styles.filters, { borderBottomColor: c.border }]}>
-              <Chips label="Filter by status" options={groupOptions} value={group} onChange={(id) => router.setParams({ group: id === 'all' ? undefined : id })} />
+              <Chips label="Filter by status" options={groupOptions} value={group} onChange={(id) => router.setParams({ group: id === DEFAULT_GROUP ? undefined : id })} />
               {repo ? (
                 <Row onPress={() => router.setParams({ repo: undefined })} accessibilityLabel={`Showing ${repoLabel(repo)} only`} accessibilityHint="Shows all repositories." style={styles.repo}>
                   <T variant="secondary" color="textMuted" style={styles.fill}>
@@ -102,7 +99,7 @@ export default function TasksScreen() {
             phase={phase}
             error={error}
             onRetry={() => getActive().client.realtime.retryNow()}
-            title={filtered ? 'No tasks match these filters.' : 'No tasks yet. They appear when CraftOps finds issues or pull requests in an enabled repository.'}
+            title={filtered ? 'No tasks match these filters.' : counts.all > 0 ? 'No open tasks. Finished work is under Done.' : 'No tasks yet. They appear when CraftOps finds issues or pull requests in an enabled repository.'}
             actionLabel={filtered ? 'Clear filters' : undefined}
             onAction={clearFilters}
           />

@@ -5,7 +5,7 @@ import { memo } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { formatSyncTime } from '@/lib/format';
-import type { Level } from '@/lib/selectors';
+import { eventMessage, type Level } from '@/lib/selectors';
 import { toneColor, useColors } from '@/lib/theme';
 
 import { Icon, type IconName } from './Icon';
@@ -22,23 +22,23 @@ export const EventRow = memo(function EventRow({ event, linkToTask = true }: { e
   const c = useColors();
   const level = LEVELS[event.level];
   const time = formatSyncTime(Date.parse(event.ts), Date.now());
+  const message = eventMessage(event);
   const taskId = linkToTask ? event.taskId : null;
   return (
     <Row
       onPress={taskId ? () => router.push({ pathname: '/tasks/[id]', params: { id: taskId } }) : undefined}
       accessible
-      accessibilityLabel={`${level.label}. ${event.message}. ${time}.`}
+      accessibilityLabel={`${level.label}. ${message}. ${time}.`}
       accessibilityHint={taskId ? 'Opens the task.' : undefined}
       style={styles.row}
     >
       <Icon name={level.icon} color={toneColor(c, level.tone)} size={16} />
       <View style={styles.body}>
-        <T variant="secondary" numberOfLines={4}>
-          {event.message}
-        </T>
+        {/* never cut: an event without a task has nowhere else to be read in full */}
+        <T variant="secondary">{message}</T>
         <T variant="caption" color="textMuted" style={styles.tabular}>
           {event.level === 'info' ? '' : `${level.label} · `}
-          {time} · {event.type}
+          {time}
         </T>
       </View>
     </Row>

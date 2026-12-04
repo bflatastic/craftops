@@ -5,7 +5,9 @@ import Storage from 'expo-sqlite/kv-store';
 import { useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 
+import { announce } from './announce';
 import { decodeCache, encodeCache } from './cache';
+import { connectionAnnouncement } from './selectors';
 import { createStore } from './tiny-store';
 
 /** The device token lives in the Keychain / Keystore only. */
@@ -52,8 +54,16 @@ function start(session: Session): Active {
     written = snapshot;
     void Storage.setItem(KV.snapshot, encodeCache(session.serverUrl, snapshot, syncedAt)).catch(() => {});
   };
+  let saidOffline = false;
   const unsubscribe = realtime.subscribe(() => {
     const state = realtime.getState();
+    // Announced here, once: the strip that shows it is mounted on every screen. Not while in the background,
+    // where the system closes the socket as a matter of course.
+    const spoken = AppState.currentState === 'active' ? connectionAnnouncement(state, saidOffline) : null;
+    if (spoken) {
+      saidOffline = state.status !== 'live';
+      announce(spoken);
+    }
     // only state the server confirmed is worth keeping
     if (state.status === 'live' && !state.stale && state.snapshot !== written) timer ??= setTimeout(write, CACHE_WRITE_DELAY_MS);
   });
@@ -171,8 +181,14 @@ export function until(done: (state: RealtimeState) => boolean): Promise<void> {
   });
 }
 
-/** Pull-to-refresh: refetch authoritative state, or retry the connection when offline. */
-export const resync = (): Promise<void> => getActive().client.realtime.refresh();
+/** Pull-to-refresh: refetch authoritative state, or retry the connection when offline. Resolves to whether the server is reachable. */
+export async function resync(): Promise<boolean> {
+  const { realtime } = getActive().client;
+  await realtime.refresh();
+  // offline, refresh() only starts a reconnect and returns at once: wait (bounded) for that attempt's outcome
+  await until((state) => state.status !== 'connecting');
+  return realtime.getState().status === 'live';
+}
 
 export const usePaired = () => useSyncExternalStore(store.subscribe, () => store.get().paired);
 export const useSessionNotice = () => useSyncExternalStore(store.subscribe, () => store.get().notice);

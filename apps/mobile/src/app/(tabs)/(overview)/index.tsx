@@ -2,14 +2,14 @@ import type { AgentRole } from '@craftops/contracts';
 import { STATE_GROUPS, radius, space, type Tone } from '@craftops/design-tokens';
 import { router } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-screens/experimental';
 
 import { EventRow } from '@/components/EventRow';
 import { Icon, type IconName } from '@/components/Icon';
 import { StatusStrip } from '@/components/StatusStrip';
 import { TaskRow } from '@/components/TaskRow';
-import { Button, ListPlaceholder, Note, Row, SectionHeader, T } from '@/components/ui';
+import { Button, ListPlaceholder, Note, Row, SectionHeader, T, useRefresh } from '@/components/ui';
 import { controlBlock } from '@/lib/actions';
 import { formatElapsed, formatUsd, percentOf } from '@/lib/format';
 import { confirm, confirmed } from '@/lib/perform';
@@ -227,18 +227,19 @@ function PauseBar() {
   const c = useColors();
   const paused = useRealtime((s) => s.snapshot?.server.paused ?? false);
   const block = useControlBlock();
-  const [pending, setPending] = useState(false);
+  // the direction that was asked for: `paused` flips before the wait ends, and the label must not flip with it
+  const [pending, setPending] = useState<'Pausing…' | 'Resuming…' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const toggle = async () => {
     const next = !paused;
     if (next && !(await confirm('Pause automation?', 'Running agents will be stopped. Tasks keep their place.', 'Pause', 'Keep running'))) return;
     setError(null);
-    setPending(true);
+    setPending(next ? 'Pausing…' : 'Resuming…');
     const { api } = getActive().client;
-    const failure = await confirmed(() => (next ? api.pause() : api.resume()));
+    const failure = await confirmed(() => (next ? api.pause() : api.resume()), next ? 'Automation paused.' : 'Automation resumed.');
     if (!failure) await until((s) => s.status !== 'live' || s.snapshot?.server.paused === next);
-    setPending(false);
+    setPending(null);
     setError(failure);
   };
 
@@ -254,9 +255,9 @@ function PauseBar() {
         ) : null}
         <Button
           variant={paused ? 'primary' : 'secondary'}
-          label={pending ? (paused ? 'Resuming…' : 'Pausing…') : paused ? 'Resume automation' : 'Pause automation'}
+          label={pending ?? (paused ? 'Resume automation' : 'Pause automation')}
           hint={paused ? 'Lets agents start work again.' : 'Stops running agents. Asks for confirmation first.'}
-          pending={pending}
+          pending={pending !== null}
           disabled={block !== null}
           onPress={() => void toggle()}
         />
@@ -266,15 +267,9 @@ function PauseBar() {
 }
 
 export default function OverviewScreen() {
-  const c = useColors();
   const phase = useRealtime(selectPhase);
   const error = useRealtime((s) => s.error);
-  const [refreshing, setRefreshing] = useState(false);
-  const refresh = async () => {
-    setRefreshing(true);
-    await resync();
-    setRefreshing(false);
-  };
+  const { refreshControl } = useRefresh(resync);
 
   return (
     <View style={styles.fill}>
@@ -282,7 +277,7 @@ export default function OverviewScreen() {
         contentInsetAdjustmentBehavior="automatic"
         stickyHeaderIndices={[0]}
         contentContainerStyle={styles.content}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={c.textMuted} />}
+        refreshControl={refreshControl}
       >
         <StatusStrip />
         {phase === 'ready' ? (

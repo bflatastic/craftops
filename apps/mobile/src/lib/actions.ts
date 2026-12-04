@@ -3,6 +3,8 @@ import { ROLE_RANK, isTerminal, type DeviceRole, type TaskAction, type TaskState
 export type ActionId = TaskAction['action'];
 
 export const ACTION_LABELS: Record<ActionId, string> = { pause: 'Pause', resume: 'Resume', retry: 'Retry', reprioritize: 'Change priority', cancel: 'Cancel task' };
+/** Shown from the tap until the server's own update arrives. */
+export const ACTION_PENDING: Record<ActionId, string> = { pause: 'Pausing…', resume: 'Resuming…', retry: 'Retrying…', reprioritize: 'Saving…', cancel: 'Cancelling…' };
 
 /**
  * Actions the task state machine allows from `state`, most useful first.

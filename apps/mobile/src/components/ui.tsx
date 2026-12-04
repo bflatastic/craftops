@@ -1,8 +1,10 @@
 import type { TaskState } from '@craftops/contracts';
 import { STATE_META, fontWeight, layout, radius, space, type ThemeColors, type Tone } from '@craftops/design-tokens';
-import type { ReactNode } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type PressableProps, type StyleProp, type TextInputProps, type TextProps, type ViewStyle } from 'react-native';
+import { useState, type ReactNode } from 'react';
+import { ActivityIndicator, Modal, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, type PressableProps, type StyleProp, type TextInputProps, type TextProps, type ViewStyle } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useAnnounce } from '@/lib/announce';
 import { toneColor, type, useColors } from '@/lib/theme';
 
 import { Icon, type IconName } from './Icon';
@@ -120,12 +122,16 @@ export function Input({ label, helper, error, mono, style, ...rest }: TextInputP
   );
 }
 
-/** An inline explanation: why something is disabled, stale or failed. Errors are announced. */
-export function Note({ children, tone = 'neutral', icon = 'info', style }: { children: string; tone?: Tone; icon?: IconName; style?: StyleProp<ViewStyle> }) {
+/**
+ * An inline explanation: why something is disabled, stale or failed. A result (danger or success) is spoken to
+ * screen readers when it appears; `quiet` is for a note that describes standing state rather than a result.
+ */
+export function Note({ children, tone = 'neutral', icon = 'info', quiet = false, style }: { children: string; tone?: Tone; icon?: IconName; quiet?: boolean; style?: StyleProp<ViewStyle> }) {
   const c = useColors();
-  const alert = tone === 'danger';
+  const spoken = !quiet && (tone === 'danger' || tone === 'success');
+  useAnnounce(spoken ? children : null);
   return (
-    <View style={[styles.note, style]} accessible accessibilityRole={alert ? 'alert' : 'text'} accessibilityLiveRegion={alert ? 'polite' : 'none'}>
+    <View style={[styles.note, style]} accessible accessibilityRole={spoken && tone === 'danger' ? 'alert' : 'text'}>
       <Icon name={icon} color={toneColor(c, tone)} size={16} />
       <T variant="secondary" color="textMuted" style={styles.fill}>
         {children}
@@ -176,7 +182,7 @@ export function Chips<V extends string | number>({ label, options, value, onChan
                 {option.label}
               </T>
               {option.count === undefined ? null : (
-                <T variant="secondary" color={selected ? 'accent' : 'textFaint'} style={styles.tabular}>
+                <T variant="secondary" color={selected ? 'accent' : 'textMuted'} style={styles.tabular}>
                   {option.count}
                 </T>
               )}
@@ -185,6 +191,59 @@ export function Chips<V extends string | number>({ label, options, value, onChan
         );
       })}
     </ScrollView>
+  );
+}
+
+/** Pull-to-refresh whose spinner always ends: also when `run` rejects, or settles before the spinner was drawn. */
+export function useRefresh(run: () => Promise<unknown>) {
+  const c = useColors();
+  const [refreshing, setRefreshing] = useState(false);
+  const onRefresh = () => {
+    setRefreshing(true);
+    void run()
+      .catch(() => {})
+      .finally(() => setRefreshing(false));
+  };
+  return { refreshing, refreshControl: <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={c.textMuted} /> };
+}
+
+export interface Choice {
+  id: string;
+  label: string;
+  destructive?: boolean;
+  onPress: () => void;
+}
+
+/** A bottom sheet of choices, for platforms without a native context menu (a system alert holds three buttons at most). */
+export function ActionSheet({ title, message, choices, onClose }: { title: string; message?: string | null; choices: Choice[]; onClose: () => void }) {
+  const c = useColors();
+  const insets = useSafeAreaInsets();
+  return (
+    <Modal transparent animationType="fade" onRequestClose={onClose}>
+      <View style={styles.sheetLayer}>
+        <Pressable style={[StyleSheet.absoluteFill, { backgroundColor: c.overlay }]} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" />
+        <View style={[styles.sheet, { backgroundColor: c.surface, paddingBottom: insets.bottom }]}>
+          <View style={styles.sheetHeader}>
+            <T weight="semibold" accessibilityRole="header">
+              {title}
+            </T>
+            {message ? <Note>{message}</Note> : null}
+          </View>
+          {[...choices, { id: 'close', label: 'Close', onPress: () => {} }].map((choice: Choice) => (
+            <Row
+              key={choice.id}
+              accessibilityLabel={choice.label}
+              onPress={() => {
+                onClose();
+                choice.onPress();
+              }}
+            >
+              <T color={choice.destructive ? 'danger' : 'text'}>{choice.label}</T>
+            </Row>
+          ))}
+        </View>
+      </View>
+    </Modal>
   );
 }
 
@@ -246,6 +305,9 @@ const styles = StyleSheet.create({
   chips: { paddingHorizontal: space[5], gap: space[2] },
   chipTarget: { minHeight: layout.touchTarget, justifyContent: 'center' },
   chip: { flexDirection: 'row', alignItems: 'center', gap: space[3], paddingHorizontal: space[5], paddingVertical: space[3], borderRadius: radius.full },
+  sheetLayer: { flex: 1, justifyContent: 'flex-end' },
+  sheet: { borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg },
+  sheetHeader: { gap: space[4], paddingHorizontal: space[6], paddingTop: space[7], paddingBottom: space[4] },
   skeleton: { height: space[5], borderRadius: radius.sm },
   skeletonWide: { flexBasis: '100%', maxWidth: '70%' },
   skeletonNarrow: { flexBasis: '100%', maxWidth: '40%' },
