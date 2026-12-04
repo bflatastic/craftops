@@ -8,6 +8,8 @@ Method: code reading, then a proof for every suspicion that could be proven with
 
 Counts: 1 Critical, 6 High, 7 Medium, 9 Low.
 
+> **Status (2026-12-05):** every finding below was fixed after this review, each with a regression test (commits `e3bff88`, `aed533d`, `a0ec90f`, `3c3847b`). The text is kept as written, so it describes the code before those fixes. The fixes were not re-reviewed independently. Summary: [REPORT.md](REPORT.md).
+
 ---
 
 ## Critical
