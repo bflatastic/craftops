@@ -106,7 +106,7 @@ function SpendChart({ days }: { days: readonly Totals[] }) {
   const last = dayLabel(days[days.length - 1]!.key);
   return (
     <figure className="m-0 flex flex-col gap-1" style={{ maxWidth: days.length * 40 }}>
-      <div className="text-sm text-muted">Top of the chart: {formatMoney(peak.costUsd)} per day</div>
+      <div className="text-sm text-muted">Highest day: {formatMoney(peak.costUsd)} on {dayLabel(peak.key)}</div>
       <svg
         role="img"
         aria-label={`Daily spend from ${first} to ${last}: ${formatMoney(total)} in total, highest ${formatMoney(peak.costUsd)} on ${dayLabel(peak.key)}.`}

@@ -96,9 +96,12 @@ const DeviceRow = memo(function DeviceRow({ device, gate, onRevoke }: { device: 
       <span className="w-28 shrink-0 text-muted max-[1100px]:hidden">
         Seen <RelativeTime iso={device.lastSeenAt} />
       </span>
-      <span className="w-44 shrink-0 truncate text-muted max-[1100px]:hidden">{device.expiresAt ? `Expires ${formatDateTime(device.expiresAt)}` : 'Does not expire'}</span>
+      <span className="w-44 shrink-0 truncate text-muted max-[1100px]:hidden" title={device.expiresAt ? `Expires ${formatDateTime(device.expiresAt)}` : undefined}>
+        {device.expiresAt ? `Expires ${formatDateTime(device.expiresAt)}` : 'Does not expire'}
+      </span>
       <Button variant="danger" disabledReason={gate} onClick={() => onRevoke(device)}>
-        Revoke
+        {/* the name is part of the accessible name, so the buttons differ; an aria-label would drop the disabled reason */}
+        Revoke<span className="sr-only"> {device.name}</span>
       </Button>
     </Row>
   );

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeTask } from '../test/fixtures';
-import { DEFAULT_VIEW, filterTasks, isLegal, legalActions, legalTargets, parseView, serializeView, sortTasks, summarizeResults, toggleSelection, upcomingTasks } from './tasks';
+import { DEFAULT_VIEW, NEEDS_YOU, eventMessage, filterTasks, isLegal, legalActions, legalTargets, parseView, serializeView, sortTasks, summarizeResults, toggleSelection, upcomingTasks } from './tasks';
 
 const repos = new Map([
   ['r1', 'acme/app'],
@@ -19,12 +19,20 @@ const view = (patch: Partial<typeof DEFAULT_VIEW>) => ({ ...DEFAULT_VIEW, ...pat
 describe('task view', () => {
   it('round-trips through the URL and writes only non-defaults', () => {
     expect(serializeView(DEFAULT_VIEW)).toBe('');
-    const v = view({ view: 'board', q: 'zoom fix', repo: 'r2', status: 'g:attention', kind: 'issue', priority: '0', blocker: true, sort: 'cost', dir: 'asc' });
+    const v = view({ view: 'board', q: 'zoom fix', repo: 'r2', status: 'g:attention', kind: 'issue', priority: '0', blocker: true, done: true, sort: 'cost', dir: 'asc' });
     expect(parseView(serializeView(v))).toEqual(v);
   });
   it('falls back to defaults for unknown parameters', () => {
     expect(parseView('view=grid&status=nope&sort=name&priority=9&dir=sideways')).toEqual(DEFAULT_VIEW);
     expect(parseView('sort=cost').dir).toBe('desc');
+    expect(parseView(`status=${NEEDS_YOU}`).status).toBe(NEEDS_YOU);
+  });
+});
+
+describe('eventMessage', () => {
+  it('shows state labels for a transition and leaves every other event as sent', () => {
+    expect(eventMessage({ type: 'task.transition', message: '#12 waiting_ci → ready_for_merge: checks passed', data: { from: 'waiting_ci', to: 'ready_for_merge' } })).toBe('#12 Waiting for CI → Ready for merge review: checks passed');
+    expect(eventMessage({ type: 'task.reprioritized', message: '#12 priority 2 → 0', data: { from: 2, to: 0 } })).toBe('#12 priority 2 → 0');
   });
 });
 
@@ -43,10 +51,22 @@ describe('filterTasks', () => {
     expect(ids(filterTasks(tasks, view({ priority: '2' }), repos))).toBe('ad');
     expect(ids(filterTasks(tasks, view({ blocker: true }), repos))).toBe('cd');
   });
+  it('hides finished work unless it is asked for', () => {
+    expect(ids(filterTasks(tasks, DEFAULT_VIEW, repos))).toBe('abcd');
+    expect(ids(filterTasks(tasks, view({ done: true }), repos))).toBe('abcde');
+    expect(ids(filterTasks(tasks, view({ status: 'g:done' }), repos))).toBe('e');
+    expect(ids(filterTasks(tasks, view({ status: 'completed' }), repos))).toBe('e');
+  });
+  it('filters to what needs the user: blocked, failed and ready for merge review', () => {
+    const ready = makeTask({ id: 'f', state: 'ready_for_merge' });
+    expect(ids(filterTasks([...tasks, ready], view({ status: NEEDS_YOU }), repos))).toBe('cf');
+  });
 });
 
 describe('sortTasks', () => {
   it('sorts by each key in both directions with a stable tiebreak', () => {
+    // the default: state group (attention, active, …, done), then priority, then age
+    expect(ids(sortTasks(tasks, 'state', 'asc'))).toBe('cbdae');
     expect(ids(sortTasks(tasks.slice(0, 4), 'priority', 'asc'))).toBe('cbda');
     expect(ids(sortTasks(tasks.slice(0, 4), 'age', 'desc'))).toBe('dabc');
     expect(ids(sortTasks(tasks.slice(0, 3), 'updated', 'desc'))).toBe('cab');

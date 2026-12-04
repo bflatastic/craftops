@@ -11,7 +11,8 @@ export function usePause() {
   const { api } = useSession().client;
   const server = useServer();
   const gate = useGate();
-  const [pending, setPending] = useState(false);
+  // the direction that was asked for: the realtime change can land before the answer, and the label must not flip with it
+  const [pending, setPending] = useState<'pause' | 'resume' | null>(null);
   const [error, setError] = useState<string | null>(null);
   // the REST answer can arrive before the realtime change; hold it until the snapshot agrees
   const [confirmed, setConfirmed] = useState<boolean | null>(null);
@@ -21,7 +22,7 @@ export function usePause() {
 
   const toggle = async () => {
     if (pending || gate || !server) return;
-    setPending(true);
+    setPending(paused ? 'resume' : 'pause');
     setError(null);
     try {
       const status = await (paused ? api.resume() : api.pause('Paused from the desktop app'));
@@ -32,7 +33,7 @@ export function usePause() {
       setError(message);
       toast.error(paused ? 'Could not resume automation' : 'Could not pause automation', message);
     } finally {
-      setPending(false);
+      setPending(null);
     }
   };
 

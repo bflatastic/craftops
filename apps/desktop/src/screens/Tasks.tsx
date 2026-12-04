@@ -1,15 +1,15 @@
 import { PRIORITY_LABELS, TASK_STATES, type Task } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, Bookmark, ExternalLink as ExternalIcon, PanelRight, SquareKanban, Table2, Trash2, X } from 'lucide-react';
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Bookmark, ExternalLink as ExternalIcon, PanelRight, SlidersHorizontal, SquareKanban, Table2, Trash2, X } from 'lucide-react';
 import { createContext, memo, use, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useSearch } from 'wouter';
 import { PREF, readPref, usePref, writePref } from '../app/prefs';
 import { navigate, taskPath } from '../app/router';
 import { SnapshotGate } from '../app/Shell';
-import { useGate, useRepoNames, useRepos, useRuns, useTasks } from '../app/store';
+import { useGate, useRepoNames, useRepos, useRunningRun, useTasks } from '../app/store';
 import { formatAge, useNow } from '../lib/format';
-import { DEFAULT_DIR, DEFAULT_VIEW, filterTasks, groupOf, parseView, serializeView, sortTasks, toggleSelection, type SortKey, type TaskView } from '../lib/tasks';
-import { Button, Checkbox, cn, ContextMenu, EmptyState, IconButton, Money, openLink, Popover, ROW_SELECTED, SearchInput, Select, StateIcon, StatusBadge, TextField, VirtualList, VirtualTable, type Column, type MenuItemDef, type SelectOption } from '../ui';
+import { DEFAULT_DIR, DEFAULT_VIEW, filterTasks, fullText, groupOf, NEEDS_YOU, parseView, serializeView, sortTasks, toggleSelection, type SortKey, type TaskView } from '../lib/tasks';
+import { Button, Checkbox, cn, EmptyState, IconButton, Money, openLink, Popover, ROW_SELECTED, RowContextMenu, SearchInput, Select, StateIcon, StatusBadge, TextField, VirtualList, VirtualTable, type Column, type MenuItemDef, type SelectOption } from '../ui';
 import { ActionOutcomeLine, TaskActionButtons, taskMenuItems, useTaskActions } from './taskActions';
 import { TaskDetail } from './TaskDetail';
 
@@ -24,8 +24,7 @@ const RepoName = memo(function RepoName({ repoId }: { repoId: string }) {
 
 /** The agent working on the task right now, if any. */
 const AgentCell = memo(function AgentCell({ taskId }: { taskId: string }) {
-  const runs = useRuns();
-  const run = useMemo(() => runs.find((r) => r.taskId === taskId && r.status === 'running'), [runs, taskId]);
+  const run = useRunningRun(taskId);
   return run ? <span className="truncate">{`${run.role} · ${run.model ?? run.provider}`}</span> : <span className="text-faint">—</span>;
 });
 
@@ -44,12 +43,12 @@ const makeColumns = (toggle: (id: string, shift: boolean) => void): ReadonlyArra
   {
     id: 'select',
     header: <SelectAll />,
-    className: 'w-4 shrink-0',
+    className: 'w-6 shrink-0',
     cell: (t, selected) => (
       // the wrapper reads shift for range selection; the checkbox itself only displays the state.
-      // Full row height, so a near miss selects instead of opening the task.
+      // It fills the cell (24 × 32px), so a near miss selects instead of opening the task.
       <span
-        className="flex h-8 items-center"
+        className="flex h-8 w-full items-center"
         onClick={(e) => {
           e.stopPropagation();
           toggle(t.id, e.shiftKey);
@@ -63,11 +62,14 @@ const makeColumns = (toggle: (id: string, shift: boolean) => void): ReadonlyArra
   {
     id: 'title',
     header: 'Task',
-    className: 'flex-[3]',
+    // on a wide window the extra width goes to the cause, which is the longer text
+    className: 'flex-[3] @7xl:flex-[2]',
     cell: (t) => (
       <>
         <span className="shrink-0 text-muted">#{t.number}</span>
-        <span className="truncate">{t.title}</span>
+        <span className="truncate" title={t.title}>
+          {t.title}
+        </span>
       </>
     ),
   },
@@ -77,7 +79,7 @@ const makeColumns = (toggle: (id: string, shift: boolean) => void): ReadonlyArra
   {
     id: 'cause',
     header: 'Cause',
-    className: 'flex-[2] text-muted',
+    className: 'flex-[2] text-muted @7xl:flex-[3]',
     // always visible: a waiting, blocked or failed row says why right here
     cell: (t) => (t.stateReason ? <span className={cn('truncate', groupOf(t.state) === 'attention' && 'text-warning')} title={t.stateReason}>{t.stateReason}</span> : <span className="text-faint">—</span>),
   },
@@ -87,7 +89,10 @@ const makeColumns = (toggle: (id: string, shift: boolean) => void): ReadonlyArra
 
 /* ───────────── toolbar ───────────── */
 
-const STATUS_OPTIONS: ReadonlyArray<SelectOption> = [{ value: '', label: 'All' }, ...STATE_GROUPS.map((g) => ({ value: `g:${g.id}`, label: `Group: ${g.label}` })), ...TASK_STATES.map((s) => ({ value: s, label: STATE_META[s].label }))];
+/** the column that shows what each sort key orders by; "updated" has no column */
+const SORT_COLUMN: Partial<Record<SortKey, string>> = { state: 'status', priority: 'priority', age: 'age', cost: 'cost' };
+
+const STATUS_OPTIONS: ReadonlyArray<SelectOption> = [{ value: '', label: 'All' }, { value: NEEDS_YOU, label: 'Needs your attention' }, ...STATE_GROUPS.map((g) => ({ value: `g:${g.id}`, label: `Group: ${g.label}` })), ...TASK_STATES.map((s) => ({ value: s, label: STATE_META[s].label }))];
 const KIND_OPTIONS: ReadonlyArray<SelectOption<TaskView['kind']>> = [
   { value: '', label: 'All' },
   { value: 'issue', label: 'Issue' },
@@ -95,6 +100,7 @@ const KIND_OPTIONS: ReadonlyArray<SelectOption<TaskView['kind']>> = [
 ];
 const PRIORITY_OPTIONS: ReadonlyArray<SelectOption> = [{ value: '', label: 'All' }, ...PRIORITY_LABELS.map((label, i) => ({ value: String(i), label }))];
 const SORT_OPTIONS: ReadonlyArray<SelectOption<SortKey>> = [
+  { value: 'state', label: 'Status' },
   { value: 'priority', label: 'Priority' },
   { value: 'age', label: 'Age' },
   { value: 'updated', label: 'Updated' },
@@ -150,44 +156,61 @@ function SavedViews({ current, onRestore }: { current: string; onRestore: (searc
   );
 }
 
-function Toolbar({ view, search, setView, restore, shown, total }: { view: TaskView; search: string; setView: (patch: Partial<TaskView>) => void; restore: (search: string) => void; shown: number; total: number }) {
+/** The filters that are not `done`: "Show done" is a view choice and survives Clear. */
+const clearFilters = (view: TaskView): TaskView => ({ ...DEFAULT_VIEW, view: view.view, done: view.done, sort: view.sort, dir: view.dir });
+
+function Toolbar({ view, search, setView, restore, shown, total, doneHidden }: { view: TaskView; search: string; setView: (patch: Partial<TaskView>) => void; restore: (search: string) => void; shown: number; total: number; doneHidden: number }) {
   const repos = useRepos();
   const repoNames = useRepoNames();
   const repoOptions = useMemo<SelectOption[]>(() => [{ value: '', label: 'All' }, ...repos.map((r) => ({ value: r.id, label: repoNames.get(r.id) ?? r.id }))], [repos, repoNames]);
-  const filtered = serializeView({ ...view, view: 'table', sort: DEFAULT_VIEW.sort, dir: DEFAULT_VIEW.dir }) !== '';
-  return (
-    <div className="flex shrink-0 flex-wrap items-start gap-2 border-b border-line px-4 py-2">
-      {/* two groups: filters, then view controls — the second wraps as a unit on narrow windows */}
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-      <SearchInput label="Search tasks" value={view.q} onChange={(q) => setView({ q })} className="w-48!" />
-      <Select inline label="Repo" value={view.repo} onChange={(repo) => setView({ repo })} options={repoOptions} className="max-w-48" />
-      <Select inline label="Status" value={view.status} onChange={(status) => setView({ status })} options={STATUS_OPTIONS} className="max-w-56" />
+  const filtered = serializeView({ ...clearFilters(DEFAULT_VIEW), q: view.q, repo: view.repo, status: view.status, kind: view.kind, priority: view.priority, blocker: view.blocker }) !== '';
+  const fewer = Number(!!view.kind) + Number(!!view.priority) + Number(view.blocker);
+  // the less used filters: inline when the list is wide, behind one button when it is not, so the toolbar stays one row at the default window
+  const more = (
+    <>
       <Select inline label="Kind" value={view.kind} onChange={(kind) => setView({ kind })} options={KIND_OPTIONS} />
       <Select inline label="Priority" value={view.priority} onChange={(priority) => setView({ priority })} options={PRIORITY_OPTIONS} />
       <Checkbox label="Has blocker" checked={view.blocker} onChange={(blocker) => setView({ blocker })} />
-      {filtered && (
-        <Button variant="ghost" icon={<X size={14} aria-hidden />} onClick={() => setView({ ...DEFAULT_VIEW, view: view.view, sort: view.sort, dir: view.dir })}>
-          Clear
-        </Button>
-      )}
+    </>
+  );
+  return (
+    <div className="flex shrink-0 flex-wrap items-start gap-2 border-b border-line px-4 py-2">
+      {/* two groups: filters, then view controls. On a narrow list (the minimum window, or beside the detail pane) each takes its own row: two rows, never four */}
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 @max-5xl:basis-full">
+        <SearchInput label="Search tasks" value={view.q} onChange={(q) => setView({ q })} className="w-48! @max-4xl:w-36!" />
+        <Select inline label="Repo" value={view.repo} onChange={(repo) => setView({ repo })} options={repoOptions} className="max-w-48" />
+        <Select inline label="Status" value={view.status} onChange={(status) => setView({ status })} options={STATUS_OPTIONS} className="max-w-56" />
+        <div className="contents @max-6xl:hidden">{more}</div>
+        <div className="hidden @max-6xl:block">
+          <Popover className="flex flex-col items-start gap-3" trigger={<Button icon={<SlidersHorizontal size={14} aria-hidden />}>{fewer ? `Filters (${fewer})` : 'Filters'}</Button>}>
+            {more}
+          </Popover>
+        </div>
+        {/* the count says how much finished work the list leaves out */}
+        <Checkbox label={doneHidden ? `Show done (${doneHidden})` : 'Show done'} checked={view.done} onChange={(done) => setView({ done })} />
+        {filtered && (
+          <Button variant="ghost" icon={<X size={14} aria-hidden />} onClick={() => setView(clearFilters(view))}>
+            Clear
+          </Button>
+        )}
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-2">
-      <span aria-live="polite" className="whitespace-nowrap text-muted">
-        {shown === total ? `${total} tasks` : `${shown} of ${total} tasks`}
-      </span>
-      <Select inline label="Sort" value={view.sort} onChange={(sort) => setView({ sort, dir: DEFAULT_DIR[sort] })} options={SORT_OPTIONS} />
-      <IconButton label={view.dir === 'asc' ? 'Ascending — switch to descending' : 'Descending — switch to ascending'} onClick={() => setView({ dir: view.dir === 'asc' ? 'desc' : 'asc' })}>
-        {view.dir === 'asc' ? <ArrowUpNarrowWide size={15} aria-hidden /> : <ArrowDownWideNarrow size={15} aria-hidden />}
-      </IconButton>
-      <SavedViews current={search} onRestore={restore} />
-      <span role="group" aria-label="Layout" className="flex rounded-md border border-line">
-        <IconButton label="Table" aria-pressed={view.view === 'table'} onClick={() => setView({ view: 'table' })} className={cn('h-[26px]! rounded-r-none', view.view === 'table' && 'bg-active text-fg')}>
-          <Table2 size={15} aria-hidden />
+        <span aria-live="polite" className="whitespace-nowrap text-muted">
+          {shown === total ? `${total} tasks` : `${shown} of ${total} tasks`}
+        </span>
+        <Select inline label="Sort" value={view.sort} onChange={(sort) => setView({ sort, dir: DEFAULT_DIR[sort] })} options={SORT_OPTIONS} />
+        <IconButton label={view.dir === 'asc' ? 'Ascending — switch to descending' : 'Descending — switch to ascending'} onClick={() => setView({ dir: view.dir === 'asc' ? 'desc' : 'asc' })}>
+          {view.dir === 'asc' ? <ArrowUpNarrowWide size={15} aria-hidden /> : <ArrowDownWideNarrow size={15} aria-hidden />}
         </IconButton>
-        <IconButton label="Board" aria-pressed={view.view === 'board'} onClick={() => setView({ view: 'board' })} className={cn('h-[26px]! rounded-l-none', view.view === 'board' && 'bg-active text-fg')}>
-          <SquareKanban size={15} aria-hidden />
-        </IconButton>
-      </span>
+        <SavedViews current={search} onRestore={restore} />
+        <span role="group" aria-label="Layout" className="flex rounded-md border border-line">
+          <IconButton label="Table" aria-pressed={view.view === 'table'} onClick={() => setView({ view: 'table' })} className={cn('h-[26px]! rounded-r-none', view.view === 'table' && 'bg-active text-fg')}>
+            <Table2 size={15} aria-hidden />
+          </IconButton>
+          <IconButton label="Board" aria-pressed={view.view === 'board'} onClick={() => setView({ view: 'board' })} className={cn('h-[26px]! rounded-l-none', view.view === 'board' && 'bg-active text-fg')}>
+            <SquareKanban size={15} aria-hidden />
+          </IconButton>
+        </span>
       </div>
     </div>
   );
@@ -197,13 +220,16 @@ function Toolbar({ view, search, setView, restore, shown, total }: { view: TaskV
 
 const BoardCard = memo(function BoardCard({ task, open, onOpen }: { task: Task; open: boolean; onOpen: (task: Task) => void }) {
   return (
-    <div onClick={() => onOpen(task)} className={cn('mx-2 flex h-[58px] cursor-pointer flex-col justify-center gap-0.5 rounded-md border border-line bg-surface px-2.5', open ? ROW_SELECTED : 'hover:border-line-strong')}>
+    <div onClick={() => onOpen(task)} className={cn('mx-2 flex h-[74px] cursor-pointer flex-col justify-center gap-0.5 rounded-md border border-line bg-surface px-2.5', open ? ROW_SELECTED : 'hover:border-line-strong')}>
       <div className="flex items-center gap-1.5">
         <StateIcon state={task.state} />
         <span className="shrink-0 text-muted">#{task.number}</span>
-        <span className="truncate">{task.title}</span>
+        <span className="truncate" title={task.title}>
+          {task.title}
+        </span>
       </div>
-      <div className="truncate text-sm text-muted" title={task.stateReason ?? undefined}>
+      {/* a column holds several states, so the card names its own; the cause gets the two lines */}
+      <div className="line-clamp-2 text-sm text-muted" title={task.stateReason ?? undefined}>
         {STATE_META[task.state].label}
         {task.stateReason && ` — ${task.stateReason}`}
       </div>
@@ -213,17 +239,29 @@ const BoardCard = memo(function BoardCard({ task, open, onOpen }: { task: Task; 
 
 function Board({ tasks, openId, onOpen }: { tasks: readonly Task[]; openId: string | null; onOpen: (task: Task) => void }) {
   const columns = useMemo(() => STATE_GROUPS.map((g) => ({ ...g, tasks: tasks.filter((t) => groupOf(t.state) === g.id) })), [tasks]);
+  const firstFilled = columns.findIndex((c) => c.tasks.length);
   return (
     <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto px-4 py-3">
       {columns.map((col, i) => (
-        <section key={col.id} aria-label={col.label} className="flex w-72 shrink-0 flex-col rounded-lg bg-raised/50">
+        // an empty column keeps its place in the order but only the width of its heading
+        <section key={col.id} aria-label={col.label} className={cn('flex shrink-0 flex-col rounded-lg bg-raised/50', col.tasks.length ? 'w-72' : 'w-36')}>
           <h2 className="flex h-9 shrink-0 items-center gap-2 px-3 font-semibold">
-            {col.label} <span className="font-normal text-muted">{col.tasks.length}</span>
+            <span className="truncate">{col.label}</span> <span className="font-normal text-muted">{col.tasks.length}</span>
           </h2>
-          {col.tasks.length ? (
-            <VirtualList items={col.tasks} getKey={(t) => t.id} rowHeight={64} label={col.label} scrollKey={`board-${col.id}`} primary={i === 0} onOpen={onOpen} renderRow={(t) => <BoardCard task={t} open={t.id === openId} onOpen={onOpen} />} />
-          ) : (
-            <p className="px-3 text-muted">Nothing here.</p>
+          {col.tasks.length > 0 && (
+            <VirtualList
+              role="listbox"
+              items={col.tasks}
+              getKey={(t) => t.id}
+              rowHeight={80}
+              label={col.label}
+              scrollKey={`board-${col.id}`}
+              primary={i === firstFilled}
+              isSelected={(t) => t.id === openId}
+              onOpen={onOpen}
+              activeDetail={fullText}
+              renderRow={(t) => <BoardCard task={t} open={t.id === openId} onOpen={onOpen} />}
+            />
           )}
         </section>
       ))}
@@ -255,6 +293,8 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
   const setView = (patch: Partial<TaskView>) => restore(serializeView({ ...view, ...patch }));
 
   const rows = useMemo(() => sortTasks(filterTasks(tasks, view, repoNames), view.sort, view.dir), [tasks, view, repoNames]);
+  // how much finished work the default view leaves out, so an empty or short list is never a surprise
+  const doneHidden = useMemo(() => (view.done || view.status ? 0 : filterTasks(tasks, { ...view, done: true }, repoNames).length - rows.length), [tasks, view, repoNames, rows.length]);
 
   /* selection: kept as ids, applied to what is visible */
   const [selected, setSelected] = useState<ReadonlySet<string>>(EMPTY_SET);
@@ -270,7 +310,10 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
     () => ({ all: rows.length > 0 && selectedTasks.length === rows.length, some: selectedTasks.length > 0, toggle: () => setSelected((prev) => (prev.size ? EMPTY_SET : new Set(order.current))) }),
     [rows.length, selectedTasks.length],
   );
-  const columns = useMemo(() => makeColumns(toggle), [toggle]);
+  const columns = useMemo(
+    () => makeColumns(toggle).map((c) => (c.id === SORT_COLUMN[view.sort] ? { ...c, sort: view.dir === 'asc' ? ('ascending' as const) : ('descending' as const) } : c)),
+    [toggle, view.sort, view.dir],
+  );
 
   const searchRef = useRef(search);
   searchRef.current = search;
@@ -296,32 +339,27 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
     <div className="flex min-h-0 flex-1">
       {showList && (
         <div className={cn('@container flex min-w-0 flex-1 flex-col', taskId && 'max-[1279px]:hidden')}>
-          <Toolbar view={view} search={search} setView={setView} restore={restore} shown={rows.length} total={tasks.length} />
+          <Toolbar view={view} search={search} setView={setView} restore={restore} shown={rows.length} total={tasks.length} doneHidden={doneHidden} />
           <SnapshotGate>
             {rows.length === 0 ? (
               tasks.length === 0 ? (
                 <EmptyState title="No tasks yet. Tasks appear when an enabled repository has eligible issues or pull requests." action={<Button onClick={() => navigate('/repositories')}>Go to Repositories</Button>} />
               ) : (
-                <EmptyState title="No tasks match these filters." action={<Button onClick={() => setView({ ...DEFAULT_VIEW, view: view.view })}>Clear filters</Button>} />
+                <EmptyState
+                  title={doneHidden ? `No open tasks match these filters. ${doneHidden} finished ${doneHidden === 1 ? 'task does' : 'tasks do'}.` : 'No tasks match these filters.'}
+                  action={doneHidden ? <Button onClick={() => setView({ done: true })}>Show done</Button> : <Button onClick={() => setView(clearFilters(view))}>Clear filters</Button>}
+                />
               )
             ) : (
-              <ContextMenu items={menuItems} className="flex min-h-0 flex-1 flex-col">
-                <div
-                  className="flex min-h-0 flex-1 flex-col"
-                  onContextMenuCapture={(e) => {
-                    const target = e.target as HTMLElement;
-                    setMenuTaskId(target.closest<HTMLElement>('[data-row-key]')?.dataset.rowKey ?? target.closest<HTMLElement>('[data-active-key]')?.dataset.activeKey ?? null);
-                  }}
-                >
-                  {view.view === 'table' ? (
-                    <SelectAllContext value={selectAll}>
-                      <VirtualTable rows={rows} columns={columns} getKey={(t) => t.id} label="Tasks" scrollKey="tasks" primary selected={selected} openKey={taskId} onOpen={open} onToggle={(t, _i, shift) => toggle(t.id, shift)} onRowClick={onRowClick} />
-                    </SelectAllContext>
-                  ) : (
-                    <Board tasks={rows} openId={taskId} onOpen={open} />
-                  )}
-                </div>
-              </ContextMenu>
+              <RowContextMenu items={menuItems} onTarget={setMenuTaskId}>
+                {view.view === 'table' ? (
+                  <SelectAllContext value={selectAll}>
+                    <VirtualTable rows={rows} columns={columns} getKey={(t) => t.id} label="Tasks" scrollKey="tasks" primary selected={selected} openKey={taskId} onOpen={open} activeDetail={fullText} onToggle={(t, _i, shift) => toggle(t.id, shift)} onRowClick={onRowClick} />
+                  </SelectAllContext>
+                ) : (
+                  <Board tasks={rows} openId={taskId} onOpen={open} />
+                )}
+              </RowContextMenu>
             )}
           </SnapshotGate>
           {/* docked below the list: appearing above it would move the rows under the pointer mid-selection */}

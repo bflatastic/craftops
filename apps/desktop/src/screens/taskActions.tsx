@@ -120,8 +120,11 @@ export function TaskActionButtons({ tasks, actions }: { tasks: readonly Task[]; 
 /** The same actions as menu items, for the row context menu. */
 export function taskMenuItems(task: Task, actions: TaskActions, gate: string | null): MenuItemDef[] {
   const legal = legalActions([task]);
-  const items: MenuItemDef[] = BUTTON_ACTIONS.filter((a) => legal.includes(a)).map((a) => ({ id: a, label: ACTION_LABEL[a], icon: ICON[a], danger: a === 'cancel', disabled: !!gate || !!actions.pending, onSelect: () => actions.request([task], { action: a }) }));
-  if (legal.includes('reprioritize')) items.push('separator', ...priorityItems([task], actions).map((item) => (item === 'separator' ? item : { ...item, label: `Priority: ${item.label}`, disabled: !!gate || !!actions.pending })));
+  // a disabled item always says why
+  const reason = gate ?? (actions.pending ? 'Another action is still in progress' : null);
+  const blocked = { disabled: !!reason, reason };
+  const items: MenuItemDef[] = BUTTON_ACTIONS.filter((a) => legal.includes(a)).map((a) => ({ id: a, label: ACTION_LABEL[a], icon: ICON[a], danger: a === 'cancel', ...blocked, onSelect: () => actions.request([task], { action: a }) }));
+  if (legal.includes('reprioritize')) items.push('separator', ...priorityItems([task], actions).map((item) => (item === 'separator' ? item : { ...item, label: `Priority: ${item.label}`, ...blocked })));
   return items;
 }
 

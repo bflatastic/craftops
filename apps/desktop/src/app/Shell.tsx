@@ -1,22 +1,15 @@
 import { Dialog } from '@base-ui/react/dialog';
 import { ATTENTION_STATES, type Task, type TaskState } from '@craftops/contracts';
-import { STATE_META } from '@craftops/design-tokens';
+import { STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
 import { CircleAlert, FlaskConical, Loader, Pause, Play, RefreshCw, Search, Wifi, WifiOff, X } from 'lucide-react';
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { Link, Route, Switch, useLocation, useRoute, useSearch } from 'wouter';
 import { formatClock } from '../lib/format';
 import { createShortcutHandler, type Shortcut } from '../lib/shortcuts';
+import { groupOf } from '../lib/tasks';
 import { platform } from '../platform';
-import { Activity } from '../screens/Activity';
-import { Agents } from '../screens/Agents';
 import { Overview } from '../screens/Overview';
-import { PullRequests } from '../screens/PullRequests';
-import { Repositories } from '../screens/Repositories';
-import { Rules } from '../screens/Rules';
-import { Settings } from '../screens/Settings';
-import { Tasks } from '../screens/Tasks';
-import { Usage } from '../screens/Usage';
-import { ActionError, Badge, Button, cn, Count, ErrorState, FLOAT, IconButton, Kbd, Money, SkeletonRows, Strip, Tooltip } from '../ui';
+import { Button, cn, Count, ErrorState, FLOAT, IconButton, Kbd, Money, SkeletonRows, Strip, Tooltip } from '../ui';
 import { CommandPalette } from './CommandPalette';
 import { usePause, type PauseState } from './pause';
 import { DEFAULT_NOTIFY, PREF, readPref, type NotifyPrefs } from './prefs';
@@ -52,9 +45,22 @@ const LIST_KEYS: ReadonlyArray<readonly [string, string]> = [
   ['Esc', 'Close the detail pane'],
 ];
 
+/** Every screen but the first one is its own chunk, fetched when its route is first opened. */
+const screen = <K extends string, P>(load: () => Promise<Record<K, ComponentType<P>>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));
+const Tasks = screen(() => import('../screens/Tasks'), 'Tasks');
+const PullRequests = screen(() => import('../screens/PullRequests'), 'PullRequests');
+const Agents = screen(() => import('../screens/Agents'), 'Agents');
+const Repositories = screen(() => import('../screens/Repositories'), 'Repositories');
+const Activity = screen(() => import('../screens/Activity'), 'Activity');
+const Usage = screen(() => import('../screens/Usage'), 'Usage');
+const Rules = screen(() => import('../screens/Rules'), 'Rules');
+const Settings = screen(() => import('../screens/Settings'), 'Settings');
+
 const inFloatingLayer = (target: EventTarget | null) => !!(target as Element | null)?.closest?.('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]');
 
 /* ───────────── sidebar ───────────── */
+
+const ATTENTION_LABEL = STATE_GROUPS.find((g) => g.id === 'attention')!.label;
 
 const Sidebar = memo(function Sidebar({ path }: { path: string }) {
   const tasks = useTasks();
@@ -62,7 +68,7 @@ const Sidebar = memo(function Sidebar({ path }: { path: string }) {
     let attention = 0;
     let ready = 0;
     for (const t of tasks) {
-      if (t.state === 'blocked' || t.state === 'failed') attention++;
+      if (groupOf(t.state) === 'attention') attention++;
       else if (t.state === 'ready_for_merge') ready++;
     }
     return { attention, ready };
@@ -78,21 +84,23 @@ const Sidebar = memo(function Sidebar({ path }: { path: string }) {
       </div>
       {NAV.map((n) => {
         const active = n === current;
+        // one meaning per badge: Tasks counts the attention group, Pull Requests counts what waits for a human merge review
         const count = n.id === 'tasks' ? counts.attention : n.id === 'pull-requests' ? counts.ready : 0;
-        const countLabel = n.id === 'tasks' ? 'need attention' : 'ready for merge review';
+        const countLabel = (n.id === 'tasks' ? ATTENTION_LABEL : STATE_META.ready_for_merge.label).toLowerCase();
         return (
           <Link
             key={n.id}
             href={n.path}
-            title={n.label}
+            title={count > 0 ? `${n.label} — ${count} ${countLabel}` : n.label}
             aria-current={active ? 'page' : undefined}
             className={cn('focus-inset relative flex h-7 items-center gap-2 rounded-md px-2 max-[1100px]:justify-center max-[1100px]:px-0', active ? 'bg-active font-medium text-fg' : 'text-muted hover:bg-raised hover:text-fg')}
           >
             <n.icon size={15} aria-hidden className="shrink-0" />
             <span className="flex-1 truncate max-[1100px]:sr-only">{n.label}</span>
             {count > 0 && (
-              <span className="max-[1100px]:absolute max-[1100px]:top-0 max-[1100px]:right-0 max-[1100px]:scale-75">
-                <Count value={count} tone={n.id === 'tasks' ? 'warning' : 'success'} />
+              // on the rail the badge keeps its text size and sits on the icon's corner
+              <span className="max-[1100px]:absolute max-[1100px]:-top-1 max-[1100px]:-right-1">
+                <Count value={count} tone={n.id === 'tasks' ? 'warning' : 'success'} className="max-[1100px]:h-4 max-[1100px]:min-w-4 max-[1100px]:px-0.5" />
                 <span className="sr-only"> {countLabel}</span>
               </span>
             )}
@@ -117,8 +125,9 @@ function ConnectionIndicator() {
     unauthorized: { icon: <CircleAlert size={14} aria-hidden className="text-danger" />, text: 'Not authorized' },
   }[status];
   return (
-    <Tooltip label={error ?? (syncedAt ? `Last sync ${formatClock(syncedAt)}` : null)}>
-      <span aria-live="polite" tabIndex={0} className="flex shrink-0 items-center gap-1.5 rounded-sm text-muted">
+    // the state comes first: on a narrow window the tooltip is the only place it is spelled out
+    <Tooltip label={error ?? (status === 'live' && syncedAt ? `Live · last sync ${formatClock(syncedAt)}` : view.text)}>
+      <span role="status" tabIndex={0} className="flex shrink-0 items-center gap-1.5 rounded-sm text-muted">
         {view.icon}
         <span className="max-[1180px]:sr-only">{view.text}</span>
       </span>
@@ -129,25 +138,17 @@ function ConnectionIndicator() {
 /** Always visible, one click each way. Shows the confirmed state and "pending" while the server is asked. */
 export function PauseControl({ pause }: { pause: PauseState }) {
   return (
-    <span className="flex shrink-0 items-center gap-2">
-      <ActionError error={pause.error} className="sr-only" />
-      {pause.paused && (
-        <Badge tone="warning">
-          <Pause size={12} aria-hidden />
-          Paused
-        </Badge>
-      )}
-      <Button
-        variant={pause.paused ? 'primary' : 'secondary'}
-        icon={pause.paused ? <Play size={14} aria-hidden /> : <Pause size={14} aria-hidden />}
-        pending={pause.pending}
-        disabled={!pause.ready}
-        disabledReason={pause.gate}
-        onClick={pause.toggle}
-      >
-        {pause.pending ? (pause.paused ? 'Resuming…' : 'Pausing…') : pause.paused ? 'Resume' : 'Pause'}
-      </Button>
-    </span>
+    // a failure is reported by the strip under the top bar, which stays until the next attempt
+    <Button
+      variant={pause.paused ? 'primary' : 'secondary'}
+      icon={pause.paused ? <Play size={14} aria-hidden /> : <Pause size={14} aria-hidden />}
+      pending={!!pause.pending}
+      disabled={!pause.ready}
+      disabledReason={pause.gate}
+      onClick={pause.toggle}
+    >
+      {pause.pending ? (pause.pending === 'pause' ? 'Pausing…' : 'Resuming…') : pause.paused ? 'Resume' : 'Pause'}
+    </Button>
   );
 }
 
@@ -166,7 +167,7 @@ function TopBar({ title, pause, onOpenPalette }: { title: string; pause: PauseSt
       )}
       {usage && (
         <Tooltip label={`Spent today against the daily limit${usage.estimated ? ' (includes estimated cost)' : ''}`}>
-          <Link href="/usage" className="shrink-0 rounded-sm text-muted hover:text-fg max-[1100px]:hidden">
+          <Link href="/usage" className="shrink-0 rounded-sm text-muted hover:text-fg">
             <span className="text-fg">
               <Money value={usage.todayUsd} estimated={usage.estimated} />
             </span>{' '}
@@ -194,7 +195,7 @@ function StatusStrips({ pause }: { pause: PauseState }) {
   return (
     <>
       {server?.mode === 'demo' && (
-        <Strip tone="info" icon={<FlaskConical size={14} aria-hidden />}>
+        <Strip quiet tone="info" icon={<FlaskConical size={14} aria-hidden />}>
           Demo mode — simulated data, nothing is sent to GitHub
         </Strip>
       )}
@@ -209,6 +210,11 @@ function StatusStrips({ pause }: { pause: PauseState }) {
           }
         >
           {syncedAt ? `Offline — showing data from ${formatClock(syncedAt)}. Actions are disabled.` : `Offline — cannot reach ${serverUrl}. Actions are disabled.`}
+        </Strip>
+      )}
+      {pause.error && (
+        <Strip tone="danger" icon={<CircleAlert size={14} aria-hidden />}>
+          Automation could not be {pause.paused ? 'resumed' : 'paused'}: {pause.error}
         </Strip>
       )}
       {pause.paused && (
@@ -260,14 +266,18 @@ function Background() {
 /* ───────────── shortcuts sheet ───────────── */
 
 function ShortcutSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  // focus starts on the title: on the Close button its tooltip would open and swallow the first Esc
+  const title = useRef<HTMLHeadingElement>(null);
   const rows: Array<readonly [string, string]> = [...SHORTCUTS.filter((s) => !s.action.startsWith('list') && s.action !== 'escape').map((s) => [s.keys.replaceAll('+', ' '), s.label] as const), ...LIST_KEYS];
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 z-40 bg-overlay transition-opacity duration-100 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
-        <Dialog.Popup className={cn(FLOAT, 'fixed top-0 right-0 z-50 flex h-full w-80 max-w-full flex-col rounded-none')}>
+        <Dialog.Popup initialFocus={title} className={cn(FLOAT, 'fixed top-0 right-0 z-50 flex h-full w-80 max-w-full flex-col rounded-none')}>
           <div className="flex h-11 shrink-0 items-center justify-between border-b border-line px-4">
-            <Dialog.Title className="font-semibold">Keyboard shortcuts</Dialog.Title>
+            <Dialog.Title ref={title} tabIndex={-1} className="font-semibold outline-none">
+              Keyboard shortcuts
+            </Dialog.Title>
             <Dialog.Close render={<IconButton label="Close" />}>
               <X size={15} aria-hidden />
             </Dialog.Close>
@@ -332,6 +342,15 @@ export function Shell() {
   const actRef = useRef(act);
   actRef.current = act;
 
+  // a new screen is announced by the window title and takes focus; moving within a screen (list → detail) keeps focus where it is
+  const nav = navForPath(path);
+  const firstScreen = useRef(true);
+  useEffect(() => {
+    document.title = `${nav.label} · CraftOps`;
+    if (!firstScreen.current) document.getElementById('main')?.focus();
+    firstScreen.current = false;
+  }, [nav]);
+
   // one subscription for the keyboard and the native menu; the handlers always see the latest state through the ref
   useEffect(() => {
     // bound in JS everywhere except under the macOS native menu, where they would fire twice
@@ -356,23 +375,25 @@ export function Shell() {
       </a>
       <Sidebar path={path} />
       <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar title={navForPath(path).label} pause={pause} onOpenPalette={() => setPaletteOpen(true)} />
+        <TopBar title={nav.label} pause={pause} onOpenPalette={() => setPaletteOpen(true)} />
         <StatusStrips pause={pause} />
         <main id="main" tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
-          <Switch>
-            <Route path="/" component={Overview} />
-            <Route path="/tasks/:id?">{(params) => <Tasks taskId={params.id ?? null} />}</Route>
-            <Route path="/pull-requests" component={PullRequests} />
-            <Route path="/agents" component={Agents} />
-            <Route path="/repositories" component={Repositories} />
-            <Route path="/activity" component={Activity} />
-            <Route path="/usage" component={Usage} />
-            <Route path="/rules" component={Rules} />
-            <Route path="/settings" component={Settings} />
-            <Route>
-              <ErrorState error={`There is no page at ${path}.`} onRetry={() => navigate('/')} />
-            </Route>
-          </Switch>
+          <Suspense fallback={<SkeletonRows rows={8} />}>
+            <Switch>
+              <Route path="/" component={Overview} />
+              <Route path="/tasks/:id?">{(params) => <Tasks taskId={params.id ?? null} />}</Route>
+              <Route path="/pull-requests" component={PullRequests} />
+              <Route path="/agents" component={Agents} />
+              <Route path="/repositories" component={Repositories} />
+              <Route path="/activity" component={Activity} />
+              <Route path="/usage" component={Usage} />
+              <Route path="/rules" component={Rules} />
+              <Route path="/settings" component={Settings} />
+              <Route>
+                <ErrorState error={`There is no page at ${path}.`} onRetry={() => navigate('/')} />
+              </Route>
+            </Switch>
+          </Suspense>
         </main>
       </div>
       <Background />

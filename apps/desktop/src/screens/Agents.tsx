@@ -7,7 +7,7 @@ import { SnapshotGate } from '../app/Shell';
 import { useRuns, useServer } from '../app/store';
 import { TaskLabel } from '../app/TaskLabel';
 import { formatDuration } from '../lib/format';
-import { Badge, Button, cn, DefList, Elapsed, EmptyState, Mono, Money, RelativeTime, Row, Rows, Section, StatusBadge, Tokens, VirtualTable, type Column } from '../ui';
+import { Badge, Button, cn, Elapsed, EmptyState, Mono, Money, RelativeTime, Row, Rows, Section, StatusBadge, Tokens, VirtualTable, type Column } from '../ui';
 
 const ROLE_LABEL: Record<AgentRole, string> = { triage: 'Triage', implement: 'Implement', review: 'Review', validate: 'Validate' };
 // validation runs no model: it is the repository's own build and test commands
@@ -40,10 +40,9 @@ const RunningRow = memo(function RunningRow({ slot, run }: { slot: string; run: 
             <Money value={run.usage.costUsd} estimated={run.usage.estimated} />
           </span>
         </div>
-        <div className="flex min-w-0 items-center gap-3 text-sm text-muted">
-          <span className="min-w-0 flex-1 truncate" title={run.lastActivity ?? undefined}>
-            {run.lastActivity ?? 'No activity reported yet'}
-          </span>
+        <div className="flex min-w-0 items-start gap-3 text-sm text-muted">
+          {/* wraps instead of truncating: a title tooltip cannot be opened from the keyboard */}
+          <span className="min-w-0 flex-1 break-words">{run.lastActivity ?? 'No activity reported yet'}</span>
           <span className="shrink-0">
             heartbeat <RelativeTime iso={run.heartbeatAt} />
           </span>
@@ -84,11 +83,12 @@ const RECENT_COLUMNS: ReadonlyArray<Column<FinishedRun>> = [
   },
   { id: 'role', header: 'Role', className: 'w-20 shrink-0', cell: (r) => ROLE_LABEL[r.role] },
   { id: 'model', header: 'Model', className: 'w-44 shrink-0 text-muted max-[1280px]:hidden', cell: (r) => <Mono className="truncate">{modelOf(r)}</Mono> },
-  { id: 'task', header: 'Task', className: 'flex-[2]', cell: (r) => <TaskLink taskId={r.taskId} /> },
+  // the row itself opens the task (click or Enter), so the grid stays one tab stop
+  { id: 'task', header: 'Task', className: 'flex-[3]', cell: (r) => <TaskLabel taskId={r.taskId} /> },
   {
     id: 'failure',
     header: 'Why',
-    className: 'flex-[3]',
+    className: 'flex-[2]',
     // a failed run always says why, in the list
     cell: (r) =>
       r.failureClass || r.failureDetail ? (
@@ -132,17 +132,21 @@ function AgentsBody() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex max-h-[60%] shrink-0 flex-col gap-6 overflow-y-auto border-b border-line px-4 py-4">
-        <Section title="Capacity" aside={<Link href="/rules" className="rounded-sm hover:text-fg hover:underline">Change limits in Rules</Link>}>
-          <DefList
-            items={[
-              ['AI slot limit', `${slots.aiLimit} configured`],
-              ['AI agents active', `${slots.aiActive} running now`],
-              ['Validation limit', `${slots.validationLimit} configured`],
-              ['Validation jobs active', `${slots.validationActive} running now — build and test commands, not an AI slot`],
-            ]}
-          />
-        </Section>
-        <Section title="Running now" aside={server.paused ? 'Automation is paused — no new runs will start' : null}>
+        <Section
+          title="Running now"
+          aside={
+            <>
+              {/* the slot rows below and the top bar already show the counts; only the limits and where to change them are new here */}
+              <span className="min-w-0 truncate">
+                {server.paused && 'Automation is paused — no new runs will start · '}
+                Limits: {slots.aiLimit} AI {slots.aiLimit === 1 ? 'agent' : 'agents'}, {slots.validationLimit} validation {slots.validationLimit === 1 ? 'job' : 'jobs'}
+              </span>
+              <Link href="/rules" className="shrink-0 rounded-sm hover:text-fg hover:underline">
+                Change in Rules
+              </Link>
+            </>
+          }
+        >
           <Rows label="Agent slots">
             {Array.from({ length: slotCount }, (_, i) => {
               const run = ai[i];

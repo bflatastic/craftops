@@ -92,7 +92,8 @@ const VARIANT = {
   primary: 'bg-accent text-on-accent hover:opacity-90',
   secondary: 'border border-line bg-raised text-fg hover:border-line-strong hover:bg-active',
   ghost: 'text-muted hover:bg-raised hover:text-fg data-[popup-open]:bg-raised data-[popup-open]:text-fg',
-  danger: 'border border-line bg-raised text-danger hover:border-line-strong hover:bg-active',
+  // hover stays on the danger tint: danger text on the active surface is just under 4.5:1 in the light theme
+  danger: 'border border-line bg-raised text-danger hover:border-line-strong hover:bg-danger-subtle',
   // filled danger only inside a confirmation
   'danger-fill': 'bg-danger text-bg hover:opacity-90',
 } as const;
@@ -171,8 +172,8 @@ export function Badge({ tone = 'neutral', children, className }: { tone?: Tone; 
 }
 
 /** Count next to a nav item or tab; reads as part of the label. */
-export function Count({ value, tone = 'neutral' }: { value: number; tone?: Tone }) {
-  return value > 0 ? <Badge tone={tone} className="min-w-5 justify-center px-1">{value}</Badge> : null;
+export function Count({ value, tone = 'neutral', className }: { value: number; tone?: Tone; className?: string }) {
+  return value > 0 ? <Badge tone={tone} className={cn('min-w-5 justify-center px-1', className)}>{value}</Badge> : null;
 }
 
 const STATE_ICONS: Record<StateIconName, LucideIcon> = {

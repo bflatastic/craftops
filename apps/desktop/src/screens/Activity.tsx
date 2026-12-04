@@ -2,11 +2,12 @@ import type { ActivityEvent } from '@craftops/contracts';
 import { CircleX, Info, type LucideIcon, TriangleAlert, X } from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
 import { Link } from 'wouter';
-import { taskPath } from '../app/router';
+import { navigate, taskPath } from '../app/router';
 import { useSession } from '../app/session';
 import { errorMessage, useQuery, useRecentEvents, useRepoNames, useRepos } from '../app/store';
 import { TaskLabel } from '../app/TaskLabel';
-import { ActionError, Button, cn, DataState, EmptyState, Mono, RelativeTime, SearchInput, Select, VirtualTable, type Column, type SelectOption } from '../ui';
+import { eventMessage } from '../lib/tasks';
+import { ActionError, Button, cn, DataState, EmptyState, Mono, RelativeTime, RowContextMenu, SearchInput, Select, VirtualTable, type Column, type MenuItemDef, type SelectOption } from '../ui';
 
 const PAGE = 100;
 type Level = ActivityEvent['level'];
@@ -30,6 +31,8 @@ interface Older {
 const noOlder = (key: string): Older => ({ key, events: [], done: false, loading: false, error: null });
 
 const eventKey = (e: ActivityEvent) => e.id;
+/** Enter on a row: the grid is one tab stop, so the row's task is opened from the row itself. */
+const openEventTask = (e: ActivityEvent) => e.taskId && navigate(taskPath(e.taskId));
 
 export const Activity = memo(function Activity() {
   const { api } = useSession().client;
@@ -73,6 +76,7 @@ export const Activity = memo(function Activity() {
     );
   };
 
+  const hasCorrelation = useMemo(() => loaded.some((e) => e.correlationId), [loaded]);
   const repoOptions = useMemo<Array<SelectOption>>(() => [{ value: 'all', label: 'All' }, ...repos.map((r) => ({ value: r.id, label: `${r.owner}/${r.name}` }))], [repos]);
 
   const columns = useMemo<Array<Column<ActivityEvent>>>(
@@ -96,12 +100,15 @@ export const Activity = memo(function Activity() {
       {
         id: 'message',
         header: 'Message',
-        className: 'flex-[3]',
-        cell: (e) => (
-          <span className="truncate" title={e.message}>
-            {e.message}
-          </span>
-        ),
+        className: 'flex-[4]',
+        cell: (e) => {
+          const message = eventMessage(e);
+          return (
+            <span className="truncate" title={message}>
+              {message}
+            </span>
+          );
+        },
       },
       { id: 'actor', header: 'Actor', className: 'w-32 shrink-0 text-muted max-[1440px]:hidden', cell: (e) => <span className="truncate">{`${e.actor.kind}:${e.actor.id}`}</span> },
       { id: 'repo', header: 'Repository', className: 'w-36 shrink-0 text-muted max-[1280px]:hidden', cell: (e) => <span className="truncate">{e.repoId ? (repoNames.get(e.repoId) ?? e.repoId) : '—'}</span> },
@@ -111,29 +118,47 @@ export const Activity = memo(function Activity() {
         className: 'w-20 shrink-0',
         cell: (e) =>
           e.taskId ? (
-            <Button variant="ghost" title="Show only this task’s events" onClick={() => setTaskId(e.taskId)}>
+            <Button variant="ghost" tabIndex={-1} title="Show only this task’s events" onClick={() => setTaskId(e.taskId)}>
               <TaskLabel taskId={e.taskId} withTitle={false} />
             </Button>
           ) : (
             <span className="text-muted">—</span>
           ),
       },
-      {
-        id: 'correlation',
-        header: 'Correlation',
-        className: 'w-24 shrink-0',
-        cell: (e) =>
-          e.correlationId ? (
-            <Button variant="ghost" className="font-mono text-sm" title={`Show loaded events with correlation ${e.correlationId}`} onClick={() => setCorrelationId(e.correlationId)}>
-              {e.correlationId.slice(0, 8)}
-            </Button>
-          ) : (
-            <span className="text-muted">—</span>
-          ),
-      },
+      // a column of dashes helps nobody: it appears with the first loaded event that has a correlation
+      ...(hasCorrelation
+        ? [
+            {
+              id: 'correlation',
+              header: 'Correlation',
+              className: 'w-24 shrink-0',
+              cell: (e: ActivityEvent) =>
+                e.correlationId ? (
+                  <Button variant="ghost" tabIndex={-1} className="font-mono text-sm" title={`Show loaded events with correlation ${e.correlationId}`} onClick={() => setCorrelationId(e.correlationId)}>
+                    {e.correlationId.slice(0, 8)}
+                  </Button>
+                ) : (
+                  <span className="text-muted">—</span>
+                ),
+            },
+          ]
+        : []),
     ],
-    [repoNames],
+    [repoNames, hasCorrelation],
   );
+
+  /* the in-row buttons are pointer shortcuts; the same actions for the keyboard cursor row (or the row under the pointer) */
+  const [menuId, setMenuId] = useState<string | null>(null);
+  const menuEvent = menuId ? rows.find((e) => e.id === menuId) : undefined;
+  const menuItems: MenuItemDef[] = [];
+  if (menuEvent?.taskId) {
+    const { taskId: id } = menuEvent;
+    menuItems.push({ id: 'open', label: 'Open task', onSelect: () => navigate(taskPath(id)) }, { id: 'task', label: 'Show only this task’s events', onSelect: () => setTaskId(id) });
+  }
+  if (menuEvent?.correlationId) {
+    const { correlationId: id } = menuEvent;
+    menuItems.push({ id: 'correlation', label: 'Show loaded events with this correlation', onSelect: () => setCorrelationId(id) });
+  }
 
   const clientFiltered = !!prefix || !!correlationId;
   const clearAll = () => {
@@ -150,7 +175,7 @@ export const Activity = memo(function Activity() {
         <Select inline label="Level" value={level} onChange={setLevel} options={LEVEL_OPTIONS} />
         <Select inline label="Repository" value={repoId} onChange={setRepoId} options={repoOptions} className="max-w-64" />
         <div className="w-52">
-          <SearchInput label="Type prefix, e.g. task." value={typePrefix} onChange={setTypePrefix} />
+          <SearchInput label="Type" visibleLabel placeholder="prefix, e.g. task." value={typePrefix} onChange={setTypePrefix} />
         </div>
         {taskId && (
           <>
@@ -175,11 +200,13 @@ export const Activity = memo(function Activity() {
         {() =>
           rows.length === 0 ? (
             <EmptyState
-              title={clientFiltered ? `None of the ${loaded.length} loaded events match the type or correlation filter.` : 'No activity matches these filters.'}
+              title={clientFiltered ? `None of the ${loaded.length} loaded events match the type or correlation filter.${done ? '' : ' Older events are not loaded yet — load older to search further.'}` : 'No activity matches these filters.'}
               action={level !== 'all' || repoId !== 'all' || taskId || clientFiltered ? <Button onClick={clearAll}>Clear filters</Button> : undefined}
             />
           ) : (
-            <VirtualTable rows={rows} columns={columns} getKey={eventKey} label="Activity" scrollKey="activity" primary onEndReached={loadOlder} />
+            <RowContextMenu items={menuItems} onTarget={setMenuId}>
+              <VirtualTable rows={rows} columns={columns} getKey={eventKey} label="Activity" scrollKey="activity" primary onOpen={openEventTask} onEndReached={loadOlder} activeDetail={eventMessage} />
+            </RowContextMenu>
           )
         }
       </DataState>
@@ -189,7 +216,10 @@ export const Activity = memo(function Activity() {
           <span aria-live="polite" className="min-w-0 flex-1 truncate">
             {older.loading
               ? 'Loading older events…'
-              : `${rows.length === loaded.length ? loaded.length : `${rows.length} of ${loaded.length}`} events loaded${done ? ' — end of history' : ''}${clientFiltered ? ' · type and correlation filter the loaded events only' : ''}`}
+              : clientFiltered
+                ? // type and correlation are matched here, not by the server: say how much history that covers
+                  `Filtering ${loaded.length} loaded events, ${rows.length} match${done ? ' — end of history' : ' — load older to search further'}`
+                : `${loaded.length} events loaded${done ? ' — end of history' : ''}`}
           </span>
           <ActionError error={older.error} />
           {!done && (

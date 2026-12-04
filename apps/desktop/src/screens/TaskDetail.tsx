@@ -1,5 +1,4 @@
-import type { Check, Finding, Run, Task, TaskDetail as TaskDetailData, TaskState } from '@craftops/contracts';
-import { STATE_META } from '@craftops/design-tokens';
+import type { Check, Finding, Run, Task, TaskDetail as TaskDetailData } from '@craftops/contracts';
 import { ArrowDownToLine, ChevronDown, ChevronRight, ExternalLink as ExternalIcon, CircleCheck, CircleDashed, CircleHelp, CircleMinus, CircleX, Maximize2, MessageSquareWarning, Minimize2, TriangleAlert, X } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'wouter';
@@ -9,7 +8,7 @@ import { useQuery, useRepoNames, useTask } from '../app/store';
 import { TaskLabel } from '../app/TaskLabel';
 import { parseDiff, type DiffRow } from '../lib/diff';
 import { formatDuration, shortSha } from '../lib/format';
-import { groupOf } from '../lib/tasks';
+import { groupOf, stateLabel } from '../lib/tasks';
 import { Badge, Button, cn, DataState, DefList, EmptyState, ErrorState, ExternalLink, IconButton, Money, Mono, openLink, RelativeTime, Rows, SkeletonRows, StatusBadge, Switch, TabPanel, Tabs, Tokens, VirtualList, type TabDef, type VirtualListHandle } from '../ui';
 import { ActionOutcomeLine, TaskActionButtons, useTaskActions } from './taskActions';
 
@@ -138,15 +137,16 @@ function Summary({ task, detail }: { task: Task; detail: TaskDetailData }) {
 
 /* ───────────── Timeline ───────────── */
 
-/** Transition events carry state ids; show the same labels as the status badges. An unknown id is shown as sent. */
-const stateLabel = (id: string) => STATE_META[id as TaskState]?.label ?? id;
-
 const TimelineRow = memo(function TimelineRow({ event }: { event: TaskDetailData['timeline'][number] }) {
-  const { from, to, reason } = event.data as { from?: string; to?: string; reason?: string };
+  const { reason } = event.data as { reason?: string };
+  // only transitions carry state ids in from/to; a reprioritization carries numbers there
+  const { from, to } = event.type === 'task.transition' ? (event.data as { from?: string; to?: string }) : {};
   return (
     <div className="flex h-12 flex-col justify-center border-b border-line px-4">
       <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate">{from && to ? `${stateLabel(from)} → ${stateLabel(to)}` : event.message}</span>
+        <span className="min-w-0 flex-1 truncate" title={event.message}>
+          {from && to ? `${stateLabel(from)} → ${stateLabel(to)}` : event.message}
+        </span>
         <span className="shrink-0 text-muted">
           <RelativeTime iso={event.ts} />
         </span>
@@ -166,13 +166,22 @@ function Timeline({ detail }: { detail: TaskDetailData }) {
 
 /* ───────────── Logs ───────────── */
 
+const longest = (lines: readonly string[], atLeast: number) => lines.reduce((max, l) => Math.max(max, l.length), atLeast);
+/** how often new output is announced to a screen reader: often enough to know the run is alive, never per line */
+const LOG_ANNOUNCE_MS = 10_000;
+
 const LogLine = memo(function LogLine({ text }: { text: string }) {
   return <div className="h-5 whitespace-pre px-4 font-mono text-sm leading-5">{text}</div>;
 });
 
 function Logs({ taskId, initial }: { taskId: string; initial: readonly string[] }) {
   const { realtime } = useSession().client;
-  const [lines, setLines] = useState<readonly string[]>(() => initial.slice(-LOG_CAP));
+  // `longest` only grows: a trimmed long line leaves the width as it was, which is cheaper than measuring every line per append
+  const [{ lines, longest: columns }, setLog] = useState(() => {
+    const first = initial.slice(-LOG_CAP);
+    return { lines: first as readonly string[], longest: longest(first, 0) };
+  });
+  const [announcement, setAnnouncement] = useState('');
   const [follow, setFollow] = useState(true);
   const list = useRef<VirtualListHandle>(null);
 
@@ -180,19 +189,26 @@ function Logs({ taskId, initial }: { taskId: string; initial: readonly string[] 
   useEffect(() => {
     let buffer: string[] = [];
     let frame = 0;
+    let unannounced = 0;
     const flush = () => {
       frame = 0;
       const batch = buffer;
       buffer = [];
-      setLines((prev) => [...prev, ...batch].slice(-LOG_CAP));
+      setLog((prev) => ({ lines: [...prev.lines, ...batch].slice(-LOG_CAP), longest: longest(batch, prev.longest) }));
     };
     const unsubscribe = realtime.subscribeLogs(taskId, (incoming) => {
       buffer.push(...incoming);
+      unannounced += incoming.length;
       frame ||= requestAnimationFrame(flush);
     });
+    const announce = setInterval(() => {
+      if (unannounced) setAnnouncement(`${unannounced} new log ${unannounced === 1 ? 'line' : 'lines'}`);
+      unannounced = 0;
+    }, LOG_ANNOUNCE_MS);
     return () => {
       unsubscribe();
       cancelAnimationFrame(frame);
+      clearInterval(announce);
     };
   }, [realtime, taskId]);
 
@@ -200,9 +216,6 @@ function Logs({ taskId, initial }: { taskId: string; initial: readonly string[] 
     if (follow) list.current?.scrollToEnd();
   }, [follow, lines]);
 
-  // index keys are stable enough here: lines are append-only until the cap trims the head
-  const rows = useMemo(() => lines.map((text, i) => ({ key: String(i), text })), [lines]);
-  const width = useMemo(() => `${Math.min(400, lines.reduce((max, l) => Math.max(max, l.length), 0)) + 4}ch`, [lines]);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -214,19 +227,23 @@ function Logs({ taskId, initial }: { taskId: string; initial: readonly string[] 
         <IconButton label="Jump to latest" onClick={() => setFollow(true)}>
           <ArrowDownToLine size={15} aria-hidden />
         </IconButton>
+        {/* the list itself is not a live region: virtualized rows mount while scrolling and would be read out */}
+        <span aria-live="polite" className="sr-only">
+          {announcement}
+        </span>
       </div>
-      {rows.length ? (
+      {lines.length ? (
         <VirtualList
-          items={rows}
-          getKey={(r) => r.key}
+          items={lines}
+          // index keys are stable enough here: lines are append-only until the cap trims the head
+          getKey={(_line, i) => String(i)}
           rowHeight={20}
-          role="log"
           label="Task log"
           handleRef={list}
-          contentWidth={width}
+          contentWidth={`${Math.min(400, columns) + 4}ch`}
           // scrolling up stops following; returning to the end does not silently resume it
           onAtEndChange={(atEnd) => !atEnd && setFollow(false)}
-          renderRow={(r) => <LogLine text={r.text} />}
+          renderRow={(line) => <LogLine text={line} />}
           className="py-2"
         />
       ) : (
@@ -274,9 +291,11 @@ function Changes({ detail }: { detail: TaskDetailData }) {
           const target = parsed?.files.find((p) => p.path === f.path);
           return (
             <li key={f.path}>
-              <button type="button" disabled={!target} onClick={() => target && list.current?.scrollToIndex(target.row)} className="focus-inset flex h-6 w-full items-center gap-2 px-4 text-left hover:bg-raised disabled:hover:bg-transparent">
+              <button type="button" title={f.path} disabled={!target} onClick={() => target && list.current?.scrollToIndex(target.row)} className="focus-inset flex h-6 w-full items-center gap-2 px-4 text-left hover:bg-raised disabled:hover:bg-transparent">
                 <span className="w-16 shrink-0 text-sm text-muted">{FILE_STATUS[f.status]}</span>
                 <Mono className="min-w-0 flex-1 truncate">{f.path}</Mono>
+                {/* a row that cannot jump says why; with no patch at all the message under the list says it once */}
+                {parsed && !target && <span className="shrink-0 text-sm text-muted">not in the patch</span>}
                 <span className="shrink-0 font-mono text-sm text-success">+{f.additions}</span>
                 <span className="shrink-0 font-mono text-sm text-danger">−{f.deletions}</span>
               </button>

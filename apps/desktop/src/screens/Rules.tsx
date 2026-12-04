@@ -1,3 +1,4 @@
+import { ApiRequestError } from '@craftops/api-client';
 import { HARD_RULES, Policy, type PolicyDocument, type PolicyValidation, type PolicyVersion } from '@craftops/contracts';
 import { CircleCheck, CircleX, Info, ShieldCheck, TriangleAlert, X } from 'lucide-react';
 import { memo, useCallback, useMemo, useState } from 'react';
@@ -366,6 +367,13 @@ const TABS = [
 type TabId = (typeof TABS)[number]['id'];
 
 const NONE: ReadonlySet<string> = new Set();
+const sectionId = (key: string) => `rules-section-${key}`;
+/** Instant, not smooth: the jump is navigation, and motion here would have to be undone for reduced-motion anyway. */
+function jumpTo(id: string) {
+  const el = document.getElementById(id);
+  el?.scrollIntoView({ block: 'start' });
+  el?.focus({ preventScroll: true });
+}
 const HARD_RULE_ITEMS = Object.entries(HARD_RULES).map(([key, value]) => [humanize(key), value === false ? 'Never' : String(value)] as const);
 
 function Editor({ repoId, loaded, globalEffective }: { repoId: string; loaded: PolicyDocument; globalEffective: unknown }) {
@@ -385,19 +393,23 @@ function Editor({ repoId, loaded, globalEffective }: { repoId: string; loaded: P
   const [workflowMd, setWorkflowMd] = useState(loaded.workflowMd);
   const [note, setNote] = useState('');
   const [tab, setTab] = useState<TabId>('structured');
-  const [validation, setValidation] = useState<{ result: PolicyValidation; yaml: string } | null>(null);
+  /** a validation result, with the document it was made for (compared by identity, so nothing is serialized to ask "still current?") */
+  const [validation, setValidation] = useState<{ result: PolicyValidation; handYaml: string | null; effective: unknown } | null>(null);
   const [invalid, setInvalid] = useState(NONE);
   /** bumps when the fields are replaced from the server, so their local drafts reset */
   const [rev, setRev] = useState(0);
   const [saveOpen, setSaveOpen] = useState(false);
 
-  const yaml = useMemo(
-    // a repository override only carries what differs from the global policy
-    () => handYaml ?? toYaml(repoId ? (changedFrom(effective, globalEffective) ?? {}) : effective),
-    [handYaml, effective, repoId, globalEffective],
-  );
-  const dirty = yaml !== doc.yaml || workflowMd !== doc.workflowMd;
-  const sections = useMemo(() => (isMap(effective) ? Object.keys(effective).map((key) => ({ key, fields: collectFields(effective[key], [key]) })) : []), [effective]);
+  // Serialized only when it is needed (validate, save, the YAML tab), never per keystroke in a field.
+  // A repository override only carries what differs from the global policy.
+  const buildYaml = () => handYaml ?? toYaml(repoId ? (changedFrom(effective, globalEffective) ?? {}) : effective);
+  // a structured edit replaces `effective`, so identity is enough to know the fields were touched
+  const dirty = (handYaml !== null ? handYaml !== doc.yaml : effective !== doc.effective) || workflowMd !== doc.workflowMd;
+  const validationCurrent = validation !== null && validation.handYaml === handYaml && validation.effective === effective;
+  // Which fields exist only changes when the server replaces them (`rev`), not while one is being typed in;
+  // stable defs also keep every memoized Setting but the edited one from re-rendering.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const sections = useMemo(() => (isMap(effective) ? Object.keys(effective).map((key) => ({ key, fields: collectFields(effective[key], [key]) })) : []), [rev]);
   const issues = validation && !validation.result.ok ? validation.result.issues : [];
   const issueFor = (id: string) =>
     issues
@@ -432,11 +444,11 @@ function Editor({ repoId, loaded, globalEffective }: { repoId: string; loaded: P
   }, []);
 
   const validate = async () => {
-    const result = await validating.run('validate', () => api.validatePolicy(repoId || null, yaml));
+    const result = await validating.run('validate', () => api.validatePolicy(repoId || null, buildYaml()));
     if (!result) return;
-    setValidation({ result, yaml });
+    // the server's reading of the YAML becomes the structured fields
+    setValidation({ result, handYaml, effective: result.effective ?? effective });
     if (result.effective !== null) {
-      // the server's reading of the YAML becomes the structured fields
       setEffective(result.effective);
       setStale(false);
       setRev((r) => r + 1);
@@ -444,11 +456,24 @@ function Editor({ repoId, loaded, globalEffective }: { repoId: string; loaded: P
   };
 
   const save = async () => {
-    const saved = await saving.run('save', () => api.updatePolicy({ repoId: repoId || null, yaml, workflowMd, note: note.trim() || undefined }), (d) => `Policy saved as version ${d.version}`);
+    let named = false;
+    const saved = await saving.run(
+      'save',
+      () =>
+        api.updatePolicy({ repoId: repoId || null, yaml: buildYaml(), workflowMd, note: note.trim() || undefined }).catch((err: unknown) => {
+          // a 422 names the rejected settings: show them at their fields, like a failed validation
+          if (err instanceof ApiRequestError && err.issues.length) {
+            named = true;
+            setValidation({ result: { ok: false, issues: err.issues, effective: null }, handYaml, effective });
+          }
+          throw err;
+        }),
+      (d) => `Policy saved as version ${d.version}`,
+    );
     if (saved) {
       adopt(saved);
       setSaveOpen(false);
-    } else void validate(); // show which settings the server rejected
+    } else if (!named) void validate(); // the failure named no setting: ask the server which ones it rejects
   };
 
   const blocked = invalid.size > 0 ? 'Fix the highlighted fields first' : null;
@@ -460,7 +485,7 @@ function Editor({ repoId, loaded, globalEffective }: { repoId: string; loaded: P
           <span className="text-muted">Version {doc.version}</span>
           {dirty && <Badge tone="warning">Unsaved changes</Badge>}
           {validation &&
-            (validation.yaml !== yaml ? (
+            (!validationCurrent ? (
               <span className="text-muted">Changed since the last validation</span>
             ) : validation.result.ok ? (
               <span className="flex items-center gap-1.5">
@@ -527,28 +552,40 @@ function Editor({ repoId, loaded, globalEffective }: { repoId: string; loaded: P
               The YAML was edited by hand, so these fields may not match it. Validate to refresh them from the YAML; they are read-only until then.
             </Strip>
           )}
-          <Strip tone="neutral" icon={<Info size={14} aria-hidden />}>
+          <Strip quiet tone="neutral" icon={<Info size={14} aria-hidden />}>
             Saving from the structured editor regenerates the YAML — comments are lost.
             {repoId && ' Only settings that differ from the global policy are written to this repository’s override.'}
           </Strip>
           {isMap(effective) ? (
-            <Page key={rev}>
-              <IssueList validation={validation?.result ?? null} />
-              <Section title="Enforced in code — cannot be changed here">
-                <DefList items={HARD_RULE_ITEMS} />
-              </Section>
-              {sections.map((section) => (
-                <Section key={section.key} title={humanize(section.key)}>
-                  <ul className="divide-y divide-line border-y border-line">
-                    {section.fields.map((def) => (
-                      <li key={def.id} className="max-w-[40rem] py-3">
-                        <Setting def={def} value={getAt(effective, def.path)} issue={issueFor(def.id)} disabled={stale} onChange={change} onValidity={setValidity} />
-                      </li>
-                    ))}
-                  </ul>
+            <>
+              <nav aria-label="Policy sections" className="flex shrink-0 flex-wrap items-center gap-1 border-b border-line px-4 py-1">
+                {sections.map((section) => (
+                  <Button key={section.key} variant="ghost" onClick={() => jumpTo(sectionId(section.key))}>
+                    {humanize(section.key)}
+                  </Button>
+                ))}
+              </nav>
+              <Page key={rev}>
+                <IssueList validation={validation?.result ?? null} />
+                <Section title="Enforced in code — cannot be changed here">
+                  <DefList items={HARD_RULE_ITEMS} />
                 </Section>
-              ))}
-            </Page>
+                {sections.map((section) => (
+                  // the wrapper is the jump target: focus lands on it, so Tab continues with the section's first field
+                  <div key={section.key} id={sectionId(section.key)} tabIndex={-1} className="scroll-mt-4 rounded-sm">
+                    <Section title={humanize(section.key)}>
+                      <ul className="divide-y divide-line border-y border-line">
+                        {section.fields.map((def) => (
+                          <li key={def.id} className="max-w-[40rem] py-3">
+                            <Setting def={def} value={getAt(effective, def.path)} issue={issueFor(def.id)} disabled={stale} onChange={change} onValidity={setValidity} />
+                          </li>
+                        ))}
+                      </ul>
+                    </Section>
+                  </div>
+                ))}
+              </Page>
+            </>
           ) : (
             <ErrorState error="The server returned a policy this version of the app cannot show as fields. Use the YAML tab." />
           )}
@@ -559,7 +596,7 @@ function Editor({ repoId, loaded, globalEffective }: { repoId: string; loaded: P
           <TextArea
             label={repoId ? 'Repository override (YAML)' : 'Global policy (YAML)'}
             description="Edited by hand, comments are kept. The structured fields refresh from this text only after Validate."
-            value={yaml}
+            value={buildYaml()}
             onChange={(text) => {
               setHandYaml(text);
               setStale(true);
@@ -573,7 +610,7 @@ function Editor({ repoId, loaded, globalEffective }: { repoId: string; loaded: P
           <Page>
             <p className="text-muted">
               {validation?.result.effective != null
-                ? validation.yaml === yaml
+                ? validationCurrent
                   ? 'The effective policy for the document as it is now, from the last validation.'
                   : 'From the last validation — the document has changed since. Validate to refresh.'
                 : `The effective policy as saved (version ${doc.version}). Validate to preview unsaved changes.`}

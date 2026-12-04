@@ -1,6 +1,6 @@
 import type { CraftOpsClient, RealtimeState } from '@craftops/api-client';
-import { ROLE_RANK, type DeviceRole, type Repo, type Task, type TaskAction } from '@craftops/contracts';
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { ROLE_RANK, type DeviceRole, type Repo, type Run, type Task, type TaskAction } from '@craftops/contracts';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { toast, type QueryLike } from '../ui';
 import { useSession } from './session';
 
@@ -28,13 +28,30 @@ export const useUsageSummary = () => useRealtime((s) => s.snapshot?.usage ?? nul
 export const useConnection = () => useRealtime((s) => s.status);
 /** false until the first snapshot arrives: lists show skeletons */
 export const useHasSnapshot = () => useRealtime((s) => s.snapshot !== null);
-export const useTask = (id: string | null) => useRealtime((s) => (id ? (s.snapshot?.tasks.find((t) => t.id === id) ?? null) : null));
 
-/** repo id → "owner/name" */
-export function useRepoNames(): ReadonlyMap<string, string> {
-  const repos = useRepos();
-  return useMemo(() => new Map(repos.map((r) => [r.id, `${r.owner}/${r.name}`])), [repos]);
+/** A lookup derived from one snapshot slice, computed once per slice and shared by every subscriber (a table has one per row). */
+function derived<K extends object, V>(compute: (slice: K) => V) {
+  const cache = new WeakMap<K, V>();
+  return (slice: K) => {
+    let value = cache.get(slice);
+    if (value === undefined) cache.set(slice, (value = compute(slice)));
+    return value;
+  };
 }
+const tasksById = derived((tasks: readonly Task[]) => new Map(tasks.map((t) => [t.id, t])));
+const repoNames = derived((repos: readonly Repo[]) => new Map(repos.map((r) => [r.id, `${r.owner}/${r.name}`])));
+const runningByTask = derived((runs: readonly Run[]) => {
+  const byTask = new Map<string, Run>();
+  for (const r of runs) if (r.status === 'running' && !byTask.has(r.taskId)) byTask.set(r.taskId, r);
+  return byTask;
+});
+const NO_NAMES: ReadonlyMap<string, string> = new Map();
+
+export const useTask = (id: string | null) => useRealtime((s) => (id && s.snapshot ? (tasksById(s.snapshot.tasks).get(id) ?? null) : null));
+/** repo id → "owner/name" */
+export const useRepoNames = (): ReadonlyMap<string, string> => useRealtime((s) => (s.snapshot ? repoNames(s.snapshot.repos) : NO_NAMES));
+/** The run working on a task right now, if any. */
+export const useRunningRun = (taskId: string) => useRealtime((s) => (s.snapshot ? runningByTask(s.snapshot.runs).get(taskId) : undefined));
 
 /**
  * Why server actions are unavailable right now, or null when they can be used.

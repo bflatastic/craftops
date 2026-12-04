@@ -1,27 +1,32 @@
-import { canTransition, isTerminal, TASK_STATES, type ActionResult, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
+import { ATTENTION_STATES, canTransition, isTerminal, TASK_STATES, type ActionResult, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META, type StateMeta } from '@craftops/design-tokens';
 
 /* ───────────── view (filter + sort + layout), mirrored in the URL hash and localStorage ───────────── */
 
-export type SortKey = 'priority' | 'age' | 'updated' | 'cost';
+const SORT_KEYS = ['state', 'priority', 'age', 'updated', 'cost'] as const;
+export type SortKey = (typeof SORT_KEYS)[number];
+/** status filter for what the Overview calls "Needs your attention": the contracts' `ATTENTION_STATES` */
+export const NEEDS_YOU = 'needs-you';
 export interface TaskView {
   view: 'table' | 'board';
   q: string;
   /** repo id, '' = all */
   repo: string;
-  /** '' = all, `g:<group>` or a single state */
+  /** '' = all open work, `NEEDS_YOU`, `g:<group>` or a single state */
   status: string;
   kind: '' | Task['kind'];
   /** '' = all, or '0'…'3' */
   priority: string;
   blocker: boolean;
+  /** list finished work too; without it the done group shows only when the status filter names it */
+  done: boolean;
   sort: SortKey;
   dir: 'asc' | 'desc';
 }
 
-export const DEFAULT_VIEW: TaskView = { view: 'table', q: '', repo: '', status: '', kind: '', priority: '', blocker: false, sort: 'priority', dir: 'asc' };
+export const DEFAULT_VIEW: TaskView = { view: 'table', q: '', repo: '', status: '', kind: '', priority: '', blocker: false, done: false, sort: 'state', dir: 'asc' };
 /** the direction a column sorts in when first chosen */
-export const DEFAULT_DIR: Record<SortKey, TaskView['dir']> = { priority: 'asc', age: 'desc', updated: 'desc', cost: 'desc' };
+export const DEFAULT_DIR: Record<SortKey, TaskView['dir']> = { state: 'asc', priority: 'asc', age: 'desc', updated: 'desc', cost: 'desc' };
 
 const oneOf = <T extends string>(value: string | null, allowed: readonly T[], fallback: T): T => (allowed.includes(value as T) ? (value as T) : fallback);
 
@@ -29,15 +34,16 @@ const oneOf = <T extends string>(value: string | null, allowed: readonly T[], fa
 export function parseView(search: string): TaskView {
   const p = new URLSearchParams(search);
   const status = p.get('status') ?? '';
-  const sort = oneOf(p.get('sort'), ['priority', 'age', 'updated', 'cost'], DEFAULT_VIEW.sort);
+  const sort = oneOf(p.get('sort'), SORT_KEYS, DEFAULT_VIEW.sort);
   return {
     view: oneOf(p.get('view'), ['table', 'board'], 'table'),
     q: p.get('q') ?? '',
     repo: p.get('repo') ?? '',
-    status: (TASK_STATES as readonly string[]).includes(status) || STATE_GROUPS.some((g) => `g:${g.id}` === status) ? status : '',
+    status: status === NEEDS_YOU || (TASK_STATES as readonly string[]).includes(status) || STATE_GROUPS.some((g) => `g:${g.id}` === status) ? status : '',
     kind: oneOf(p.get('kind'), ['', 'issue', 'pr_review'], ''),
     priority: oneOf(p.get('priority'), ['', '0', '1', '2', '3'], ''),
     blocker: p.get('blocker') === '1',
+    done: p.get('done') === '1',
     sort,
     dir: oneOf(p.get('dir'), ['asc', 'desc'], DEFAULT_DIR[sort]),
   };
@@ -49,12 +55,24 @@ export function serializeView(view: TaskView): string {
   if (view.view !== 'table') p.set('view', view.view);
   for (const key of ['q', 'repo', 'status', 'kind', 'priority'] as const) if (view[key]) p.set(key, view[key]);
   if (view.blocker) p.set('blocker', '1');
+  if (view.done) p.set('done', '1');
   if (view.sort !== DEFAULT_VIEW.sort) p.set('sort', view.sort);
   if (view.dir !== DEFAULT_DIR[view.sort]) p.set('dir', view.dir);
   return p.toString();
 }
 
 export const groupOf = (state: TaskState): StateMeta['group'] => STATE_META[state].group;
+/** The one definition of "needs your attention": blocked, failed and ready for merge review. */
+export const needsYou = (task: Task) => (ATTENTION_STATES as readonly TaskState[]).includes(task.state);
+/** The badge label for a state id that arrives as data (events); an id this build does not know is shown as sent. */
+export const stateLabel = (id: string) => STATE_META[id as TaskState]?.label ?? id;
+/** The server words a transition with state ids ("#12 waiting_ci → ready_for_merge: reason"); show the labels instead. */
+export function eventMessage(event: { type: string; message: string; data: Record<string, unknown> }): string {
+  const { from, to } = event.data;
+  return event.type === 'task.transition' && typeof from === 'string' && typeof to === 'string' ? event.message.replace(`${from} → ${to}`, `${stateLabel(from)} → ${stateLabel(to)}`) : event.message;
+}
+/** A task row untruncated — number, title and cause — for the line under a list. A pull request row passes its PR number. */
+export const fullText = (task: Task, number = task.number) => `#${number} ${task.title}${task.stateReason ? ` — ${task.stateReason}` : ''}`;
 /** Something other than a free slot is holding the task back. */
 export const hasBlocker = (task: Task) => groupOf(task.state) === 'waiting' || groupOf(task.state) === 'attention';
 
@@ -63,7 +81,9 @@ export function filterTasks(tasks: readonly Task[], view: TaskView, repoNames: R
   const group = view.status.startsWith('g:') ? view.status.slice(2) : null;
   return tasks.filter((t) => {
     if (view.repo && t.repoId !== view.repo) return false;
-    if (group ? groupOf(t.state) !== group : view.status && t.state !== view.status) return false;
+    if (view.status === NEEDS_YOU ? !needsYou(t) : group ? groupOf(t.state) !== group : view.status && t.state !== view.status) return false;
+    // finished work is listed on request only: the toggle, or a status filter that names it
+    if (!view.done && !view.status && groupOf(t.state) === 'done') return false;
     if (view.kind && t.kind !== view.kind) return false;
     if (view.priority && t.priority !== Number(view.priority)) return false;
     if (view.blocker && !hasBlocker(t)) return false;
@@ -73,7 +93,10 @@ export function filterTasks(tasks: readonly Task[], view: TaskView, repoNames: R
   });
 }
 
+const GROUP_RANK = Object.fromEntries(STATE_GROUPS.map((g, i) => [g.id, i])) as Record<StateMeta['group'], number>;
 const SORT_VALUE: Record<SortKey, (t: Task) => number> = {
+  // the order of `STATE_GROUPS`, then priority (0–3) within a group
+  state: (t) => GROUP_RANK[groupOf(t.state)] * 10 + t.priority,
   priority: (t) => t.priority,
   // age grows as createdAt shrinks
   age: (t) => -Date.parse(t.createdAt),
@@ -100,7 +123,7 @@ export const upcomingTasks = (tasks: readonly Task[]) =>
 
 export type TaskActionName = TaskAction['action'];
 export const ACTION_LABEL: Record<TaskActionName, string> = { pause: 'Pause', resume: 'Resume', cancel: 'Cancel', retry: 'Retry', reprioritize: 'Set priority' };
-const ACTION_DONE: Record<TaskActionName, string> = { pause: 'paused', resume: 'resumed', cancel: 'cancelled', retry: 'queued for retry', reprioritize: 'reprioritized' };
+export const ACTION_DONE: Record<TaskActionName, string> = { pause: 'paused', resume: 'resumed', cancel: 'cancelled', retry: 'queued for retry', reprioritize: 'reprioritized' };
 
 /** Mirrors the state machine in contracts; the server remains the authority and answers per task. */
 export function isLegal(task: Task, action: TaskActionName): boolean {

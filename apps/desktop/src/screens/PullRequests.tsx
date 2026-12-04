@@ -1,12 +1,12 @@
 import type { Task } from '@craftops/contracts';
-import { CircleCheck, CircleDashed, CircleHelp, MessageSquareWarning, Minus, TriangleAlert } from 'lucide-react';
+import { CircleCheck, CircleDashed, CircleHelp, ExternalLink as ExternalIcon, MessageSquareWarning, Minus, PanelRight, TriangleAlert } from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
 import { navigate, taskPath } from '../app/router';
 import { SnapshotGate } from '../app/Shell';
 import { useRepoNames, useTasks } from '../app/store';
 import { shortSha } from '../lib/format';
-import { groupOf } from '../lib/tasks';
-import { Badge, Button, cn, EmptyState, ExternalLink, Mono, RelativeTime, StatusBadge, TabPanel, Tabs, VirtualTable, type Column, type TabDef } from '../ui';
+import { fullText, groupOf } from '../lib/tasks';
+import { Badge, Button, cn, EmptyState, IconButton, Mono, openLink, RelativeTime, RowContextMenu, StatusBadge, TabPanel, Tabs, VirtualTable, type Column, type MenuItemDef, type TabDef } from '../ui';
 
 type Segment = 'new' | 'awaiting' | 'changes' | 'ready';
 
@@ -92,11 +92,15 @@ const ReviewCell = memo(function ReviewCell({ task }: { task: Task }) {
   );
 });
 
+const STATUS_COLUMN: Column<Task> = { id: 'status', header: 'Status', className: 'w-36 shrink-0', cell: (t) => <StatusBadge state={t.state} /> };
+const githubUrl = (t: Task) => t.prUrl ?? t.url;
+/** merging happens on GitHub, by a human: this app only links there */
+const githubLabel = (segment: Segment) => (segment === 'ready' ? 'Open on GitHub to merge' : 'Open on GitHub');
+
 function columnsFor(segment: Segment, repoNames: ReadonlyMap<string, string>): Array<Column<Task>> {
-  const ready = segment === 'ready';
   return [
-    // "Ready for merge review" is the longest status label and the only one in that segment
-    { id: 'status', header: 'Status', className: cn('shrink-0', ready ? 'w-44' : 'w-36'), cell: (t) => <StatusBadge state={t.state} /> },
+    // "Changes requested" and "Ready for merge" hold one state each: the tab already says it, so the title gets the width
+    ...(segment === 'new' || segment === 'awaiting' ? [STATUS_COLUMN] : []),
     {
       id: 'title',
       header: 'Pull request',
@@ -130,15 +134,27 @@ function columnsFor(segment: Segment, repoNames: ReadonlyMap<string, string>): A
     {
       id: 'open',
       header: <span className="sr-only">GitHub</span>,
-      className: cn('shrink-0 justify-end', ready ? 'w-48' : 'w-32'),
-      // merging happens on GitHub, by a human: this app only links there
-      cell: (t) => <ExternalLink url={t.prUrl ?? t.url}>{ready ? 'Open on GitHub to merge' : 'Open on GitHub'}</ExternalLink>,
+      className: 'w-7 shrink-0',
+      // a pointer shortcut, not a tab stop: the keyboard reaches the same action through the row's menu
+      cell: (t) => (
+        <IconButton
+          label={githubLabel(segment)}
+          tabIndex={-1}
+          onClick={(e) => {
+            e.stopPropagation();
+            void openLink(githubUrl(t));
+          }}
+        >
+          <ExternalIcon size={14} aria-hidden />
+        </IconButton>
+      ),
     },
   ];
 }
 
 const getKey = (t: Task) => t.id;
 const openTask = (t: Task) => navigate(taskPath(t.id));
+const prText = (t: Task) => fullText(t, t.prNumber ?? t.number);
 
 function PullRequestList() {
   const tasks = useTasks();
@@ -156,11 +172,20 @@ function PullRequestList() {
     return groups;
   }, [tasks]);
 
-  // open on the first segment that has something in it
-  const [segment, setSegment] = useState<Segment>(() => SEGMENTS.find((s) => bySegment[s.id].length)?.id ?? 'new');
+  // open on what the sidebar badge counts; without any, on the first segment that has something in it
+  const [segment, setSegment] = useState<Segment>(() => (bySegment.ready.length ? 'ready' : (SEGMENTS.find((s) => bySegment[s.id].length)?.id ?? 'new')));
   const tabs = useMemo<Array<TabDef<Segment>>>(() => SEGMENTS.map((s) => ({ id: s.id, label: s.label, count: bySegment[s.id].length })), [bySegment]);
   const columns = useMemo(() => columnsFor(segment, repoNames), [segment, repoNames]);
   const rows = bySegment[segment];
+
+  const [menuId, setMenuId] = useState<string | null>(null);
+  const menuTask = menuId ? rows.find((t) => t.id === menuId) : undefined;
+  const menuItems: MenuItemDef[] = menuTask
+    ? [
+        { id: 'open', label: `Open #${menuTask.prNumber ?? menuTask.number}`, icon: <PanelRight size={14} aria-hidden />, onSelect: () => openTask(menuTask) },
+        { id: 'github', label: githubLabel(segment), icon: <ExternalIcon size={14} aria-hidden />, onSelect: () => void openLink(githubUrl(menuTask)) },
+      ]
+    : [];
 
   return (
     <Tabs tabs={tabs} value={segment} onChange={setSegment} className="flex-1">
@@ -169,7 +194,9 @@ function PullRequestList() {
           {rows.length === 0 ? (
             <EmptyState title={s.empty} action={<Button onClick={() => navigate('/tasks')}>View all tasks</Button>} />
           ) : (
-            <VirtualTable rows={rows} columns={columns} getKey={getKey} label={`${s.label} pull requests`} scrollKey={`pull-requests-${s.id}`} primary onOpen={openTask} onRowClick={openTask} />
+            <RowContextMenu items={menuItems} onTarget={setMenuId}>
+              <VirtualTable rows={rows} columns={columns} getKey={getKey} label={`${s.label} pull requests`} scrollKey={`pull-requests-${s.id}`} primary onOpen={openTask} onRowClick={openTask} activeDetail={prText} />
+            </RowContextMenu>
           )}
         </TabPanel>
       ))}

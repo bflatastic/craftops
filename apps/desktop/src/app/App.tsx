@@ -1,17 +1,36 @@
+import { lazy, Suspense } from 'react';
 import { Router } from 'wouter';
-import { Pairing } from '../screens/Pairing';
-import { Setup } from '../screens/Setup';
 import { Toaster, TooltipProvider } from '../ui';
 import { useHashPath, useHashSearch } from './router';
 import { SessionProvider, useSession } from './session';
 import { Shell } from './Shell';
 
+// shown once per pairing: kept out of the first chunk, which a paired device loads on every start
+const Pairing = lazy(() => import('../screens/Pairing').then((m) => ({ default: m.Pairing })));
+const Setup = lazy(() => import('../screens/Setup').then((m) => ({ default: m.Setup })));
+
 function Root() {
   const { phase } = useSession();
   // reading the keychain takes a moment; an empty themed window is calmer than a flash of the pairing screen
   if (phase === 'loading') return null;
-  if (phase === 'unpaired') return <Pairing />;
-  return <Router hook={useHashPath} searchHook={useHashSearch}>{phase === 'setup' ? <Setup /> : <Shell />}</Router>;
+  if (phase === 'ready') {
+    return (
+      <Router hook={useHashPath} searchHook={useHashSearch}>
+        <Shell />
+      </Router>
+    );
+  }
+  return (
+    <Suspense fallback={null}>
+      {phase === 'unpaired' ? (
+        <Pairing />
+      ) : (
+        <Router hook={useHashPath} searchHook={useHashSearch}>
+          <Setup />
+        </Router>
+      )}
+    </Suspense>
+  );
 }
 
 export function App() {

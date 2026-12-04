@@ -1,4 +1,4 @@
-import { AI_ROLES, ATTENTION_STATES, PRIORITY_LABELS, type AgentRole, type Run, type Task, type TaskState } from '@craftops/contracts';
+import { AI_ROLES, PRIORITY_LABELS, type AgentRole, type Run, type Task } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
 import { CircleDashed, Pause, Play } from 'lucide-react';
 import { memo, useMemo } from 'react';
@@ -7,9 +7,11 @@ import { taskPath } from '../app/router';
 import { SnapshotGate } from '../app/Shell';
 import { useRecentEvents, useRepoNames, useRuns, useServer, useTasks, useUsageSummary } from '../app/store';
 import { TaskLabel } from '../app/TaskLabel';
-import { groupOf, upcomingTasks } from '../lib/tasks';
-import { cn, Elapsed, EmptyState, Meter, Money, Mono, Page, RelativeTime, Row, Rows, Section, StateIcon, StatusBadge } from '../ui';
+import { eventMessage, groupOf, NEEDS_YOU, needsYou, upcomingTasks } from '../lib/tasks';
+import { cn, Elapsed, EmptyState, Meter, Money, Mono, Page, RelativeTime, Row, Rows, Section, StateIcon, StatusBadge, useMediaQuery } from '../ui';
 
+/** enough to see every blocker on a typical day while Queue and Spend stay on the first screen at 1280×800 */
+const ATTENTION_SHOWN = 8;
 const UPCOMING_SHOWN = 8;
 const ACTIVITY_SHOWN = 10;
 const LINK = 'rounded-sm text-accent hover:underline';
@@ -21,7 +23,7 @@ function StatusLine() {
   const server = useServer();
   if (!server) return null;
   return (
-    <section aria-label="Status" className="order-1 flex flex-wrap items-center gap-x-4 gap-y-1">
+    <section aria-label="Status" className="flex flex-wrap items-center gap-x-4 gap-y-1">
       <span className="flex items-center gap-1.5 text-lg font-semibold">
         {server.paused ? <Pause size={16} aria-hidden className="text-warning" /> : <Play size={16} aria-hidden className="text-success" />}
         {server.paused ? 'Paused' : 'Running'}
@@ -65,9 +67,7 @@ const SlotRow = memo(function SlotRow({ slot, run }: { slot: number; run: Run | 
         <Link href={taskPath(run.taskId)} className="flex min-w-0 max-w-[55%] shrink-0 rounded-sm hover:underline">
           <TaskLabel taskId={run.taskId} />
         </Link>
-        <span className="min-w-0 flex-1 truncate text-muted" title={run.lastActivity ?? undefined}>
-          {run.lastActivity ?? STATE_META[run.stage].description}
-        </span>
+        <span className="min-w-0 flex-1 break-words text-muted">{run.lastActivity ?? STATE_META[run.stage].description}</span>
       </div>
     </li>
   );
@@ -85,7 +85,6 @@ function AgentSlots() {
   return (
     <Section
       title="Agents"
-      className="order-2"
       aside={
         <Link href="/agents" className={LINK}>
           {ai.length} of {limit} slots in use
@@ -117,28 +116,35 @@ function AgentSlots() {
 const AttentionRow = memo(function AttentionRow({ task }: { task: Task }) {
   const repo = useRepoNames().get(task.repoId);
   return (
-    <Row>
-      <StatusBadge state={task.state} className="w-44 shrink-0" />
-      <Link href={taskPath(task.id)} className={TASK_LINK}>
-        <span className="shrink-0 text-muted">#{task.number}</span>
-        <span className="truncate">{task.title}</span>
-      </Link>
-      {/* the cause is on the row, not hidden in the detail */}
-      <span className={cn('min-w-0 flex-[3] truncate', task.state === 'ready_for_merge' ? 'text-muted' : 'text-warning')} title={task.stateReason ?? undefined}>
-        {task.stateReason ?? STATE_META[task.state].description}
+    // two lines: what and where, then the cause in full — it is why the row is here
+    <li className="grid grid-cols-[11rem_minmax(0,1fr)] items-center gap-x-3 gap-y-0.5 py-1.5">
+      <StatusBadge state={task.state} />
+      <span className="flex min-w-0 items-center gap-3">
+        <Link href={taskPath(task.id)} className={TASK_LINK}>
+          <span className="shrink-0 text-muted">#{task.number}</span>
+          <span className="truncate" title={task.title}>
+            {task.title}
+          </span>
+        </Link>
+        {/* the title needs the width first; the repository joins it when the window has room */}
+        <span className="max-w-32 shrink-0 truncate text-muted max-[1440px]:hidden">{repo}</span>
       </span>
-      <span className="w-32 shrink-0 truncate text-right text-muted max-[1100px]:hidden">{repo}</span>
-    </Row>
+      <p className={cn('col-start-2 break-words', task.state === 'ready_for_merge' ? 'text-muted' : 'text-warning')}>{task.stateReason ?? STATE_META[task.state].description}</p>
+    </li>
   );
 });
 
 function Attention({ tasks }: { tasks: readonly Task[] }) {
-  const items = useMemo(() => tasks.filter((t) => (ATTENTION_STATES as readonly TaskState[]).includes(t.state)).sort((a, b) => a.priority - b.priority || Date.parse(b.updatedAt) - Date.parse(a.updatedAt)), [tasks]);
+  // blocked and failed first: they stop work, while merge-ready work only waits
+  const items = useMemo(
+    () => tasks.filter(needsYou).sort((a, b) => Number(a.state === 'ready_for_merge') - Number(b.state === 'ready_for_merge') || a.priority - b.priority || Date.parse(b.updatedAt) - Date.parse(a.updatedAt)),
+    [tasks],
+  );
   return (
-    <Section title="Needs your attention" className="order-3" aside={items.length > 0 && <span>{items.length}</span>}>
+    <Section title="Needs your attention" aside={items.length > 0 && <Link href={`/tasks?status=${NEEDS_YOU}`} className={LINK}>{`View all ${items.length}`}</Link>}>
       {items.length ? (
         <Rows label="Tasks that need you">
-          {items.map((t) => (
+          {items.slice(0, ATTENTION_SHOWN).map((t) => (
             <AttentionRow key={t.id} task={t} />
           ))}
         </Rows>
@@ -160,7 +166,6 @@ function Queue({ tasks }: { tasks: readonly Task[] }) {
   return (
     <Section
       title="Queue"
-      className="order-4"
       aside={
         <Link href="/tasks" className={LINK}>
           {tasks.length} tasks
@@ -172,7 +177,7 @@ function Queue({ tasks }: { tasks: readonly Task[] }) {
           <Row key={g.id}>
             <Link href={`/tasks?status=${encodeURIComponent(`g:${g.id}`)}`} className="flex min-w-0 flex-1 items-center rounded-sm hover:underline">
               <span className="flex-1 truncate">{g.label}</span>
-              <span className={cn('font-medium', !counts.get(g.id) && 'text-faint')}>{counts.get(g.id) ?? 0}</span>
+              <span className={cn('font-medium', !counts.get(g.id) && 'text-muted')}>{counts.get(g.id) ?? 0}</span>
             </Link>
           </Row>
         ))}
@@ -193,7 +198,6 @@ function Spend() {
   return (
     <Section
       title="Spend"
-      className="order-5"
       aside={
         <Link href="/usage" className={LINK}>
           Usage
@@ -229,14 +233,16 @@ function Spend() {
 const UpcomingRow = memo(function UpcomingRow({ task, position }: { task: Task; position: number }) {
   return (
     <Row>
-      <span className="w-5 shrink-0 text-right text-faint">{position}</span>
+      <span className="w-5 shrink-0 text-right text-muted">{position}</span>
       <StateIcon state={task.state} />
       <Link href={taskPath(task.id)} className={TASK_LINK}>
         <span className="shrink-0 text-muted">#{task.number}</span>
-        <span className="truncate">{task.title}</span>
+        <span className="truncate" title={task.title}>
+          {task.title}
+        </span>
       </Link>
       {/* a waiting task always says why */}
-      <span className="min-w-0 flex-[3] truncate text-muted" title={task.stateReason ?? undefined}>
+      <span className="min-w-0 flex-[3] break-words text-muted">
         {STATE_META[task.state].label}
         {` — ${task.stateReason ?? STATE_META[task.state].description}`}
       </span>
@@ -248,7 +254,7 @@ const UpcomingRow = memo(function UpcomingRow({ task, position }: { task: Task; 
 function Upcoming({ tasks }: { tasks: readonly Task[] }) {
   const upcoming = useMemo(() => upcomingTasks(tasks), [tasks]);
   return (
-    <Section title="Upcoming work" className="order-6" aside={upcoming.length > UPCOMING_SHOWN && <Link href="/tasks?status=g%3Abacklog" className={LINK}>{`All ${upcoming.length}`}</Link>}>
+    <Section title="Upcoming work" aside={upcoming.length > UPCOMING_SHOWN && <Link href="/tasks?status=g%3Abacklog" className={LINK}>{`All ${upcoming.length}`}</Link>}>
       {upcoming.length ? (
         <>
           <Rows label="Next tasks in dispatch order">
@@ -272,7 +278,6 @@ function RecentActivity() {
   return (
     <Section
       title="Recent activity"
-      className="order-7"
       aside={
         <Link href="/activity" className={LINK}>
           All activity
@@ -287,9 +292,7 @@ function RecentActivity() {
                 <RelativeTime iso={e.ts} />
               </span>
               {e.level !== 'info' && <span className={cn('shrink-0 font-medium uppercase text-xs', LEVEL_TONE[e.level])}>{e.level}</span>}
-              <span className="min-w-0 flex-1 truncate" title={e.message}>
-                {e.message}
-              </span>
+              <span className="min-w-0 flex-1 break-words">{eventMessage(e)}</span>
               {e.taskId && (
                 <Link href={taskPath(e.taskId)} className={cn(LINK, 'shrink-0')}>
                   <TaskLabel taskId={e.taskId} withTitle={false} />
@@ -307,24 +310,48 @@ function RecentActivity() {
 
 /* ───────────── screen ───────────── */
 
+const COLUMN = 'flex min-w-0 flex-col gap-8';
+
 export const Overview = memo(function Overview() {
   const tasks = useTasks();
+  // the DOM order is the reading order in both layouts, so focus never jumps around the page
+  const twoColumns = useMediaQuery('(min-width: 1200px)');
+  const status = <StatusLine />;
+  const agents = <AgentSlots />;
+  const attention = <Attention tasks={tasks} />;
+  const queue = <Queue tasks={tasks} />;
+  const spend = <Spend />;
+  const upcoming = <Upcoming tasks={tasks} />;
+  const recent = <RecentActivity />;
   return (
     <SnapshotGate>
-      {/* one column in reading order on narrow windows; two columns on wide ones (`order-*` keeps the narrow order) */}
-      <Page wide className="max-w-[92rem] min-[1360px]:grid min-[1360px]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] min-[1360px]:items-start min-[1360px]:gap-x-12">
-        <div className="contents min-[1360px]:flex min-[1360px]:flex-col min-[1360px]:gap-8">
-          <StatusLine />
-          <Attention tasks={tasks} />
-          <Upcoming tasks={tasks} />
-          <RecentActivity />
-        </div>
-        <div className="contents min-[1360px]:flex min-[1360px]:flex-col min-[1360px]:gap-8">
-          <AgentSlots />
-          <Queue tasks={tasks} />
-          <Spend />
-        </div>
-      </Page>
+      {twoColumns ? (
+        <Page wide className="max-w-[92rem]">
+          <div className="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] items-start gap-x-12">
+            <div className={COLUMN}>
+              {status}
+              {attention}
+              {upcoming}
+              {recent}
+            </div>
+            <div className={COLUMN}>
+              {agents}
+              {queue}
+              {spend}
+            </div>
+          </div>
+        </Page>
+      ) : (
+        <Page wide>
+          {status}
+          {agents}
+          {attention}
+          {queue}
+          {spend}
+          {upcoming}
+          {recent}
+        </Page>
+      )}
     </SnapshotGate>
   );
 });

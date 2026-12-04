@@ -1,9 +1,10 @@
 import { Dialog } from '@base-ui/react/dialog';
-import type { Task } from '@craftops/contracts';
+import { isTerminal, type Task } from '@craftops/contracts';
+import { STATE_META } from '@craftops/design-tokens';
 import { ExternalLink, Keyboard, type LucideIcon, Pause, Play, RotateCcw, SunMoon, X } from 'lucide-react';
 import { useMemo, useState, type KeyboardEvent } from 'react';
 import { fuzzyFilter } from '../lib/fuzzy';
-import { ACTION_LABEL, isLegal, type TaskActionName } from '../lib/tasks';
+import { ACTION_DONE, ACTION_LABEL, isLegal, type TaskActionName } from '../lib/tasks';
 import { platform } from '../platform';
 import { cn, ConfirmDialog, FLOAT, Kbd, StateIcon, toast } from '../ui';
 import type { PauseState } from './pause';
@@ -66,7 +67,7 @@ function PaletteBody({ close, pause, selectedTask, onShowShortcuts }: { close: (
           icon: icon(TASK_ACTION_ICON[action]),
           blocked: gate,
           // cancelling is consequential: it goes through the same confirmation as everywhere else
-          run: action === 'cancel' ? () => setConfirmCancel(true) : () => sendTaskAction(api, selectedTask.id, { action }).then(() => toast.success(`${ACTION_LABEL[action]}: ${name}`)),
+          run: action === 'cancel' ? () => setConfirmCancel(true) : () => sendTaskAction(api, selectedTask.id, { action }).then(() => toast.success(`${name} ${ACTION_DONE[action]}`)),
         });
       }
       const url = selectedTask.prUrl ?? selectedTask.url;
@@ -90,8 +91,10 @@ function PaletteBody({ close, pause, selectedTask, onShowShortcuts }: { close: (
     const matched = fuzzyFilter(query, commands, (c) => c.label, 20);
     // tasks are only searched once there is a query: an empty palette stays a short list of commands
     if (!query.trim()) return matched;
-    const found = fuzzyFilter(query, tasks, (t) => `#${t.number} ${t.title} ${repoNames.get(t.repoId) ?? ''}`, 30);
-    return [...matched, ...found.map((t): Command => ({ id: `open:${t.id}`, label: `#${t.number} ${t.title}`, hint: repoNames.get(t.repoId), icon: <StateIcon state={t.state} />, run: () => navigate(taskPath(t.id)) }))];
+    // open work before finished work, best match first within each (the sort is stable)
+    const found = fuzzyFilter(query, tasks, (t) => `#${t.number} ${t.title} ${repoNames.get(t.repoId) ?? ''}`, 30).sort((a, b) => Number(isTerminal(a.state)) - Number(isTerminal(b.state)));
+    const hint = (t: Task) => [STATE_META[t.state].label, repoNames.get(t.repoId)].filter(Boolean).join(' · ');
+    return [...matched, ...found.map((t): Command => ({ id: `open:${t.id}`, label: `#${t.number} ${t.title}`, hint: hint(t), icon: <StateIcon state={t.state} />, run: () => navigate(taskPath(t.id)) }))];
   }, [commands, query, repoNames, tasks]);
 
   const active = Math.min(cursor, results.length - 1);

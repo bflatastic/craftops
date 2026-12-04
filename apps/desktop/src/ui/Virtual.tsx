@@ -1,6 +1,8 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { ArrowDown, ArrowUp } from 'lucide-react';
 import { memo, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type Ref } from 'react';
 import { cn } from './base';
+import { ContextMenu, type MenuItemDef } from './overlays';
 
 /** Scroll offsets survive unmounts (list → detail → back) keyed by `scrollKey`. */
 const savedOffsets = new Map<string, number>();
@@ -14,7 +16,8 @@ export interface VirtualListHandle {
 
 export interface VirtualListProps<T> {
   items: readonly T[];
-  getKey: (item: T) => string;
+  /** the index is for lists whose items have no identity of their own (log lines) */
+  getKey: (item: T, index: number) => string;
   /** `active` is the keyboard cursor. Keep the returned element memoized. */
   renderRow: (item: T, index: number, active: boolean) => ReactNode;
   /** accessible name of the list */
@@ -37,10 +40,12 @@ export interface VirtualListProps<T> {
   handleRef?: Ref<VirtualListHandle>;
   /** CSS min-width of the content (e.g. `120ch`): rows share it and the list scrolls horizontally */
   contentWidth?: string;
+  /** Untruncated text of the keyboard cursor row, pinned under the list while it has keyboard focus: the keyboard's way to read what a `title` tooltip shows the pointer. */
+  activeDetail?: (item: T) => ReactNode;
   className?: string;
 }
 
-export function VirtualList<T>({ items, getKey, renderRow, label, rowHeight = 32, role = 'list', header, scrollKey, primary, isSelected, onOpen, onToggle, onEndReached, onAtEndChange, handleRef, contentWidth, className }: VirtualListProps<T>) {
+export function VirtualList<T>({ items, getKey, renderRow, label, rowHeight = 32, role = 'list', header, scrollKey, primary, isSelected, onOpen, onToggle, onEndReached, onAtEndChange, handleRef, contentWidth, activeDetail, className }: VirtualListProps<T>) {
   const scroller = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
   const [cursor, setCursor] = useState(-1);
@@ -53,10 +58,12 @@ export function VirtualList<T>({ items, getKey, renderRow, label, rowHeight = 32
     count: items.length,
     getScrollElement: () => scroller.current,
     estimateSize: () => rowHeight,
-    getItemKey: (i) => getKey(items[i]!),
+    getItemKey: (i) => getKey(items[i]!, i),
     overscan: 10,
     scrollMargin: headerHeight,
     scrollPaddingStart: headerHeight,
+    // room for the pinned detail line, so it never covers the cursor row
+    scrollPaddingEnd: activeDetail ? rowHeight * 2 : 0,
     initialOffset: (scrollKey && savedOffsets.get(scrollKey)) || 0,
     // first paint (and non-layout environments) renders a screenful instead of nothing
     initialRect: { width: 800, height: 640 },
@@ -133,10 +140,10 @@ export function VirtualList<T>({ items, getKey, renderRow, label, rowHeight = 32
       aria-label={label}
       aria-rowcount={role === 'grid' ? items.length + (header ? 1 : 0) : undefined}
       aria-multiselectable={role === 'grid' && isSelected ? true : undefined}
-      aria-activedescendant={interactive && activeItem ? `${listId}-${getKey(activeItem)}` : undefined}
+      aria-activedescendant={interactive && activeItem ? `${listId}-${getKey(activeItem, active)}` : undefined}
       tabIndex={0}
       data-primary-list={primary || undefined}
-      data-active-key={activeItem ? getKey(activeItem) : undefined}
+      data-active-key={activeItem ? getKey(activeItem, active) : undefined}
       onScroll={onScroll}
       onKeyDown={interactive ? onKeyDown : undefined}
       onFocus={interactive ? (e) => e.target === e.currentTarget && cursor < 0 && setCursor(0) : undefined}
@@ -156,7 +163,8 @@ export function VirtualList<T>({ items, getKey, renderRow, label, rowHeight = 32
               data-row-key={v.key}
               data-active={v.index === active || undefined}
               onMouseDown={interactive ? () => setCursor(v.index) : undefined}
-              className="absolute top-0 left-0 w-full outline-ring group-focus-visible/list:data-[active]:outline-2 group-focus-visible/list:data-[active]:-outline-offset-2"
+              // the cursor ring also stays while this list's context menu is open, so the menu's target is visible
+              className="absolute top-0 left-0 w-full outline-ring group-focus-visible/list:data-[active]:outline-2 group-focus-visible/list:data-[active]:-outline-offset-2 in-data-popup-open:data-[active]:outline-2 in-data-popup-open:data-[active]:-outline-offset-2"
               style={{ height: v.size, transform: `translateY(${v.start - headerHeight}px)` }}
             >
               {renderRow(item, v.index, v.index === active)}
@@ -164,7 +172,42 @@ export function VirtualList<T>({ items, getKey, renderRow, label, rowHeight = 32
           );
         })}
       </div>
+      {activeDetail && activeItem && (
+        // the cells already carry this text for assistive technology; this line is the visual expansion
+        <div aria-hidden className="sticky bottom-0 left-0 z-10 hidden border-t border-line bg-surface px-4 py-1 break-words whitespace-normal text-muted group-focus-visible/list:block">
+          {activeDetail(activeItem)}
+        </div>
+      )}
     </div>
+  );
+}
+
+/**
+ * One context menu for a whole list, aimed at the row under the pointer or — from the keyboard — at the cursor row.
+ * `onTarget` receives that row's key before the menu opens; build `items` from it.
+ */
+export function RowContextMenu({ items, onTarget, children }: { items: MenuItemDef[]; onTarget: (rowKey: string | null) => void; children: ReactNode }) {
+  return (
+    <ContextMenu items={items} className="flex min-h-0 flex-1 flex-col">
+      <div
+        className="flex min-h-0 flex-1 flex-col"
+        onContextMenuCapture={(e) => {
+          const target = e.target as HTMLElement;
+          // from the keyboard the event has no pointer and lands on the list: send it again from the cursor row, so the menu opens on its target
+          const cursorRow = e.button !== 2 && target.matches('[data-active-key]') ? target.querySelector<HTMLElement>('[data-active]') : null;
+          if (cursorRow) {
+            e.preventDefault();
+            e.stopPropagation();
+            const box = cursorRow.getBoundingClientRect();
+            cursorRow.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: box.left + 48, clientY: box.bottom }));
+            return;
+          }
+          onTarget(target.closest<HTMLElement>('[data-row-key]')?.dataset.rowKey ?? target.closest<HTMLElement>('[data-active-key]')?.dataset.activeKey ?? null);
+        }}
+      >
+        {children}
+      </div>
+    </ContextMenu>
   );
 }
 
@@ -176,6 +219,8 @@ export interface Column<T> {
   /** width / flex / responsive visibility classes shared by the header and every cell */
   className: string;
   cell: (row: T, selected: boolean) => ReactNode;
+  /** set on the column the rows are sorted by */
+  sort?: 'ascending' | 'descending';
 }
 
 export const ROW = 'flex h-8 items-center gap-3 border-b border-line px-4';
@@ -205,8 +250,9 @@ function TableRowInner<T>({ row, index, columns, selected, highlighted, onClick 
 }
 const TableRow = memo(TableRowInner) as typeof TableRowInner;
 
-export interface VirtualTableProps<T> extends Omit<VirtualListProps<T>, 'items' | 'renderRow' | 'role' | 'header' | 'isSelected'> {
+export interface VirtualTableProps<T> extends Omit<VirtualListProps<T>, 'items' | 'getKey' | 'renderRow' | 'role' | 'header' | 'isSelected'> {
   rows: readonly T[];
+  getKey: (row: T) => string;
   /** keep this array referentially stable so rows stay memoized */
   columns: ReadonlyArray<Column<T>>;
   /** multi-selection (checkbox column) */
@@ -227,8 +273,9 @@ export function VirtualTable<T>({ rows, columns, selected, openKey, onRowClick, 
       header={
         <div role="row" aria-rowindex={1} className={cn(ROW, 'text-sm font-medium text-muted')}>
           {columns.map((c) => (
-            <div key={c.id} role="columnheader" className={cn(CELL, c.className)}>
+            <div key={c.id} role="columnheader" aria-sort={c.sort} className={cn(CELL, c.className)}>
               {c.header}
+              {c.sort && (c.sort === 'ascending' ? <ArrowUp size={12} aria-hidden className="shrink-0" /> : <ArrowDown size={12} aria-hidden className="shrink-0" />)}
             </div>
           ))}
         </div>

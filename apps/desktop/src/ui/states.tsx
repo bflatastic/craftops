@@ -4,10 +4,10 @@ import { memo, type ReactNode } from 'react';
 import { formatDateTime, formatDuration, formatMoney, formatRelative, formatTokens, useNow } from '../lib/format';
 import { Button, cn, TONE_BG, TONE_TEXT } from './base';
 
-/** Persistent, calm, full-width status strip (demo mode, offline, paused). */
-export function Strip({ tone, icon, children, action }: { tone: Tone; icon: ReactNode; children: ReactNode; action?: ReactNode }) {
+/** Persistent, calm, full-width status strip (demo mode, offline, paused). `quiet` is for text that never changes: it is not announced. */
+export function Strip({ tone, icon, children, action, quiet }: { tone: Tone; icon: ReactNode; children: ReactNode; action?: ReactNode; quiet?: boolean }) {
   return (
-    <div role="status" className={cn('flex min-h-8 shrink-0 items-center gap-2 border-b border-line px-4 py-1', TONE_BG[tone])}>
+    <div role={quiet ? undefined : 'status'} className={cn('flex min-h-8 shrink-0 items-center gap-2 border-b border-line px-4 py-1', TONE_BG[tone])}>
       <span className={cn('shrink-0', TONE_TEXT[tone])}>{icon}</span>
       <span className="min-w-0 flex-1">{children}</span>
       {action}
@@ -88,7 +88,12 @@ export function ActionError({ error, className }: { error: string | null; classN
 export function Money({ value, estimated }: { value: number; estimated?: boolean }) {
   return (
     <span title={estimated ? 'Includes estimated cost (derived from a price table)' : undefined}>
-      {estimated && <span aria-label="approximately">~</span>}
+      {estimated && (
+        <>
+          <span aria-hidden>~</span>
+          <span className="sr-only">approximately </span>
+        </>
+      )}
       {formatMoney(value)}
     </span>
   );

@@ -42,7 +42,9 @@ describe('global pause control', () => {
     await h.connect();
     h.render(<Shell />);
     fireEvent.click(pauseButton());
-    await waitFor(() => expect(screen.getAllByText(/boom|Failed|Request failed/).length).toBeGreaterThan(0));
+    // a strip under the top bar, not only a toast: it stays until the next attempt
+    await waitFor(() => expect(screen.getByText(/Automation could not be paused: /)).toBeTruthy());
+    expect(screen.getByText(/Automation could not be paused: /).closest('[role="status"]')).toBeTruthy();
     expect(pauseButton().textContent).toBe('Pause');
     expect(screen.queryByText(/Automation is paused/)).toBeNull();
   });

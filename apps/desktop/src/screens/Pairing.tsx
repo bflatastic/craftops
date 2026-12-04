@@ -96,6 +96,8 @@ function ServerStep({ remote }: { remote: boolean }) {
   };
 
   const submit = async () => {
+    // checked here, not by disabling the button: a disabled button would not say what is missing
+    if (code.trim().length < 4) return setPairError('Enter the pairing code the server printed.');
     setPairError(null);
     setPending('pair');
     try {
@@ -168,7 +170,7 @@ function ServerStep({ remote }: { remote: boolean }) {
             autoFocus
           />
           <div>
-            <Button type="submit" variant="primary" size="md" pending={pending === 'pair'} disabled={code.trim().length < 4}>
+            <Button type="submit" variant="primary" size="md" pending={pending === 'pair'}>
               Pair this device
             </Button>
           </div>

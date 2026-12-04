@@ -1,8 +1,21 @@
 import { ExternalLink as ExternalIcon } from 'lucide-react';
-import { useId, type ReactNode } from 'react';
+import { useCallback, useId, useSyncExternalStore, type ReactNode } from 'react';
 import { platform } from '../platform';
 import { cn } from './base';
-import { toast } from './overlays';
+import { toast } from './feedback';
+
+/** Whether a CSS media query matches, kept current. Only for layouts whose DOM order changes with the width; anything else is CSS. */
+export function useMediaQuery(query: string): boolean {
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      const media = matchMedia(query);
+      media.addEventListener('change', notify);
+      return () => media.removeEventListener('change', notify);
+    },
+    [query],
+  );
+  return useSyncExternalStore(subscribe, () => matchMedia(query).matches);
+}
 
 /** Scrolling page body. Reading content is capped where long lines would hurt; `wide` lets tables use the window. */
 export function Page({ children, wide, className }: { children: ReactNode; wide?: boolean; className?: string }) {
@@ -58,7 +71,7 @@ export function DefList({ items }: { items: ReadonlyArray<readonly [label: strin
 }
 
 /** Open a URL in the system browser through the platform allowlist; a refusal is reported, never swallowed. */
-export const openLink = (url: string) => platform.openExternal(url).catch((err: unknown) => toast.error('Could not open the link', err instanceof Error ? err.message : String(err)));
+export const openLink = (url: string) => platform.openExternal(url).catch((err: unknown) => toast.error('Could not open the link', err instanceof Error ? err.message : String(err), true));
 
 /** Opens in the system browser through the platform allowlist (github.com and the configured server only). */
 export function ExternalLink({ url, children, className }: { url: string; children: ReactNode; className?: string }) {
