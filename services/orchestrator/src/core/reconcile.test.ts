@@ -68,11 +68,20 @@ describe('CI decides "ready" (H1, H2)', () => {
     h.github.setChecks(REPO, pr.pr!.headSha, [{ name: 'ci/test', status: 'pending' }]);
     await h.settle();
     expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'waiting_ci', stateReason: 'Waiting for CI: ci/test still running' });
-    expect(h.detail(pr.number, 'pr_review').timeline.some((e) => e.data.from === 'ready_for_merge' && e.data.to === 'queued' && String(e.data.reason).startsWith('No longer ready.'))).toBe(true);
+    expect(h.detail(pr.number, 'pr_review').timeline.some((e) => e.data.from === 'ready_for_merge' && e.data.to === 'waiting_ci')).toBe(true);
     expect(reviews(h)).toBe(2);
     h.github.setChecks(REPO, pr.pr!.headSha, [{ name: 'ci/test' }]);
     await h.settle();
     expect(h.task(pr.number, 'pr_review').state).toBe('ready_for_merge');
+
+    // the same on the bot's own commit: it waits for CI again, and the work is not redone
+    h.github.setChecks(REPO, first, [{ name: 'build' }, { name: 'test', status: 'pending' }]);
+    await h.settle();
+    expect(h.task(issue)).toMatchObject({ state: 'waiting_ci', headSha: first, stateReason: 'Waiting for CI: test still running' });
+    expect(reviews(h)).toBe(2);
+    h.github.setChecks(REPO, first, [{ name: 'build' }, { name: 'test' }]);
+    await h.settle();
+    expect(h.task(issue).state).toBe('ready_for_merge');
 
     // a required check fails after "ready" on the bot's own commit: it goes back for a revision
     h.github.setChecks(REPO, first, [{ name: 'build' }, { name: 'test', status: 'failed' }]);

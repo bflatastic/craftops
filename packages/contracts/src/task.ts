@@ -59,8 +59,8 @@ const EDGES: Record<TaskState, readonly TaskState[]> = {
   revising: ['validating', 'queued', 'rate_limited'],
   draft_pr: ['waiting_ci', 'ready_for_merge'],
   waiting_ci: ['ready_for_merge', 'revising', 'queued'],
-  // queued again when the head SHA moves and the stored review no longer matches
-  ready_for_merge: ['completed', 'queued'],
+  // queued again when the head SHA moves and the stored review no longer matches; back to waiting_ci when a check of the same commit is re-run
+  ready_for_merge: ['completed', 'queued', 'waiting_ci'],
   changes_requested: ['queued'],
   waiting_dependency: ['queued'],
   waiting_scope_lock: ['queued'],

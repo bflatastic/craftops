@@ -155,8 +155,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       // the bot fixes its own commit; a commit someone else owns waits for them
       if (failed && !others) return rt.revise(task, problem, `CI still failing after ${plural(task.revision, 'revision')}: ${verdict.detail}`, next);
       const reason = failed ? `${problem} — waiting for a new commit` : problem;
-      // `ready_for_merge → queued` is the only edge back; from the queue the task returns here without a new review
-      if (task.state === 'ready_for_merge') return void store.transition(taskId, 'queued', { ...next, reason: `No longer ready. ${reason}` });
+      // same commit, same review: only the CI evidence is gone, so nothing is re-implemented or re-reviewed
+      if (task.state === 'ready_for_merge') return void store.transition(taskId, 'waiting_ci', { ...next, reason });
       if (task.state === 'reviewing') {
         // the state machine reaches `waiting_ci` only through `draft_pr`
         if (!canTransition(task.state, 'waiting_ci')) store.transition(taskId, 'draft_pr', { ...next, reason: `Reviewed at ${at}; its pull request is open` });
