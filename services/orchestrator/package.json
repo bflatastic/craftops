@@ -1,0 +1,11 @@
+{
+  "name": "@craftops/orchestrator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "typecheck": "tsc --noEmit -p ." },
+  "dependencies": { "@craftops/contracts": "workspace:*", "@craftops/scheduler": "workspace:*", "@craftops/policy": "workspace:*", "@craftops/github": "workspace:*", "@craftops/agent-adapters": "workspace:*", "@craftops/test-fixtures": "workspace:*", "@craftops/worker": "workspace:*", "fastify": "^5.12.8", "@fastify/websocket": "^11.3.8", "@fastify/rate-limit": "^11.3.0", "@fastify/cors": "^11.4.3", "yaml": "^2.9.1", "zod": "^4.6.7" }
+}

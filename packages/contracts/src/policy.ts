@@ -1,0 +1,140 @@
+import { z } from 'zod';
+
+/**
+ * Enforced in code, never configurable, and never influenced by issue/PR/tool content.
+ * The policy engine and the publication gate assert these on every mutation.
+ */
+export const HARD_RULES = {
+  autoMerge: false,
+  pushToProtectedBranch: false,
+  forcePush: false,
+  writeToContributorBranch: false,
+  workerCanPublish: false,
+  expandRepositoryPermissions: false,
+  /** revision loops can be lowered by policy but never raised above this */
+  maxRevisionsCeiling: 5,
+} as const;
+
+const RoleModel = z.object({
+  provider: z.enum(['claude', 'codex', 'mock']),
+  model: z.string().describe('Provider model id. Configure at setup time; ids change.'),
+  reasoningEffort: z.enum(['low', 'medium', 'high']).optional(),
+});
+export type RoleModel = z.infer<typeof RoleModel>;
+
+/** Every field has a default so `Policy.parse({})` is the shipped preset. `.describe()` text is shown in the Rules editor. */
+export const Policy = z.object({
+  concurrency: z
+    .object({
+      global: z.number().int().min(1).max(16).default(2).describe('Maximum AI agents running at once across all repositories, including triage and review.'),
+      perRepo: z.number().int().min(1).max(16).default(2).describe('Maximum AI agents running at once in a single repository.'),
+      perProvider: z.record(z.string(), z.number().int().min(0)).default({}).describe('Optional cap per provider, e.g. { codex: 1 }.'),
+      validation: z.number().int().min(1).max(8).default(1).describe('Deterministic validation jobs (build/test) running at once. These use CPU, not AI slots.'),
+    })
+    .prefault({}),
+  budgets: z
+    .object({
+      perTaskUsd: z.number().min(0).default(5).describe('A task is parked when its spend reaches this amount.'),
+      dailyUsd: z.number().min(0).default(25).describe('No new AI runs start once today’s spend reaches this amount.'),
+      monthlyUsd: z.number().min(0).default(300).describe('No new AI runs start once this month’s spend reaches this amount.'),
+      alertAtFraction: z.number().min(0).max(1).default(0.8).describe('Send a cost alert when spend crosses this fraction of a limit.'),
+      perRunMinutes: z.number().min(1).default(30).describe('Hard time limit for a single agent run.'),
+      perRunTurns: z.number().int().min(1).default(60).describe('Hard turn limit for a single agent run.'),
+    })
+    .prefault({}),
+  eligibility: z
+    .object({
+      trustedLabels: z.array(z.string()).default(['craftops']).describe('Issues are only picked up when they carry one of these labels, applied by a maintainer.'),
+      blockedLabels: z.array(z.string()).default(['wontfix', 'needs-discussion', 'security']).describe('Work carrying any of these labels is never picked up.'),
+      workflows: z
+        .object({
+          issues: z.boolean().default(true).describe('Implement eligible issues.'),
+          communityPrs: z.boolean().default(true).describe('Review pull requests opened by contributors.'),
+        })
+        .prefault({}),
+      prioritizeCommunityPrs: z.boolean().default(true).describe('Review contributor pull requests before starting new issue work of the same priority.'),
+      priorityLabels: z.record(z.string(), z.number().int().min(0).max(3)).default({ 'priority: urgent': 0, 'priority: high': 1, 'priority: low': 3 }).describe('Label → priority (0 urgent … 3 low). Unlabelled work is Medium.'),
+    })
+    .prefault({}),
+  branches: z
+    .object({
+      protected: z.array(z.string()).default(['main', 'master', 'release/*']).describe('Branches the service can never push to. The repository default branch is always protected.'),
+      botPrefix: z.string().default('craftops/').describe('Prefix for branches the service owns. It only ever pushes to branches with this prefix.'),
+    })
+    .prefault({}),
+  paths: z
+    .object({
+      restricted: z.array(z.string()).default(['.github/', '**/*.pem', '**/.env*', 'infra/secrets/']).describe('A change touching these paths is parked for a human instead of published.'),
+      coarseLock: z.array(z.string()).default(['package.json', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'Cargo.lock', '**/migrations/']).describe('Shared files only one task may change at a time.'),
+    })
+    .prefault({}),
+  validation: z
+    .object({
+      commands: z
+        .array(z.object({ name: z.string(), run: z.string(), required: z.boolean().default(true), timeoutMinutes: z.number().min(1).default(15) }))
+        .default([])
+        .describe('Commands run in the isolated workspace before any review tokens are spent. Empty = discover from the repository at setup.'),
+      requireCi: z.boolean().default(true).describe('Wait for the repository’s required CI checks before marking a PR ready for merge review.'),
+      runContributorCode: z.enum(['never', 'container_only']).default('never').describe('Whether validation may execute code from contributor PRs. "never" limits community PRs to read-only inspection.'),
+    })
+    .prefault({}),
+  review: z
+    .object({
+      required: z.boolean().default(true).describe('Require an independent review before a draft PR is opened.'),
+      maxRevisions: z.number().int().min(0).max(HARD_RULES.maxRevisionsCeiling).default(2).describe('How many times the implementer may revise after review findings before the task is parked.'),
+      escalateComplexReview: z.boolean().default(false).describe('Use the complex-review model for high-risk changes.'),
+    })
+    .prefault({}),
+  retries: z
+    .object({
+      maxAttempts: z.number().int().min(1).max(10).default(3).describe('Dispatch attempts per task before it is marked failed.'),
+      backoffBaseSeconds: z.number().min(1).default(30).describe('First retry delay; doubles each attempt.'),
+      backoffMaxSeconds: z.number().min(1).default(1800).describe('Upper bound for retry and rate-limit backoff.'),
+      staleLeaseSeconds: z.number().min(10).default(120).describe('A run with no heartbeat for this long is considered dead and its task is re-queued.'),
+    })
+    .prefault({}),
+  models: z
+    .object({
+      triage: RoleModel.default({ provider: 'claude', model: 'claude-haiku-5-5' }),
+      implement: RoleModel.default({ provider: 'claude', model: 'claude-sonnet-5-5' }),
+      implementComplex: RoleModel.default({ provider: 'claude', model: 'claude-opus-5-5' }),
+      review: RoleModel.default({ provider: 'codex', model: 'default', reasoningEffort: 'medium' }),
+      reviewComplex: RoleModel.default({ provider: 'codex', model: 'default', reasoningEffort: 'high' }),
+      allowComplexEscalation: z.boolean().default(false).describe('Allow escalating a hard task to the complex implementation model, within the task budget.'),
+    })
+    .prefault({}),
+  publishing: z
+    .object({
+      commitFormat: z.string().default('{type}: {summary} (#{issue})').describe('Commit message template.'),
+      prTitle: z.string().default('{summary} (#{issue})').describe('Draft PR title template.'),
+      prBodyTemplate: z.string().default('Closes #{issue}\n\n{summary}\n\n## Validation\n{validation}\n\n## Review\n{review}\n\n_Opened as a draft by CraftOps. A human must review and merge._').describe('Draft PR body template.'),
+      postReviewComments: z.boolean().default(false).describe('Post review feedback on contributor PRs as a single comment. Off = feedback stays in CraftOps.'),
+    })
+    .prefault({}),
+  notifications: z
+    .object({
+      prReady: z.boolean().default(true),
+      blocker: z.boolean().default(true),
+      failure: z.boolean().default(true),
+      costThreshold: z.boolean().default(true),
+      health: z.boolean().default(true),
+      minIntervalSeconds: z.number().min(0).default(60).describe('Minimum gap between two pushes of the same kind for the same task.'),
+    })
+    .prefault({}),
+});
+export type Policy = z.infer<typeof Policy>;
+export const DEFAULT_POLICY: Policy = Policy.parse({});
+
+export const PolicyVersion = z.object({
+  version: z.number().int(),
+  /** null = global policy */
+  repoId: z.string().nullable(),
+  yaml: z.string(),
+  author: z.string(),
+  createdAt: z.string(),
+  note: z.string().nullable(),
+});
+export type PolicyVersion = z.infer<typeof PolicyVersion>;
+
+export const PolicyIssue = z.object({ path: z.string(), message: z.string() });
+export type PolicyIssue = z.infer<typeof PolicyIssue>;

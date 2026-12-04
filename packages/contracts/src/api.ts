@@ -1,0 +1,262 @@
+import { z } from 'zod';
+import { ActivityEvent, ChangedFile, Check, Finding, Priority, Repo, Run, Task } from './task';
+import { PolicyIssue, PolicyVersion } from './policy';
+
+export const DEFAULT_PORT = 7420;
+export const API_PREFIX = '/api/v1';
+/** Accepted only when the server runs in demo mode on a loopback bind. */
+export const DEMO_PAIRING_CODE = 'DEMO-DEMO';
+
+export const DeviceRole = z.enum(['admin', 'operator', 'viewer']);
+export type DeviceRole = z.infer<typeof DeviceRole>;
+/** viewer: read. operator: task + pause controls. admin: policy, repos, devices, backups. */
+export const ROLE_RANK: Record<DeviceRole, number> = { viewer: 0, operator: 1, admin: 2 };
+
+export const Device = z.object({
+  id: z.string(),
+  name: z.string(),
+  platform: z.enum(['windows', 'macos', 'linux', 'ios', 'android', 'web', 'cli']),
+  role: DeviceRole,
+  createdAt: z.string(),
+  lastSeenAt: z.string().nullable(),
+  expiresAt: z.string().nullable(),
+  /** true for the device making the request */
+  current: z.boolean().default(false),
+});
+export type Device = z.infer<typeof Device>;
+
+export const ServerStatus = z.object({
+  version: z.string(),
+  /** demo: simulated execution against seeded data. live: real GitHub + providers, only when explicitly configured. */
+  mode: z.enum(['demo', 'live']),
+  paused: z.boolean(),
+  pausedReason: z.string().nullable(),
+  startedAt: z.string(),
+  policyVersion: z.number().int(),
+  slots: z.object({ aiLimit: z.number().int(), aiActive: z.number().int(), validationLimit: z.number().int(), validationActive: z.number().int() }),
+});
+export type ServerStatus = z.infer<typeof ServerStatus>;
+
+export const UsageSummary = z.object({
+  todayUsd: z.number(),
+  monthUsd: z.number(),
+  dailyLimitUsd: z.number(),
+  monthlyLimitUsd: z.number(),
+  /** true when any contributing run reported estimated rather than measured cost */
+  estimated: z.boolean(),
+});
+export type UsageSummary = z.infer<typeof UsageSummary>;
+
+/** Authoritative state. Clients render this and apply `change` messages on top; on any gap they refetch it. */
+export const Snapshot = z.object({
+  seq: z.number().int(),
+  server: ServerStatus,
+  repos: z.array(Repo),
+  tasks: z.array(Task),
+  /** running runs plus the most recent finished ones */
+  runs: z.array(Run),
+  usage: UsageSummary,
+  /** newest first, capped */
+  recentEvents: z.array(ActivityEvent),
+});
+export type Snapshot = z.infer<typeof Snapshot>;
+
+export const TaskDetail = z.object({
+  task: Task,
+  timeline: z.array(ActivityEvent),
+  runs: z.array(Run),
+  checks: z.array(Check),
+  findings: z.array(Finding),
+  changedFiles: z.array(ChangedFile),
+  /** unified diff for task.headSha against base; null until there is one */
+  diff: z.string().nullable(),
+  /** sanitized tail of the latest run's log */
+  logTail: z.array(z.string()),
+  /** ids of tasks holding scope this task is waiting on */
+  blockedByTaskIds: z.array(z.string()),
+  /** true when reviewedSha/validatedSha no longer match headSha */
+  reviewStale: z.boolean(),
+});
+export type TaskDetail = z.infer<typeof TaskDetail>;
+
+export const TaskAction = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('pause') }),
+  z.object({ action: z.literal('resume') }),
+  z.object({ action: z.literal('cancel') }),
+  z.object({ action: z.literal('retry') }),
+  z.object({ action: z.literal('reprioritize'), priority: Priority }),
+]);
+export type TaskAction = z.infer<typeof TaskAction>;
+export const BulkTaskAction = z.object({ taskIds: z.array(z.string()).min(1).max(200), action: TaskAction });
+/** Per-task outcome; a bulk action never half-reports. */
+export const ActionResult = z.object({ taskId: z.string(), ok: z.boolean(), error: z.string().nullable() });
+export type ActionResult = z.infer<typeof ActionResult>;
+
+export const PairRequest = z.object({
+  code: z.string().min(4).max(64),
+  deviceName: z.string().min(1).max(80),
+  platform: Device.shape.platform,
+});
+export type PairRequest = z.infer<typeof PairRequest>;
+export const PairResponse = z.object({ token: z.string(), device: Device, server: ServerStatus });
+export type PairResponse = z.infer<typeof PairResponse>;
+export const PairingCode = z.object({ code: z.string(), role: DeviceRole, expiresAt: z.string() });
+export type PairingCode = z.infer<typeof PairingCode>;
+
+export const EventQuery = z.object({
+  before: z.coerce.number().int().optional(),
+  taskId: z.string().optional(),
+  repoId: z.string().optional(),
+  type: z.string().optional(),
+  level: z.enum(['info', 'warn', 'error']).optional(),
+  limit: z.coerce.number().int().min(1).max(500).default(100),
+});
+export type EventQuery = z.infer<typeof EventQuery>;
+
+export const UsageBucket = z.object({
+  /** YYYY-MM-DD */
+  day: z.string(),
+  provider: z.string(),
+  model: z.string(),
+  role: z.string(),
+  repoId: z.string(),
+  runs: z.number().int(),
+  failedRuns: z.number().int(),
+  inputTokens: z.number(),
+  outputTokens: z.number(),
+  cacheReadTokens: z.number(),
+  cacheWriteTokens: z.number(),
+  costUsd: z.number(),
+  estimatedCostUsd: z.number(),
+  elapsedMs: z.number(),
+});
+export type UsageBucket = z.infer<typeof UsageBucket>;
+export const UsageReport = z.object({
+  summary: UsageSummary,
+  buckets: z.array(UsageBucket),
+  /** null when no PR has reached merge review in the range */
+  costPerReviewedPrUsd: z.number().nullable(),
+  successRate: z.number().nullable(),
+  revisionRate: z.number().nullable(),
+});
+export type UsageReport = z.infer<typeof UsageReport>;
+
+export const PolicyDocument = z.object({
+  /** null = global */
+  repoId: z.string().nullable(),
+  version: z.number().int(),
+  yaml: z.string(),
+  /** global merged with the repo override, fully defaulted (typed as Policy) */
+  effective: z.unknown(),
+  workflowMd: z.string(),
+});
+export type PolicyDocument = z.infer<typeof PolicyDocument>;
+export const PolicyUpdate = z.object({ repoId: z.string().nullable().default(null), yaml: z.string(), workflowMd: z.string().optional(), note: z.string().max(200).optional() });
+export const PolicyValidation = z.object({ ok: z.boolean(), issues: z.array(PolicyIssue), effective: z.unknown().nullable() });
+export type PolicyValidation = z.infer<typeof PolicyValidation>;
+export const PolicyHistory = z.array(PolicyVersion);
+
+export const RepoPatch = Repo.pick({ enabled: true, mode: true, priority: true, policyOverride: true }).partial();
+export type RepoPatch = z.infer<typeof RepoPatch>;
+
+export const SetupItem = z.object({
+  id: z.enum(['server', 'github', 'repositories', 'claude', 'codex', 'isolation', 'policy', 'push']),
+  label: z.string(),
+  status: z.enum(['ok', 'warn', 'error', 'not_configured']),
+  detail: z.string(),
+  /** what the user should do next, when not ok */
+  action: z.string().nullable(),
+});
+export type SetupItem = z.infer<typeof SetupItem>;
+export const SetupHealth = z.object({ items: z.array(SetupItem), liveReady: z.boolean() });
+export type SetupHealth = z.infer<typeof SetupHealth>;
+
+export const PushRegistration = z.object({ expoPushToken: z.string().min(10).max(200) });
+export const ApiError = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
+export type ApiError = z.infer<typeof ApiError>;
+
+/* ───────────── realtime (WebSocket at `${API_PREFIX}/ws`) ─────────────
+ * The token is sent in the first frame, never in the URL.
+ * Every `change` carries the next seq. A client that sees a gap discards its state and refetches the snapshot.
+ */
+export const Change = z.discriminatedUnion('entity', [
+  z.object({ entity: z.literal('task'), data: Task }),
+  z.object({ entity: z.literal('run'), data: Run }),
+  z.object({ entity: z.literal('repo'), data: Repo }),
+  z.object({ entity: z.literal('server'), data: ServerStatus }),
+  z.object({ entity: z.literal('usage'), data: UsageSummary }),
+  z.object({ entity: z.literal('event'), data: ActivityEvent }),
+]);
+export type Change = z.infer<typeof Change>;
+
+export const ClientMessage = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('auth'), token: z.string(), lastSeq: z.number().int().nullable() }),
+  z.object({ type: z.literal('subscribe_logs'), taskId: z.string() }),
+  z.object({ type: z.literal('unsubscribe_logs'), taskId: z.string() }),
+  z.object({ type: z.literal('ping') }),
+]);
+export type ClientMessage = z.infer<typeof ClientMessage>;
+
+export const ServerMessage = z.discriminatedUnion('type', [
+  /** auth ok. resync=true means the client's lastSeq is too old to replay: fetch the snapshot. */
+  z.object({ type: z.literal('ready'), seq: z.number().int(), resync: z.boolean() }),
+  z.object({ type: z.literal('change'), seq: z.number().int(), changes: z.array(Change) }),
+  z.object({ type: z.literal('log'), taskId: z.string(), runId: z.string(), lines: z.array(z.string()) }),
+  z.object({ type: z.literal('pong') }),
+  z.object({ type: z.literal('error'), code: z.enum(['unauthorized', 'bad_message', 'rate_limited']), message: z.string() }),
+]);
+export type ServerMessage = z.infer<typeof ServerMessage>;
+
+/**
+ * REST surface (all under API_PREFIX, JSON, `Authorization: Bearer <device token>` unless noted).
+ *
+ *  GET    /health                      unauthenticated; { ok, version, mode } only
+ *  POST   /pair                        unauthenticated, rate limited; PairRequest → PairResponse
+ *  GET    /snapshot                    → Snapshot
+ *  GET    /tasks/:id                   → TaskDetail
+ *  POST   /tasks/:id/actions           operator; TaskAction → ActionResult
+ *  POST   /tasks/bulk                  operator; BulkTaskAction → ActionResult[]
+ *  POST   /server/pause | /server/resume   operator; { reason? } → ServerStatus
+ *  GET    /events                      EventQuery → ActivityEvent[] (newest first)
+ *  GET    /usage?days=30               → UsageReport
+ *  GET    /policy?repoId=              → PolicyDocument
+ *  POST   /policy/validate             PolicyUpdate → PolicyValidation
+ *  PUT    /policy                      admin; PolicyUpdate → PolicyDocument
+ *  GET    /policy/history?repoId=      → PolicyVersion[]
+ *  GET    /repos                       → Repo[]
+ *  PATCH  /repos/:id                   admin; RepoPatch → Repo
+ *  POST   /repos/sync                  admin; re-read installation repositories → Repo[]
+ *  GET    /setup/health                → SetupHealth
+ *  GET    /devices                     → Device[]
+ *  POST   /devices/pairing-codes       admin; { role } → PairingCode
+ *  DELETE /devices/:id                 admin, or the device itself → 204
+ *  POST   /devices/push-token          PushRegistration → 204
+ *  POST   /admin/backup                admin → { path, bytes }
+ *  POST   /webhooks/github             unauthenticated but signature-verified (X-Hub-Signature-256)
+ */
+export const ROUTES = {
+  health: '/health',
+  pair: '/pair',
+  snapshot: '/snapshot',
+  task: (id: string) => `/tasks/${encodeURIComponent(id)}`,
+  taskActions: (id: string) => `/tasks/${encodeURIComponent(id)}/actions`,
+  tasksBulk: '/tasks/bulk',
+  serverPause: '/server/pause',
+  serverResume: '/server/resume',
+  events: '/events',
+  usage: '/usage',
+  policy: '/policy',
+  policyValidate: '/policy/validate',
+  policyHistory: '/policy/history',
+  repos: '/repos',
+  repo: (id: string) => `/repos/${encodeURIComponent(id)}`,
+  reposSync: '/repos/sync',
+  setupHealth: '/setup/health',
+  devices: '/devices',
+  device: (id: string) => `/devices/${encodeURIComponent(id)}`,
+  pairingCodes: '/devices/pairing-codes',
+  pushToken: '/devices/push-token',
+  backup: '/admin/backup',
+  githubWebhook: '/webhooks/github',
+  ws: '/ws',
+} as const;

@@ -1,0 +1,279 @@
+import { z } from 'zod';
+
+/** Durable task lifecycle. The orchestrator is the only writer; every change goes through `canTransition`. */
+export const TASK_STATES = [
+  'discovered',
+  'triaged',
+  'queued',
+  'planning',
+  'implementing',
+  'validating',
+  'reviewing',
+  'revising',
+  'draft_pr',
+  'waiting_ci',
+  'ready_for_merge',
+  'completed',
+  'waiting_dependency',
+  'waiting_scope_lock',
+  'paused',
+  'rate_limited',
+  'blocked',
+  'failed',
+  'cancelled',
+  'superseded',
+  'closed',
+] as const;
+export const TaskState = z.enum(TASK_STATES);
+export type TaskState = z.infer<typeof TaskState>;
+
+/** States in which a worker (AI agent or deterministic validation) is executing for the task. */
+export const ACTIVE_STATES = ['planning', 'implementing', 'validating', 'reviewing', 'revising'] as const satisfies readonly TaskState[];
+/** States that need nothing further from the service. `failed` is retryable, so it is not terminal. */
+export const TERMINAL_STATES = ['completed', 'cancelled', 'superseded', 'closed'] as const satisfies readonly TaskState[];
+/** States that need a human to look. */
+export const ATTENTION_STATES = ['blocked', 'failed', 'ready_for_merge'] as const satisfies readonly TaskState[];
+
+const includes = (list: readonly TaskState[], s: TaskState) => list.includes(s);
+export const isActive = (s: TaskState) => includes(ACTIVE_STATES, s);
+export const isTerminal = (s: TaskState) => includes(TERMINAL_STATES, s);
+
+/** Reachable from every non-terminal state (operator action, policy park, upstream close, crash budget). */
+const UNIVERSAL: readonly TaskState[] = ['paused', 'blocked', 'failed', 'cancelled', 'superseded', 'closed'];
+
+/**
+ * Forward edges. Active states may also fall back to `queued`: that is the recovery edge used when a
+ * lease expires or a run is cancelled, so interrupted work is re-dispatched rather than lost.
+ */
+const EDGES: Record<TaskState, readonly TaskState[]> = {
+  discovered: ['triaged'],
+  triaged: ['queued', 'waiting_dependency'],
+  // issue tasks go to planning; pr_review tasks go straight to validating (read-only inspection)
+  queued: ['planning', 'validating', 'waiting_dependency', 'waiting_scope_lock', 'rate_limited'],
+  planning: ['implementing', 'queued', 'rate_limited'],
+  implementing: ['validating', 'waiting_scope_lock', 'queued', 'rate_limited'],
+  validating: ['reviewing', 'revising', 'queued'],
+  reviewing: ['revising', 'draft_pr', 'ready_for_merge', 'queued', 'rate_limited'],
+  revising: ['validating', 'queued', 'rate_limited'],
+  draft_pr: ['waiting_ci', 'ready_for_merge'],
+  waiting_ci: ['ready_for_merge', 'revising', 'queued'],
+  // queued again when the head SHA moves and the stored review no longer matches
+  ready_for_merge: ['completed', 'queued'],
+  waiting_dependency: ['queued'],
+  waiting_scope_lock: ['queued'],
+  rate_limited: ['queued'],
+  // resume never re-enters an active state directly: the run was cancelled, so it is re-dispatched
+  paused: ['discovered', 'triaged', 'queued', 'draft_pr', 'waiting_ci', 'ready_for_merge', 'waiting_dependency', 'waiting_scope_lock'],
+  blocked: ['queued'],
+  failed: ['queued'],
+  completed: [],
+  cancelled: [],
+  superseded: [],
+  closed: [],
+};
+
+export function canTransition(from: TaskState, to: TaskState): boolean {
+  if (from === to || isTerminal(from)) return false;
+  return EDGES[from].includes(to) || UNIVERSAL.includes(to);
+}
+
+/** Where `resume` sends a paused task, given the state it was paused from. */
+export function resumeTarget(pausedFrom: TaskState | null): TaskState {
+  if (!pausedFrom || isActive(pausedFrom) || !EDGES.paused.includes(pausedFrom)) return 'queued';
+  return pausedFrom;
+}
+
+export const TaskKind = z.enum(['issue', 'pr_review']);
+export type TaskKind = z.infer<typeof TaskKind>;
+
+/** 0 = urgent … 3 = low. */
+export const Priority = z.number().int().min(0).max(3);
+export const PRIORITY_LABELS = ['Urgent', 'High', 'Medium', 'Low'] as const;
+
+export const Usage = z.object({
+  inputTokens: z.number().int().nonnegative().default(0),
+  outputTokens: z.number().int().nonnegative().default(0),
+  cacheReadTokens: z.number().int().nonnegative().default(0),
+  cacheWriteTokens: z.number().int().nonnegative().default(0),
+  costUsd: z.number().nonnegative().default(0),
+  /** true when cost was derived from a price table instead of reported by the provider */
+  estimated: z.boolean().default(false),
+});
+export type Usage = z.infer<typeof Usage>;
+export const ZERO_USAGE: Usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, estimated: false };
+export const addUsage = (a: Usage, b: Usage): Usage => ({
+  inputTokens: a.inputTokens + b.inputTokens,
+  outputTokens: a.outputTokens + b.outputTokens,
+  cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
+  cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
+  costUsd: a.costUsd + b.costUsd,
+  estimated: a.estimated || b.estimated,
+});
+
+export const Task = z.object({
+  id: z.string(),
+  repoId: z.string(),
+  kind: TaskKind,
+  /** GitHub issue or PR number this task tracks */
+  number: z.number().int(),
+  title: z.string(),
+  url: z.string(),
+  author: z.string(),
+  /** true when the source PR's head branch is owned by someone other than the bot */
+  contributorOwned: z.boolean(),
+  labels: z.array(z.string()),
+  state: TaskState,
+  /** plain-language cause of the current state; always set for waiting/blocked/failed */
+  stateReason: z.string().nullable(),
+  pausedFrom: TaskState.nullable(),
+  priority: Priority,
+  /** path prefixes reserved while the task is active, e.g. ["src/canvas/", "package.json"]; ["*"] = whole repo */
+  scope: z.array(z.string()),
+  /** task ids that must reach a terminal/merge-ready state first */
+  dependsOn: z.array(z.string()),
+  plan: z.string().nullable(),
+  baseRef: z.string().nullable(),
+  baseSha: z.string().nullable(),
+  /** bot-owned working branch (issue tasks) or the contributor head ref (pr_review tasks) */
+  branch: z.string().nullable(),
+  headSha: z.string().nullable(),
+  /** commit the stored validation evidence was produced on */
+  validatedSha: z.string().nullable(),
+  /** commit the stored review verdict applies to */
+  reviewedSha: z.string().nullable(),
+  reviewVerdict: z.enum(['approve', 'request_changes', 'needs_human']).nullable(),
+  prNumber: z.number().int().nullable(),
+  prUrl: z.string().nullable(),
+  /** completed implement→review revision loops */
+  revision: z.number().int(),
+  /** dispatch attempts consumed (crash/retry budget) */
+  attempts: z.number().int(),
+  usage: Usage,
+  policyVersion: z.number().int(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  /** bumped on every write; clients drop older copies */
+  version: z.number().int(),
+});
+export type Task = z.infer<typeof Task>;
+
+export const AgentRole = z.enum(['triage', 'implement', 'review', 'validate']);
+export type AgentRole = z.infer<typeof AgentRole>;
+/** Roles that occupy a global AI slot. `validate` is deterministic and has its own limit. */
+export const AI_ROLES = ['triage', 'implement', 'review'] as const satisfies readonly AgentRole[];
+
+export const Provider = z.enum(['claude', 'codex', 'mock', 'none']);
+export type Provider = z.infer<typeof Provider>;
+
+export const FailureClass = z.enum(['rate_limit', 'quota', 'auth', 'timeout', 'budget', 'invalid_output', 'provider_error', 'validation', 'policy', 'cancelled', 'lease_lost']);
+export type FailureClass = z.infer<typeof FailureClass>;
+
+export const Run = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  repoId: z.string(),
+  role: AgentRole,
+  /** lifecycle stage the run executes */
+  stage: TaskState,
+  provider: Provider,
+  model: z.string().nullable(),
+  status: z.enum(['running', 'succeeded', 'failed', 'cancelled', 'timeout']),
+  failureClass: FailureClass.nullable(),
+  failureDetail: z.string().nullable(),
+  /** commit the run operated on, when known */
+  sha: z.string().nullable(),
+  /** monotonically increasing fencing token; writes from a stale token are rejected */
+  fencingToken: z.number().int(),
+  sessionRef: z.string().nullable(),
+  lastActivity: z.string().nullable(),
+  usage: Usage,
+  startedAt: z.string(),
+  heartbeatAt: z.string(),
+  endedAt: z.string().nullable(),
+});
+export type Run = z.infer<typeof Run>;
+
+export const Severity = z.enum(['blocking', 'major', 'minor', 'nit']);
+export const Finding = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  runId: z.string(),
+  sha: z.string(),
+  severity: Severity,
+  file: z.string().nullable(),
+  line: z.number().int().nullable(),
+  title: z.string(),
+  rationale: z.string(),
+  suggestion: z.string().nullable(),
+  /** open until a later revision's review no longer reports it */
+  status: z.enum(['open', 'addressed', 'dismissed']),
+});
+export type Finding = z.infer<typeof Finding>;
+
+export const Check = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  /** evidence is only valid for this exact commit */
+  sha: z.string(),
+  name: z.string(),
+  source: z.enum(['local', 'ci']),
+  required: z.boolean(),
+  status: z.enum(['pending', 'passed', 'failed', 'skipped']),
+  command: z.string().nullable(),
+  durationMs: z.number().nullable(),
+  outputTail: z.string().nullable(),
+  url: z.string().nullable(),
+  finishedAt: z.string().nullable(),
+});
+export type Check = z.infer<typeof Check>;
+
+export const ChangedFile = z.object({
+  path: z.string(),
+  status: z.enum(['added', 'modified', 'deleted', 'renamed']),
+  additions: z.number().int(),
+  deletions: z.number().int(),
+});
+export type ChangedFile = z.infer<typeof ChangedFile>;
+
+export const Actor = z.object({
+  kind: z.enum(['system', 'user', 'agent', 'github']),
+  id: z.string(),
+});
+export type Actor = z.infer<typeof Actor>;
+
+/** Append-only audit/timeline record. */
+export const ActivityEvent = z.object({
+  id: z.string(),
+  seq: z.number().int(),
+  ts: z.string(),
+  /** dotted type, e.g. task.transition, run.started, policy.updated, github.webhook, publication.created, server.paused */
+  type: z.string(),
+  level: z.enum(['info', 'warn', 'error']),
+  repoId: z.string().nullable(),
+  taskId: z.string().nullable(),
+  runId: z.string().nullable(),
+  actor: Actor,
+  message: z.string(),
+  /** structured payload: from/to/reason for transitions, evidence ids, etc. */
+  data: z.record(z.string(), z.unknown()),
+  correlationId: z.string().nullable(),
+});
+export type ActivityEvent = z.infer<typeof ActivityEvent>;
+
+export const Repo = z.object({
+  id: z.string(),
+  owner: z.string(),
+  name: z.string(),
+  defaultBranch: z.string(),
+  /** nothing is discovered or run until a repo is explicitly enabled */
+  enabled: z.boolean(),
+  /** read_only: inspect and report only. draft_pr: may push bot branches and open draft PRs. */
+  mode: z.enum(['read_only', 'draft_pr']),
+  priority: Priority,
+  /** YAML policy override, merged over the global policy */
+  policyOverride: z.string().nullable(),
+  health: z.enum(['ok', 'degraded', 'unreachable', 'unknown']),
+  healthDetail: z.string().nullable(),
+  lastSyncedAt: z.string().nullable(),
+});
+export type Repo = z.infer<typeof Repo>;

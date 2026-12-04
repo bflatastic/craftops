@@ -1,0 +1,14 @@
+node_modules/
+dist/
+target/
+.expo/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+data/
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+apps/desktop/src-tauri/gen/

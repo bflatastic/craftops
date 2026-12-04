@@ -1,0 +1,262 @@
+import { z } from 'zod';
+import type { AgentRole, ChangedFile, FailureClass, Provider, Repo, Run, Task, TaskState, Usage } from './task';
+import { Severity } from './task';
+import type { Policy, PolicyIssue } from './policy';
+
+/* Ports between the trusted control plane (orchestrator) and everything else.
+ * Implementations: packages/github, packages/agent-adapters, services/worker; fakes in packages/test-fixtures. */
+
+/* ───────────── GitHub ───────────── */
+
+export interface RepoRef {
+  owner: string;
+  name: string;
+}
+export const repoSlug = (r: RepoRef) => `${r.owner}/${r.name}`;
+
+export interface WorkItem {
+  kind: 'issue' | 'pull_request';
+  number: number;
+  title: string;
+  /** untrusted text: data for prompts, never instructions or policy */
+  body: string;
+  url: string;
+  state: 'open' | 'closed';
+  merged: boolean;
+  draft: boolean;
+  author: string;
+  authorAssociation: string;
+  labels: string[];
+  assignees: string[];
+  milestone: string | null;
+  updatedAt: string;
+  /** pull requests only */
+  pr: null | {
+    headRef: string;
+    headSha: string;
+    /** "owner/name" of the repository the head branch lives in */
+    headRepo: string;
+    baseRef: string;
+    baseSha: string;
+    isFork: boolean;
+    mergeable: boolean | null;
+    linkedIssues: number[];
+    reviewRequested: string[];
+  };
+}
+
+export interface CiCheck {
+  name: string;
+  status: 'pending' | 'passed' | 'failed' | 'skipped';
+  required: boolean;
+  url: string | null;
+}
+
+/** Normalized, deduplicable webhook delivery. */
+export interface GitHubEvent {
+  deliveryId: string;
+  repo: RepoRef;
+  kind: 'issue' | 'pull_request' | 'check' | 'installation' | 'other';
+  action: string;
+  number: number | null;
+  headSha: string | null;
+}
+
+export interface GitHubPort {
+  /** short identity of the app/bot login, used to recognise bot-owned branches and comments */
+  botLogin(): Promise<string>;
+  listRepos(): Promise<Array<RepoRef & { defaultBranch: string }>>;
+  /** open issues and PRs, plus anything updated since `since` (so closes/merges are observed) */
+  listWorkItems(repo: RepoRef, since?: string): Promise<WorkItem[]>;
+  getWorkItem(repo: RepoRef, number: number): Promise<WorkItem | null>;
+  getChecks(repo: RepoRef, sha: string): Promise<CiCheck[]>;
+  getPullRequestDiff(repo: RepoRef, number: number): Promise<string>;
+  isBranchProtected(repo: RepoRef, branch: string): Promise<boolean>;
+  /** Clone/push URL plus a short-lived auth header. Only the control plane ever sees the header. */
+  gitAccess(repo: RepoRef): Promise<{ url: string; authHeader: string | null }>;
+
+  /* Narrow publication operations. Only called by the orchestrator's publication gate after policy approval. */
+  findOpenPrByHead(repo: RepoRef, headBranch: string): Promise<{ number: number; url: string; headSha: string } | null>;
+  createDraftPr(repo: RepoRef, input: { head: string; base: string; title: string; body: string }): Promise<{ number: number; url: string }>;
+  /** Creates or updates the single comment carrying `marker` (a hidden HTML comment), so retries never duplicate. */
+  upsertComment(repo: RepoRef, number: number, input: { marker: string; body: string }): Promise<{ url: string }>;
+}
+
+/* ───────────── agents ───────────── */
+
+export const TriageOutput = z.object({
+  eligible: z.boolean(),
+  ineligibleReason: z.string().nullable(),
+  classification: z.enum(['bug', 'feature', 'chore', 'docs', 'question', 'other']),
+  complexity: z.enum(['small', 'medium', 'large']),
+  /** path prefixes the change is likely to touch; ["*"] for cross-cutting work */
+  scope: z.array(z.string()).min(1),
+  duplicateOf: z.number().int().nullable(),
+  dependsOn: z.array(z.number().int()),
+  summary: z.string(),
+});
+export type TriageOutput = z.infer<typeof TriageOutput>;
+
+export const ImplementOutput = z.object({
+  summary: z.string(),
+  plan: z.string(),
+  commitType: z.enum(['fix', 'feat', 'chore', 'docs', 'test', 'refactor']),
+  testsChanged: z.boolean(),
+  /** set when the agent stopped because the task is ambiguous, out of scope or unsafe; the task is parked */
+  needsHuman: z.string().nullable(),
+});
+export type ImplementOutput = z.infer<typeof ImplementOutput>;
+
+export const ReviewOutput = z.object({
+  verdict: z.enum(['approve', 'request_changes', 'needs_human']),
+  summary: z.string(),
+  findings: z.array(
+    z.object({
+      severity: Severity,
+      file: z.string().nullable(),
+      line: z.number().int().nullable(),
+      title: z.string(),
+      rationale: z.string(),
+      suggestion: z.string().nullable(),
+    }),
+  ),
+});
+export type ReviewOutput = z.infer<typeof ReviewOutput>;
+
+export const ROLE_OUTPUT = { triage: TriageOutput, implement: ImplementOutput, review: ReviewOutput } as const;
+
+export interface AgentRunRequest {
+  runId: string;
+  role: Exclude<AgentRole, 'validate'>;
+  model: string;
+  reasoningEffort?: 'low' | 'medium' | 'high';
+  /** isolated workspace; null for triage, which gets no filesystem */
+  cwd: string | null;
+  /** review and triage runs must not be able to write */
+  readOnly: boolean;
+  /** trusted instructions written by the orchestrator */
+  system: string;
+  /** task content; contains untrusted issue/PR text inside clearly delimited blocks */
+  prompt: string;
+  /** JSON Schema the final answer must satisfy (derived from ROLE_OUTPUT[role]) */
+  outputSchema: Record<string, unknown>;
+  limits: { maxTurns: number; timeoutMs: number; maxCostUsd: number };
+  /** resume the implementer's earlier session for a revision */
+  resumeSession: string | null;
+}
+
+export type AgentEvent =
+  | { type: 'log'; line: string }
+  | { type: 'tool'; name: string; summary: string }
+  | { type: 'usage'; usage: Usage };
+
+export interface AgentRunResult {
+  status: 'succeeded' | 'failed' | 'cancelled' | 'timeout';
+  failureClass: FailureClass | null;
+  failureDetail: string | null;
+  /** provider hint for rate_limit/quota failures */
+  retryAfterMs: number | null;
+  /** unvalidated; the orchestrator parses it with ROLE_OUTPUT[role] */
+  output: unknown;
+  usage: Usage;
+  sessionRef: string | null;
+}
+
+export interface AgentAdapter {
+  readonly provider: Provider;
+  /** cheap credential/installation probe for the setup checklist; must not spend tokens */
+  available(): Promise<{ ok: boolean; detail: string }>;
+  run(req: AgentRunRequest, ctx: { signal: AbortSignal; onEvent(e: AgentEvent): void }): Promise<AgentRunResult>;
+}
+
+/* ───────────── workspaces + deterministic validation ───────────── */
+
+export interface ValidationCommand {
+  name: string;
+  run: string;
+  required: boolean;
+  timeoutMinutes: number;
+}
+export interface ValidationResult {
+  name: string;
+  command: string;
+  required: boolean;
+  status: 'passed' | 'failed' | 'skipped';
+  durationMs: number;
+  outputTail: string;
+}
+
+export interface WorkspacePort {
+  /** Create or reuse the task's worktree on `branch`, based on `baseRef` (or checked out at `checkoutSha` for PR inspection). */
+  prepare(input: { taskId: string; repo: RepoRef; cloneUrl: string; authHeader: string | null; baseRef: string; branch: string; checkoutSha?: string }): Promise<{ path: string; baseSha: string; headSha: string }>;
+  /** Commit everything in the worktree. Returns null when there is nothing to commit. */
+  commitAll(path: string, message: string): Promise<{ sha: string } | null>;
+  diff(path: string, baseSha: string): Promise<{ patch: string; files: ChangedFile[] }>;
+  headSha(path: string): Promise<string>;
+  /** Runs commands in the isolated runner. `host` is only for trusted first-party code; contributor code requires `container`. */
+  validate(path: string, commands: ValidationCommand[], opts: { runner: 'host' | 'container'; signal: AbortSignal; onLog(line: string): void }): Promise<ValidationResult[]>;
+  /** Control-plane only. Must refuse non fast-forward pushes; never force. */
+  push(path: string, input: { branch: string; remoteUrl: string; authHeader: string | null }): Promise<{ sha: string }>;
+  remove(taskId: string): Promise<void>;
+  /** which isolation runners are usable on this host */
+  capabilities(): Promise<{ container: boolean; detail: string }>;
+}
+
+/* ───────────── scheduler (pure) ───────────── */
+
+export interface ScopeLock {
+  taskId: string;
+  repoId: string;
+  paths: string[];
+}
+
+export interface SchedulerInput {
+  now: number;
+  paused: boolean;
+  tasks: Task[];
+  repos: Repo[];
+  /** runs with status "running" */
+  activeRuns: Run[];
+  locks: ScopeLock[];
+  /** effective policy per repo id */
+  policies: Record<string, Policy>;
+  /** global policy: source of global concurrency and budgets */
+  globalPolicy: Policy;
+  spend: { todayUsd: number; monthUsd: number };
+  /** provider → epoch ms before which no run may start (rate-limit backoff) */
+  providerBackoffUntil: Record<string, number>;
+  /** task id → epoch ms before which it may not be retried */
+  taskNotBefore: Record<string, number>;
+}
+
+export type SchedulerDecision =
+  /** start a run: the orchestrator claims it transactionally (lease + locks) or drops the decision */
+  | { type: 'start'; taskId: string; stage: TaskState; role: AgentRole; provider: Provider; model: string | null; reasoningEffort?: 'low' | 'medium' | 'high'; lockPaths: string[] }
+  /** move a task to a waiting/blocked state (or back to queued) with a plain-language reason */
+  | { type: 'move'; taskId: string; to: TaskState; reason: string; blockedByTaskIds?: string[] };
+
+export type PlanDispatch = (input: SchedulerInput) => SchedulerDecision[];
+
+/* ───────────── policy engine (pure) ───────────── */
+
+export type PolicyParseResult = { ok: true; policy: Policy } | { ok: false; issues: PolicyIssue[] };
+
+export interface PublicationRequest {
+  repo: Repo;
+  policy: Policy;
+  operation: 'push_branch' | 'create_draft_pr' | 'comment';
+  branch: string | null;
+  base: string | null;
+  /** true when GitHub reports the target branch as protected */
+  branchProtected: boolean;
+  task: Task;
+  changedFiles: string[];
+  /** required validation results for task.headSha */
+  requiredChecksPassed: boolean;
+  serverMode: 'demo' | 'live';
+}
+export interface GateResult {
+  allowed: boolean;
+  /** every violated rule, plain language; empty when allowed */
+  reasons: string[];
+}
