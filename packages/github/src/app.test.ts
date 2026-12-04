@@ -187,7 +187,23 @@ describe('getChecks', () => {
     },
   };
 
-  it('combines check runs and commit statuses, marking the base branch required checks', async () => {
+  const BRANCH = `GET ${R}/branches/main`;
+  const RULES = `GET ${R}/rules/branches/main`;
+  const forbidden: Reply = { status: 403, body: { message: 'Resource not accessible by integration' } };
+  const classic = (...contexts: string[]): Reply => ({ body: { name: 'main', protected: true, protection: { enabled: true, required_status_checks: { enforcement_level: 'non_admins', contexts, checks: [] } } } });
+  const ruleset = (...contexts: string[]): Reply => ({
+    body: [{ type: 'pull_request' }, { type: 'required_status_checks', parameters: { strict_required_status_checks_policy: false, required_status_checks: contexts.map((context) => ({ context })) } }],
+  });
+  /** The required entries getChecks returns with the given routes replaced; the seven reported checks stay the same. */
+  const requiredWith = async (overrides: Routes) => {
+    const checks = await setup({ ...routes, ...overrides }).github.getChecks(repo, SHA);
+    expect(checks.slice(0, 7).map((check) => check.name)).toEqual(['build', 'lint', 'e2e', 'docs', 'deploy/preview', 'legacy-ci', 'coverage']);
+    return checks.filter((check) => check.required);
+  };
+  const pending = (name: string) => ({ name, status: 'pending', required: true, url: null });
+  const UNREADABLE = 'required checks unknown (cannot read branch protection)';
+
+  it('combines check runs and commit statuses; every required check has reported and passed', async () => {
     expect(await setup(routes).github.getChecks(repo, SHA)).toEqual([
       { name: 'build', status: 'passed', required: true, url: 'https://ci.test/build' },
       { name: 'lint', status: 'pending', required: false, url: 'https://ci.test/lint' },
@@ -199,10 +215,36 @@ describe('getChecks', () => {
     ]);
   });
 
-  it('never marks a check required when protection cannot be read', async () => {
-    const checks = await setup({ ...routes, [`GET ${R}/branches/main`]: { status: 403, body: { message: 'Resource not accessible by integration' } } }).github.getChecks(repo, SHA);
-    expect(checks).toHaveLength(7);
-    expect(checks.every((check) => !check.required)).toBe(true);
+  it('lists a required check that has not reported yet as pending', async () => {
+    expect(await requiredWith({ [BRANCH]: classic('build', 'test') })).toEqual([{ name: 'build', status: 'passed', required: true, url: 'https://ci.test/build' }, pending('test')]);
+  });
+
+  it('reads required checks from rulesets as well as classic protection', async () => {
+    expect(await requiredWith({ [BRANCH]: { body: { name: 'main', protected: false } }, [RULES]: ruleset('e2e', 'security') })).toEqual([
+      { name: 'e2e', status: 'failed', required: true, url: 'https://ci.test/e2e' },
+      pending('security'),
+    ]);
+    expect((await requiredWith({ [BRANCH]: classic('build'), [RULES]: ruleset('build', 'docs') })).map((check) => check.name)).toEqual(['build', 'docs']);
+  });
+
+  it('holds the result back when protection cannot be read', async () => {
+    expect(await requiredWith({ [BRANCH]: forbidden })).toEqual([pending(UNREADABLE)]);
+    expect(await requiredWith({ [BRANCH]: classic('build', 'test'), [RULES]: forbidden })).toEqual([expect.objectContaining({ name: 'build', status: 'passed' }), pending('test'), pending(UNREADABLE)]);
+    expect(await requiredWith({ [`GET ${R}/commits/${SHA}/pulls`]: { body: [] } })).toEqual([pending('required checks unknown (no pull request found for this commit)')]);
+  });
+
+  it('requires nothing when no protection is configured', async () => {
+    const notFound: Reply = { status: 404, body: { message: 'Not Found' } };
+    expect(await requiredWith({ [BRANCH]: notFound, [RULES]: notFound })).toEqual([]);
+    expect(await requiredWith({ [BRANCH]: { body: { name: 'main', protected: false } }, [RULES]: { body: [] } })).toEqual([]);
+    // a plan without rulesets refuses the lookup, which is not the same as hiding a requirement
+    const planGated: Reply = { status: 403, body: { message: 'Upgrade to GitHub Pro or make this repository public to enable this feature.' } };
+    expect(await requiredWith({ [BRANCH]: { body: { name: 'main', protected: false } }, [RULES]: planGated })).toEqual([]);
+  });
+
+  it('does not turn a rate limit into an answer about required checks', async () => {
+    const limited: Reply = { status: 403, body: { message: 'API rate limit exceeded' }, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 60) } };
+    await expect(setup({ ...routes, [RULES]: limited }).github.getChecks(repo, SHA)).rejects.toMatchObject({ name: 'GitHubRateLimitError' });
   });
 });
 

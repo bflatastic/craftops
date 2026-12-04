@@ -81,7 +81,13 @@ On `<owner>/FigCraft`, protect `main`:
 - Do not allow bypassing these settings, and block force pushes and deletions.
 - Do **not** add the CraftOps app to any bypass list or to "allow specified actors to bypass required pull requests".
 
-CraftOps marks a CI check as required only when it is listed under the branch protection rule's required status checks. Checks required only through a repository ruleset still gate the merge on GitHub, but CraftOps shows them as not required.
+### How CraftOps reads the required checks
+
+CraftOps takes the required status checks of the pull request's base branch from both places GitHub keeps them: the classic branch protection rule and any active repository or organization ruleset. A task is reported as passing CI only when every one of them has reported and passed. A required check that has not reported yet is shown as pending.
+
+This needs no permission beyond section 2. The classic rule is read through the branch itself (**Contents: Read**) and rulesets through the rules that apply to the branch (**Metadata: Read**). Administration access is not needed and should not be granted.
+
+If GitHub refuses either lookup, CraftOps cannot know what is required and keeps the task waiting with the entry `required checks unknown (cannot read branch protection)`. Check that the app is installed on the repository and that the permissions above were accepted after any change to them.
 
 ## 7. What the app can never do
 

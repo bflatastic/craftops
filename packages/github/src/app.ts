@@ -59,6 +59,17 @@ const onStatus =
     throw error;
   };
 
+// Stand-ins for a requirement that cannot be known. No check ever reports under these names, so each stays pending and required.
+const REQUIRED_UNKNOWN_UNREADABLE = 'required checks unknown (cannot read branch protection)';
+const REQUIRED_UNKNOWN_NO_PULL = 'required checks unknown (no pull request found for this commit)';
+
+/** Required contexts when a protection lookup is refused: none where nothing is configured, unknown where the app may not look. */
+function requiredWhenRefused(error: unknown): string[] {
+  const refused = onStatus<string[]>({ 403: [REQUIRED_UNKNOWN_UNREADABLE], 404: [] })(error);
+  // a plan without protected branches or rulesets answers 403 "Upgrade to GitHub …": nothing can be required there
+  return /\bupgrade to github\b/i.test((error as Error).message) ? [] : refused;
+}
+
 function toRateLimitError(error: unknown): Error | null {
   const { status, message = '', response } = (error ?? {}) as { status?: number; message?: string; response?: { headers?: Record<string, string | number | undefined> } };
   const headers = response?.headers ?? {};
@@ -120,10 +131,18 @@ export function createGitHubApp(config: GitHubAppConfig): GitHubPort {
   const withPull = async (gh: Octokit, at: RepoParams, repo: RepoRef, issue: Issue) =>
     toWorkItem(repo, issue, issue.pull_request ? (await gh.rest.pulls.get({ ...at, pull_number: issue.number })).data : null);
 
+  /** Status-check contexts the branch requires, from classic protection and from rulesets. */
   const requiredContexts = async (gh: Octokit, at: RepoParams, branch: string) => {
-    const info = await gh.rest.repos.getBranch({ ...at, branch }).then((response) => response.data, onStatus({ 403: null, 404: null }));
-    const checks = info?.protection?.required_status_checks;
-    return !checks || checks.enforcement_level === 'off' ? [] : [...checks.contexts, ...checks.checks.map((check) => check.context)];
+    const sources = await Promise.all([
+      gh.rest.repos.getBranch({ ...at, branch }).then(({ data }) => {
+        const classic = data.protection?.required_status_checks;
+        return !classic || classic.enforcement_level === 'off' ? [] : [...classic.contexts, ...classic.checks.map((check) => check.context)];
+      }, requiredWhenRefused),
+      gh
+        .paginate(gh.rest.repos.getBranchRules, { ...at, branch, per_page: 100 })
+        .then((rules) => rules.flatMap((rule) => (rule.type === 'required_status_checks' ? (rule.parameters?.required_status_checks ?? []).map((check) => check.context) : [])), requiredWhenRefused),
+    ]);
+    return sources.flat();
   };
 
   const port: GitHubPort = {
@@ -164,13 +183,19 @@ export function createGitHubApp(config: GitHubAppConfig): GitHubPort {
         gh.rest.repos.getCombinedStatusForRef({ ...at, ref: sha, per_page: 100 }),
         gh.paginate(gh.rest.repos.listPullRequestsAssociatedWithCommit, { ...at, commit_sha: sha, per_page: 100 }),
       ]);
-      // shortcut: classic branch protection only, add the branch rules API when required checks move to rulesets
-      const bases = [...new Set(pulls.map((pull) => pull.base.ref))];
-      const required = new Set((await Promise.all(bases.map((branch) => requiredContexts(gh, at, branch)))).flat());
-      return [
+      const reported = [
         ...runs.map((run) => ({ name: run.name, status: toCheckStatus(run.status !== 'completed', run.conclusion), url: run.html_url ?? run.details_url ?? null })),
         ...combined.data.statuses.map((status) => ({ name: status.context, status: toCheckStatus(status.state === 'pending', status.state), url: status.target_url ?? null })),
-      ].map((check) => ({ ...check, required: required.has(check.name) }));
+      ];
+      const bases = [...new Set(pulls.map((pull) => pull.base.ref))];
+      // shortcut: a required context is matched by name only, compare the reporting app too if look-alike checks ever matter
+      const required = new Set(bases.length ? (await Promise.all(bases.map((branch) => requiredContexts(gh, at, branch)))).flat() : [REQUIRED_UNKNOWN_NO_PULL]);
+      const names = new Set(reported.map((check) => check.name));
+      return [
+        ...reported.map((check) => ({ ...check, required: required.has(check.name) })),
+        // a required check with no report yet is listed as pending, so the ones that did report never read as the whole requirement
+        ...[...required].filter((name) => !names.has(name)).map((name) => ({ name, status: 'pending' as const, required: true, url: null })),
+      ];
     },
 
     async getPullRequestDiff(repo, number) {
