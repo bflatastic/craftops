@@ -13,13 +13,17 @@ const FILE_TOOLS = new Set(['Read', 'Grep', 'Glob', 'Edit', 'Write']);
 const PATH_FIELDS = ['file_path', 'path', 'glob'];
 
 const DENIED_PROGRAMS = new Set(['gh', 'curl', 'wget', 'ssh', 'scp', 'sftp', 'nc', 'ncat', 'netcat', 'telnet', 'sudo', 'doas', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod']);
-/** publishing, credentials and configuration, plus every subcommand that talks to a remote */
-const DENIED_GIT = /^(push|send-pack|remote|config|credential(-.+)?|fetch|pull|clone|ls-remote|submodule)$/;
+/** publishing, credentials and configuration, every subcommand that talks to a remote, and the ones that create a repository */
+const DENIED_GIT = /^(push|send-pack|remote|config|credential(-.+)?|fetch|pull|clone|ls-remote|submodule|init|worktree)$/;
 const GIT_OPTIONS_WITH_VALUE = new Set(['-C', '--git-dir', '--work-tree', '--namespace', '--exec-path']);
 const PUBLISHERS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'cargo', 'poetry', 'twine', 'gem', 'docker', 'podman', 'nuget', 'dotnet']);
 const PUBLISH_VERBS = new Set(['publish', 'push', 'upload']);
 const DEVICES = new Set(['/dev/null', '/dev/stdout', '/dev/stderr', '/dev/stdin']);
 const HOME_REFERENCE = /(^|[\s=:'"<>(])~|\$\{?(HOME|USERPROFILE)\b|%USERPROFILE%/i;
+
+/** A path with a `.git` component at any depth, in any spelling a filesystem resolves to it (case, NTFS short name, trailing dots, stream suffix). */
+const DOT_GIT = /(^|[\\/])(\.git|git~1)[. ]*(:[^\\/]*)?([\\/]|$)/i;
+const DOT_GIT_DENIED = 'The ".git" entries of the workspace belong to the service: they may not be created, changed or removed.';
 
 const isWindowsPath = (p: string) => /^[A-Za-z]:[\\/]|^\\\\/.test(p);
 
@@ -62,9 +66,12 @@ function checkCommand(command: string, cwd: string): ToolDecision {
         if (sub && DENIED_GIT.test(sub)) return deny(`"git ${sub}" is not available: the service fetches, configures and publishes; the agent only edits the workspace.`);
       }
       if (PUBLISHERS.has(name) && rest.some((w) => PUBLISH_VERBS.has(w.toLowerCase()))) return deny(`"${name}" may not publish or push anything.`);
+      const candidates = [word, word.slice(word.indexOf('=') + 1)];
+      // shell text does not say whether a word is read or written, so any mention is refused
+      if (candidates.some((c) => DOT_GIT.test(c))) return deny(DOT_GIT_DENIED);
       // the first word is the program itself; every other path-like word must stay inside the workspace
       if (i === 0) continue;
-      for (const candidate of [word, word.slice(word.indexOf('=') + 1)]) {
+      for (const candidate of candidates) {
         const pathLike = candidate.startsWith('/') || isWindowsPath(candidate) || candidate.split(/[\\/]/).includes('..');
         if (pathLike && !DEVICES.has(candidate) && escapes(cwd, candidate)) return deny(`"${candidate}" is outside the workspace.`);
       }
@@ -73,7 +80,7 @@ function checkCommand(command: string, cwd: string): ToolDecision {
   return ALLOW;
 }
 
-/** Decides whether an agent tool call may run in the workspace `cwd`: unknown tools are denied, file tools stay inside `cwd`, Bash passes the deny rules. */
+/** Decides whether an agent tool call may run in the workspace `cwd`: unknown tools are denied, file tools stay inside `cwd` and never write a `.git` entry, Bash passes the deny rules. */
 export function checkToolUse(tool: string, input: unknown, cwd: string): ToolDecision {
   const fields = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
   // the SDK's own tool for delivering the final structured answer
@@ -84,6 +91,7 @@ export function checkToolUse(tool: string, input: unknown, cwd: string): ToolDec
     const value = fields[field];
     if (value === undefined) continue;
     if (typeof value !== 'string' || HOME_REFERENCE.test(value) || escapes(cwd, value)) return deny(`${tool} may only use paths inside the workspace (${field}).`);
+    if ((tool === 'Write' || tool === 'Edit') && DOT_GIT.test(value)) return deny(DOT_GIT_DENIED);
   }
   return ALLOW;
 }

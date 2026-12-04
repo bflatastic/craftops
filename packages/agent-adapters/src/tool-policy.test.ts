@@ -18,6 +18,8 @@ describe('checkToolUse: Bash', () => {
     `cd ${POSIX}/packages/app && npm test`,
     'cat ./src/../README.md',
     'ls -la src/ssh/ docs/curl.md',
+    'cat .gitignore .gitattributes .github/workflows/ci.yml',
+    'ls vendor/widgets.git',
     '/usr/bin/env',
   ])('allows %s', (command) => {
     expect(bash(command)).toEqual({ allow: true });
@@ -60,6 +62,15 @@ describe('checkToolUse: Bash', () => {
     ['home directory', 'cat ~/.ssh/id_rsa'],
     ['$HOME', 'echo x >> "$HOME/.bashrc"'],
     ['Windows path on a POSIX workspace', 'type C:\\Windows\\win.ini'],
+    ['removing .git', 'rm -rf .git'],
+    ['replacing the .git pointer', 'echo "gitdir: .cache-dir" > .git'],
+    ['a nested .git', 'mkdir -p vendor/lib/.git/hooks'],
+    ['.git in another case', 'mv .cache-dir .GIT'],
+    ['writing inside .git', 'cp evil.cfg ./.git/config'],
+    ['.git as an option value', 'git --git-dir=.git/modules/x status'],
+    ['.git by its NTFS short name', 'echo x > GIT~1/config'],
+    ['git init', 'git init vendor/lib'],
+    ['git worktree', 'git worktree add wt'],
   ])('denies %s', (_name, command) => {
     const decision = bash(command);
     expect(decision.allow).toBe(false);
@@ -93,6 +104,10 @@ describe('checkToolUse: file tools', () => {
     ['Write', { file_path: `${WIN}\\src\\a.ts`, content: 'x' }, WIN],
     ['Write', { file_path: 'c:/CRAFTOPS/worktrees/t1/src/a.ts', content: 'x' }, WIN],
     ['Read', { file_path: 'src\\a.ts' }, WIN],
+    ['Write', { file_path: '.gitignore', content: 'dist' }, POSIX],
+    ['Edit', { file_path: '.github/workflows/ci.yml', old_string: 'a', new_string: 'b' }, POSIX],
+    ['Write', { file_path: 'fixtures/remote.git/README', content: 'x' }, POSIX],
+    ['Read', { file_path: '.git' }, POSIX],
     ['StructuredOutput', { anything: true }, POSIX],
   ])('allows %s %j', (tool, input, cwd) => {
     expect(checkToolUse(tool, input, cwd)).toEqual({ allow: true });
@@ -109,6 +124,13 @@ describe('checkToolUse: file tools', () => {
     ['Glob', { pattern: '../**/*.pem' }, POSIX],
     ['Glob', { pattern: '/etc/**' }, POSIX],
     ['Write', { file_path: 42 }, POSIX],
+    ['Write', { file_path: '.git', content: 'gitdir: .cache-dir' }, POSIX],
+    ['Write', { file_path: `${POSIX}/.git/config`, content: 'x' }, POSIX],
+    ['Edit', { file_path: 'vendor/lib/.GIT/hooks/pre-commit', old_string: 'a', new_string: 'b' }, POSIX],
+    ['Write', { file_path: `${WIN}\\.Git\\config`, content: 'x' }, WIN],
+    ['Write', { file_path: 'sub\\.git.\\config', content: 'x' }, WIN],
+    ['Write', { file_path: 'GIT~1\\config', content: 'x' }, WIN],
+    ['Write', { file_path: '.git::$INDEX_ALLOCATION\\config', content: 'x' }, WIN],
     ['Write', { file_path: 'C:\\Windows\\x.txt', content: 'x' }, WIN],
     ['Write', { file_path: `${WIN}\\..\\..\\escape.txt`, content: 'x' }, WIN],
     ['Write', { file_path: '..\\t2\\x.txt', content: 'x' }, WIN],

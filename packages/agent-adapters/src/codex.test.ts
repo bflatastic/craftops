@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, readdirSync } from 'node:fs';
 import type { CodexOptions, ThreadEvent, ThreadOptions, TurnOptions } from '@openai/codex-sdk';
 import type { AgentEvent, AgentRunRequest } from '@craftops/contracts';
-import { createCodexAdapter } from './codex';
+import { CODEX_FALLBACK_PRICE, createCodexAdapter, parseCodexPrices } from './codex';
 import type { CodexAdapterOptions } from './codex';
 
 afterEach(() => vi.unstubAllEnvs());
@@ -21,7 +21,7 @@ const request = (over: Partial<AgentRunRequest> = {}): AgentRunRequest => ({
   system: 'You are the reviewer.',
   prompt: 'Review this change.',
   outputSchema: SCHEMA,
-  limits: { maxTurns: 12, timeoutMs: 5_000, maxCostUsd: 2 },
+  limits: { maxTurns: 12, timeoutMs: 5_000, maxCostUsd: 50 },
   resumeSession: null,
   ...over,
 });
@@ -103,11 +103,64 @@ describe('codex adapter', () => {
     });
     const res = await h.run(request({ role: 'implement', readOnly: false, model: 'gpt-test-model', reasoningEffort: undefined, resumeSession: 'thread-0' }));
 
-    // no price entry for the model: cost is unknown, reported as 0 and still flagged as an estimate
-    expect(res).toMatchObject({ status: 'succeeded', sessionRef: 'thread-0', usage: { inputTokens: 600_000, cacheReadTokens: 400_000, costUsd: 0, estimated: true } });
+    expect(res).toMatchObject({ status: 'succeeded', sessionRef: 'thread-0', usage: { inputTokens: 600_000, cacheReadTokens: 400_000, estimated: true } });
     expect(h.seen.resumed).toBe('thread-0');
     expect(h.seen.thread).toMatchObject({ model: 'gpt-test-model', modelReasoningEffort: undefined, sandboxMode: 'workspace-write', networkAccessEnabled: false, approvalPolicy: 'never' });
     expect(h.events[0]).toEqual({ type: 'tool', name: 'apply_patch', summary: 'update src/a.ts, add src/b.ts' });
+  });
+
+  it('charges a model without a price entry at the fallback price and says so once', async () => {
+    const script = async function* (): AsyncGenerator<ThreadEvent> {
+      yield answer('{"verdict":"ok"}');
+      yield completed;
+    };
+    const h = harness(script, { apiKey: KEY, prices: { default: { inputPerMTok: 1, outputPerMTok: 1 } } });
+    const res = await h.run(request({ model: 'gpt-unpriced' }));
+
+    // 1M input tokens (cached ones at the full rate) and 100k output tokens at the fallback price
+    const costUsd = CODEX_FALLBACK_PRICE.inputPerMTok + CODEX_FALLBACK_PRICE.outputPerMTok / 10;
+    expect(costUsd).toBeGreaterThan(0);
+    expect(res).toMatchObject({ status: 'succeeded', usage: { costUsd, estimated: true } });
+    expect(h.events.filter((e) => e.type === 'log' && e.line.includes('fallback price'))).toEqual([
+      { type: 'log', line: 'No price is configured for the Codex model "gpt-unpriced" (CRAFTOPS_CODEX_PRICES): its cost is estimated at the fallback price.' },
+    ]);
+
+    // so an unpriced model still runs into the cost limit
+    const capped = harness(script);
+    expect(await capped.run(request({ limits: { maxTurns: 12, timeoutMs: 5_000, maxCostUsd: costUsd - 0.01 } }))).toMatchObject({ status: 'failed', failureClass: 'budget', usage: { costUsd } });
+  });
+
+  it('fails a turn that went over the cost limit, keeping its usage', async () => {
+    const h = harness(
+      async function* () {
+        yield started;
+        yield answer('{"verdict":"approve"}');
+        yield completed;
+      },
+      { apiKey: KEY, prices: { default: { inputPerMTok: 2, cachedInputPerMTok: 0.5, outputPerMTok: 10 } } },
+    );
+    const limits = { maxTurns: 12, timeoutMs: 5_000, maxCostUsd: 2.39 };
+    expect(await h.run(request({ limits }))).toEqual({
+      status: 'failed',
+      failureClass: 'budget',
+      failureDetail: 'The estimated cost of $2.40 went over the limit of $2.39.',
+      retryAfterMs: null,
+      output: null,
+      usage: { inputTokens: 600_000, outputTokens: 100_000, cacheReadTokens: 400_000, cacheWriteTokens: 0, costUsd: 2.4, estimated: true },
+      sessionRef: 'thread-1',
+    });
+    // exactly at the limit is still within it
+    expect(await h.run(request({ limits: { ...limits, maxCostUsd: 2.4 } }))).toMatchObject({ status: 'succeeded' });
+  });
+
+  it('reads the price table from CRAFTOPS_CODEX_PRICES and rejects one it cannot read', () => {
+    expect(parseCodexPrices(undefined)).toEqual({});
+    expect(parseCodexPrices('  ')).toEqual({});
+    const table = { default: { inputPerMTok: 1.25, outputPerMTok: 10, cachedInputPerMTok: 0.125 }, 'gpt-x': { inputPerMTok: 0, outputPerMTok: 0 } };
+    expect(parseCodexPrices(JSON.stringify(table))).toEqual(table);
+    for (const bad of ['{not json', '[]', '{"m":{"inputPerMTok":1}}', '{"m":{"inputPerMTok":-1,"outputPerMTok":1}}', '{"m":{"inputPerMTok":"1","outputPerMTok":1}}', '{"m":{"inputPerMTok":1,"outputPerMTok":1,"outputPerMtok":2}}']) {
+      expect(() => parseCodexPrices(bad), bad).toThrow(/CRAFTOPS_CODEX_PRICES must be JSON/);
+    }
   });
 
   it('fails with invalid_output when the final message is not JSON, keeping usage', async () => {
@@ -134,7 +187,9 @@ describe('codex adapter', () => {
     const quota = harness(async function* () {
       yield { type: 'error', message: "You've hit your usage limit. Try again in 2 hours." };
     });
-    expect(await quota.run(request())).toMatchObject({ status: 'failed', failureClass: 'quota', retryAfterMs: 7_200_000 });
+    // the hint comes out of error text, so it is capped (at one hour) and the original is logged
+    expect(await quota.run(request())).toMatchObject({ status: 'failed', failureClass: 'quota', retryAfterMs: 3_600_000 });
+    expect(quota.events).toEqual([{ type: 'log', line: 'The provider asked to wait 7200000 ms before retrying; capped at 3600000 ms.' }]);
 
     const auth = harness(async function* () {
       yield started;

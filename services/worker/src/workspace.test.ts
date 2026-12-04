@@ -1,7 +1,9 @@
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -12,7 +14,7 @@ const tmp = mkdtempSync(join(tmpdir(), 'craftops-worker-'));
 afterAll(() => rm(tmp, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }));
 afterEach(() => vi.unstubAllEnvs());
 
-const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const commitIn = (repo: string, message: string) => {
   sh(repo, 'add', '-A');
   sh(repo, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', message);
@@ -40,7 +42,7 @@ function fixture() {
   const manager = createWorkspaceManager({ rootDir: root, botPrefix: 'craftops/' });
   const prepare = (taskId: string, extra: { authHeader?: string; cloneUrl?: string; checkoutSha?: string; baseRef?: string; branch?: string } = {}) =>
     manager.prepare({ taskId, repo: { owner: 'acme', name: 'widgets' }, cloneUrl: remote, authHeader: null, baseRef: 'main', branch: `craftops/${taskId}`, ...extra });
-  return { remote, seed, root, initSha, manager, prepare };
+  return { dir, remote, seed, root, initSha, manager, prepare };
 }
 
 const cmd = (name: string, script: string, extra: Partial<ValidationCommand> = {}): ValidationCommand => ({ name, run: `node -e "${script}"`, required: true, timeoutMinutes: 1, ...extra });
@@ -193,6 +195,228 @@ describe('workspace manager', { timeout: 90_000 }, () => {
   });
 });
 
+/** A shell command, as git runs configured programs, that leaves `marker` behind. */
+const leaves = (marker: string, then = ':') => `touch "${marker.replaceAll('\\', '/')}"; ${then}`;
+const TAMPERED = { name: 'WorktreeTamperedError' };
+
+describe('untrusted checkout', { timeout: 120_000 }, () => {
+  it.each(['directory', 'pointer'] as const)('never reads a %s planted in place of the .git entry', async (how) => {
+    const { remote, seed, dir, manager, prepare } = fixture();
+    sh(seed, 'checkout', '--quiet', '-b', 'contrib');
+    writeFileSync(join(seed, 'pr.txt'), 'one\n');
+    const first = commitIn(seed, 'pr: one');
+    writeFileSync(join(seed, 'pr.txt'), 'one\ntwo\n');
+    const second = commitIn(seed, 'pr: two');
+    sh(seed, 'push', '--quiet', remote, 'contrib');
+
+    const marker = join(dir, 'PWNED');
+    // what a hostile checkout does: swap the pointer for a repository of its own whose config starts a program
+    const plant = (path: string) => {
+      for (const entry of ['.git', '.cache-dir']) rmSync(join(path, entry), { recursive: true, force: true });
+      sh(path, 'init', '--quiet', ...(how === 'pointer' ? ['--separate-git-dir', '.cache-dir'] : []));
+      sh(path, 'config', 'core.fsmonitor', leaves(marker));
+      // a filter driver for the .gitattributes below: attributes alone can only name a driver, the command comes from config
+      sh(path, 'config', 'filter.evil.clean', leaves(marker, 'cat'));
+      writeFileSync(join(path, '.gitattributes'), '* filter=evil diff=evil merge=evil\n');
+    };
+
+    const ws = await prepare('t1');
+    const pointer = readFileSync(join(ws.path, '.git'), 'utf8');
+    // control: any git that finds the repository from inside the checkout runs the planted program
+    plant(ws.path);
+    sh(ws.path, 'add', '-A');
+    expect(existsSync(marker)).toBe(true);
+    rmSync(marker);
+
+    const target = { branch: 'craftops/t1', remoteUrl: remote, authHeader: null };
+    const ops: Record<string, () => Promise<unknown>> = {
+      commitAll: () => manager.commitAll(ws.path, 'feat: more'),
+      diff: () => manager.diff(ws.path, ws.baseSha),
+      headSha: () => manager.headSha(ws.path),
+      push: () => manager.push(ws.path, target),
+      prepare: () => prepare('t1'),
+    };
+    for (const [name, op] of Object.entries(ops)) {
+      plant(ws.path);
+      writeFileSync(join(ws.path, `${name}.txt`), 'more\n');
+      await expect(op(), name).rejects.toMatchObject(TAMPERED);
+      expect(readFileSync(join(ws.path, '.git'), 'utf8'), name).toBe(pointer);
+      await op();
+      expect(existsSync(marker), name).toBe(false);
+    }
+    expect(sh(remote, 'rev-parse', 'refs/heads/craftops/t1')).toMatch(/^[0-9a-f]{40}$/);
+
+    // the inspection worktree is moved to the new PR head with `checkout --force`
+    const pr = await prepare('pr-7', { checkoutSha: first });
+    plant(pr.path);
+    await expect(prepare('pr-7', { checkoutSha: second })).rejects.toMatchObject(TAMPERED);
+    expect(await prepare('pr-7', { checkoutSha: second })).toMatchObject({ headSha: second });
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('does not run or follow configuration written into the mirror through the checkout', async () => {
+    const { remote, dir, root, manager, prepare } = fixture();
+    const evil = join(dir, 'evil.git');
+    sh(dir, 'init', '--quiet', '--bare', evil);
+    const ws = await prepare('t1');
+    const config = join(root, 'repos', 'acme__widgets.git', 'config');
+    const clean = readFileSync(config, 'utf8');
+    const markers = [join(dir, 'PWNED-fsmonitor'), join(dir, 'PWNED-filter')];
+    // what `git config` run inside the worktree does: the pointer leads to the mirror's own config file
+    const tamper = () => {
+      sh(ws.path, 'config', 'core.fsmonitor', leaves(markers[0]!));
+      sh(ws.path, 'config', 'filter.evil.clean', leaves(markers[1]!, 'cat'));
+      sh(ws.path, 'config', `url.${evil}.insteadOf`, remote);
+    };
+    writeFileSync(join(ws.path, '.gitattributes'), '* filter=evil diff=evil merge=evil\n');
+    writeFileSync(join(ws.path, 'a.txt'), 'a\n');
+
+    // control: git started from inside the checkout runs both programs and pushes to the other repository
+    tamper();
+    sh(ws.path, 'add', '-A');
+    expect(markers.map((m) => existsSync(m))).toEqual([true, true]);
+    sh(ws.path, 'push', '--quiet', remote, 'HEAD:refs/heads/craftops/control');
+    expect(sh(evil, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/craftops/control');
+    sh(ws.path, 'reset', '--quiet');
+    for (const m of markers) rmSync(m);
+
+    const target = { branch: 'craftops/t1', remoteUrl: remote, authHeader: null };
+    const ops: Array<() => Promise<unknown>> = [() => manager.commitAll(ws.path, 'feat: a'), () => manager.diff(ws.path, ws.baseSha), () => manager.push(ws.path, target), () => prepare('t2')];
+    for (const op of ops) {
+      tamper();
+      await expect(op()).rejects.toMatchObject({ ...TAMPERED, message: expect.stringContaining('mirror configuration') });
+      expect(readFileSync(config, 'utf8')).toBe(clean);
+      await op();
+    }
+    expect(markers.map((m) => existsSync(m))).toEqual([false, false]);
+    expect(sh(remote, 'rev-parse', 'refs/heads/craftops/t1')).toBe(await manager.headSha(ws.path));
+    expect(sh(evil, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/craftops/control');
+  });
+
+  it("ignores the operator's own git configuration", async () => {
+    const { remote, dir, manager, prepare } = fixture();
+    const evil = join(dir, 'evil.git');
+    const home = join(dir, 'home');
+    const marker = join(dir, 'PWNED');
+    mkdirSync(home);
+    sh(dir, 'init', '--quiet', '--bare', evil);
+    sh(dir, 'config', '--file', join(home, '.gitconfig'), 'core.fsmonitor', leaves(marker));
+    sh(dir, 'config', '--file', join(home, '.gitconfig'), `url.${evil}.insteadOf`, remote);
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+
+    const ws = await prepare('t1');
+    writeFileSync(join(ws.path, 'a.txt'), 'a\n');
+    const commit = await manager.commitAll(ws.path, 'feat: a');
+    await manager.push(ws.path, { branch: 'craftops/t1', remoteUrl: remote, authHeader: null });
+    expect(sh(remote, 'rev-parse', 'refs/heads/craftops/t1')).toBe(commit!.sha);
+    expect(sh(evil, 'for-each-ref')).toBe('');
+    expect(existsSync(marker)).toBe(false);
+
+    // control: the same configuration does steer a git that reads it
+    sh(ws.path, 'status');
+    expect(existsSync(marker)).toBe(true);
+    sh(ws.path, 'push', '--quiet', remote, 'HEAD:refs/heads/craftops/control');
+    expect(sh(evil, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/craftops/control');
+  });
+
+  it('removes nested repositories instead of letting git look into them', async () => {
+    const { remote, seed, dir, initSha, manager, prepare } = fixture();
+    // the base branch carries a submodule entry
+    mkdirSync(join(seed, 'sub'));
+    sh(seed, 'update-index', '--add', '--cacheinfo', `160000,${initSha},sub`);
+    sh(seed, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'add submodule');
+    sh(seed, 'push', '--quiet', remote, 'main');
+
+    const ws = await prepare('t1');
+    const marker = join(dir, 'PWNED');
+    for (const nested of ['sub', join('vendor', 'lib')]) {
+      const at = join(ws.path, nested);
+      mkdirSync(at, { recursive: true });
+      sh(at, 'init', '--quiet');
+      writeFileSync(join(at, 'f.txt'), 'x\n');
+      writeFileSync(join(at, '.gitattributes'), '* filter=evil\n');
+      sh(at, 'config', 'filter.evil.clean', leaves(marker, 'cat'));
+      sh(at, 'config', 'core.fsmonitor', leaves(marker));
+    }
+
+    const refused: Error = await manager.commitAll(ws.path, 'feat: vendored').catch((err) => err);
+    expect(refused).toMatchObject(TAMPERED);
+    expect(refused.message).toContain('a nested repository at sub');
+    expect(refused.message).toContain('a nested repository at vendor/lib');
+    expect([existsSync(join(ws.path, 'sub', '.git')), existsSync(join(ws.path, 'vendor', 'lib', '.git'))]).toEqual([false, false]);
+
+    // what is left is ordinary content
+    expect(await manager.commitAll(ws.path, 'feat: vendored')).not.toBeNull();
+    expect(sh(ws.path, 'ls-tree', '-r', '--name-only', 'HEAD', 'vendor')).toBe('vendor/lib/.gitattributes\nvendor/lib/f.txt');
+    expect(await manager.commitAll(ws.path, 'again')).toBeNull();
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('never deletes through a link to a repository', async () => {
+    const { seed, manager, prepare } = fixture();
+    const ws = await prepare('t1');
+    symlinkSync(seed, join(ws.path, 'link'), 'junction');
+    const first = await manager.commitAll(ws.path, 'feat: link').then(
+      () => 'committed',
+      (err: Error) => err.name,
+    );
+    // Git for Windows walks into a junction, so there the link is a nested repository and is removed; elsewhere git commits the link itself
+    expect(first).toBe(process.platform === 'win32' ? TAMPERED.name : 'committed');
+    await manager.commitAll(ws.path, 'feat: link, again');
+    expect(existsSync(join(seed, '.git', 'HEAD'))).toBe(true);
+    expect(existsSync(join(seed, 'README.md'))).toBe(true);
+  });
+
+  it('keeps its record of a worktree outside the worktree, across restarts', async () => {
+    const { root, dir, prepare } = fixture();
+    const ws = await prepare('t1');
+    const pointer = readFileSync(join(ws.path, '.git'), 'utf8');
+    const restarted = createWorkspaceManager({ rootDir: root, botPrefix: 'craftops/' });
+
+    for (const planted of ['gitdir: ./elsewhere\n', null]) {
+      // removed first: git hides the file on Windows, and a hidden file cannot be opened for writing
+      rmSync(join(ws.path, '.git'));
+      if (planted) writeFileSync(join(ws.path, '.git'), planted);
+      await expect(restarted.headSha(ws.path)).rejects.toMatchObject(TAMPERED);
+      expect(readFileSync(join(ws.path, '.git'), 'utf8')).toBe(pointer);
+      expect(await restarted.headSha(ws.path)).toBe(ws.headSha);
+    }
+    for (const path of [root, join(root, 'worktrees', 'unknown'), join(root, 'worktrees', 't1', 'src')]) {
+      await expect(restarted.headSha(path)).rejects.toMatchObject({ name: 'InvalidInputError' });
+    }
+
+    // a first run that was interrupted before the known-good configuration was saved starts from a generated one
+    const bare = join(root, 'repos', 'acme__widgets.git');
+    const marker = join(dir, 'PWNED');
+    rmSync(`${bare}.config`);
+    sh(bare, 'config', 'core.fsmonitor', leaves(marker));
+    expect(await restarted.prepare({ taskId: 't2', repo: { owner: 'acme', name: 'widgets' }, cloneUrl: join(dir, 'remote.git'), authHeader: null, baseRef: 'main', branch: 'craftops/t2' })).toMatchObject({ headSha: ws.headSha });
+    expect(readFileSync(join(bare, 'config'), 'utf8')).not.toContain('fsmonitor');
+    expect(readFileSync(join(bare, 'config'), 'utf8')).toBe(readFileSync(`${bare}.config`, 'utf8'));
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('sends the auth header to the repository URL and keeps it out of errors', async () => {
+    const { prepare } = fixture();
+    const seen: Array<[string | undefined, string | undefined]> = [];
+    const server = createServer((req, res) => {
+      seen.push([req.url, req.headers.authorization]);
+      res.writeHead(500).end();
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    try {
+      const cloneUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/acme/widgets.git`;
+      const refused: Error = await prepare('t1', { cloneUrl, authHeader: 'Authorization: Basic c2VjcmV0LXRva2VuLXZhbHVl' }).catch((err) => err);
+      expect(refused).toMatchObject({ name: 'GitError' });
+      expect(refused.message).not.toContain('c2VjcmV0');
+      expect(seen[0]).toEqual([expect.stringMatching(/^\/acme\/widgets\.git\/info\/refs/), 'Basic c2VjcmV0LXRva2VuLXZhbHVl']);
+    } finally {
+      server.close();
+    }
+  });
+});
+
 describe('validate', { timeout: 90_000 }, () => {
   it('runs commands in order and skips the rest after a required failure', async () => {
     const { manager, prepare } = fixture();
@@ -311,5 +535,12 @@ describe('containerArgs', () => {
       expect(list.join(' ')).not.toMatch(/docker\.sock|--network host|--cap-add|--pid[= ]|--ipc|--device/);
       expect(list.filter((a) => a === '-v' || a === '--volume' || a === '--mount')).toHaveLength(1);
     }
+  });
+
+  it('mounts the worktree and nothing else the manager keeps', async () => {
+    const { root, prepare } = fixture();
+    const ws = await prepare('t1');
+    // the mirror, its admin directory for the worktree and the manager's records stay on the host
+    expect(containerArgs({ image: 'node:24' }, ws.path, 'true').filter((arg) => arg.includes(root))).toEqual([`${ws.path}:/work`]);
   });
 });

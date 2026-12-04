@@ -55,35 +55,46 @@ models:
 - `reasoningEffort` is optional: `low`, `medium` or `high`. It maps to the Claude SDK's `effort` and to Codex's
   `modelReasoningEffort`. Leave it out to use the model's default.
 - Turn, time and cost limits for a run come from `budgets` (`perRunTurns`, `perRunMinutes`, `perTaskUsd`).
-  Codex has no turn limit option, so only the time limit bounds a Codex run.
+
+## Limits on a run
+
+| Limit | Claude | Codex |
+|---|---|---|
+| Time | Enforced by CraftOps: the run is aborted at the deadline | Same |
+| Turns | Passed to the CLI (`maxTurns`); reported as a `budget` failure | **Not enforced.** The Codex SDK has no turn limit option; only the time and cost limits bound a Codex run |
+| Cost | Passed to the CLI (`maxBudgetUsd`), which stops the run; reported as a `budget` failure | Checked **when the turn ends**, because that is the only moment Codex reports tokens. A run over the limit is reported as a `budget` failure with its spend recorded, but the turn has already been paid for: one turn can overshoot the limit |
+
+Because a Codex turn cannot be stopped on cost while it is running, keep `perRunMinutes` tight for Codex roles: the
+time limit is what bounds a turn in progress.
 
 ## How cost is measured
 
 | | Claude | Codex |
 |---|---|---|
-| Tokens | Reported by the provider, summed over every model the run used | Reported by the provider per turn |
+| Tokens | Reported by the provider, summed over every model the run used | Reported by the provider when the turn ends |
 | Cost | **Reported**: the CLI's own total for the run (`estimated: false`) | **Estimated**: tokens × your price table (`estimated: true`) |
-| Cost limit | Passed to the CLI (`maxBudgetUsd`), which stops the run; reported as a `budget` failure | Cost is known only when the turn ends, so it cannot stop a turn in progress |
 
 Claude's figure is the CLI's own calculation from list prices. It is an estimate of the bill, not an invoice;
 reconcile against the Anthropic Console.
 
-Codex reports token counts only, so CraftOps multiplies them by a price table you supply to the Codex adapter
-(`prices`), in USD per million tokens, keyed by the same model id you use in policy:
+Codex reports token counts only, so CraftOps multiplies them by a price table you supply in the environment, in
+USD per million tokens, keyed by the same model id you use in policy:
 
-```ts
-createCodexAdapter({
-  prices: {
-    default: { inputPerMTok: 0, outputPerMTok: 0, cachedInputPerMTok: 0 }, // fill in your provider's current prices
-  },
-});
+```sh
+# placeholder numbers: copy the current prices from the provider's pricing page
+CRAFTOPS_CODEX_PRICES='{"default":{"inputPerMTok":0.00,"outputPerMTok":0.00,"cachedInputPerMTok":0.00}}'
 ```
 
 - Cached input tokens are billed at `cachedInputPerMTok` when it is set, otherwise at `inputPerMTok`. Reasoning
   tokens are part of the output tokens.
-- A model with **no entry costs 0** in the ledger, still marked as estimated. Budgets cannot protect you from spend
-  they cannot see: add an entry for every Codex model you configure, including `default`.
+- A model with **no entry is charged at a fallback price** (`CODEX_FALLBACK_PRICE` in
+  `packages/agent-adapters/src/codex.ts`: $20 per million input tokens, $80 per million output tokens, no cache
+  discount). It is deliberately high and is not any model's real price: spend on an unpriced model is over-counted
+  so the budget caps stop it early, and each such run logs one line saying the fallback was used. Add an entry for
+  every Codex model you configure, including `default`, to get realistic figures.
+- A table that is not valid JSON in this shape stops the server at startup rather than being ignored.
 - Prices are not shipped with CraftOps because they change. Take them from the provider's pricing page.
+- A provider's "try again in …" hint is honoured up to one hour; a longer one is capped and the original is logged.
 
 ## What a run can touch
 
@@ -99,10 +110,19 @@ and that provider's key). GitHub tokens and every other secret of the service st
 Configuration from the checkout is not loaded: no `CLAUDE.md`, settings, hooks, plugins or MCP servers for Claude;
 no `AGENTS.md` for Codex. The orchestrator's instructions are the only system prompt.
 
-For Claude, `checkToolUse` denies `git push`/`remote`/`config`/`credential` and every git command that talks to a
-remote, `gh`, `curl`, `wget`, `ssh`, `scp`, `nc`, `sudo`, package publishing, and any path outside the workspace.
+For Claude, `checkToolUse` denies `git push`/`remote`/`config`/`credential`/`init`/`worktree` and every git command
+that talks to a remote, `gh`, `curl`, `wget`, `ssh`, `scp`, `nc`, `sudo`, package publishing, any path outside the
+workspace, and writing a `.git` entry at any depth (`Write`, `Edit`, and any Bash command that names one).
 It is a deny list over command text: a strong guard rail, not a sandbox. Code from people you do not trust belongs
 in the container runner (see the validation settings), and nothing an agent produces is published without the
 publication gate and a human merge.
+
+The service does not rely on that guard rail for its own git commands. They never look for a repository inside the
+checkout: git is pointed at the service's own mirror outside the worktree, with hooks, fsmonitor, ssh, `ext::`
+transports, credential helpers, and the system and per-user git configuration switched off (so SSH remotes do not
+work: use HTTPS). Before it commits, diffs or pushes, the service checks that the worktree's `.git` entry and the mirror's
+configuration are exactly what it wrote, and that the checkout holds no nested repository. If not, it puts them
+back (or removes the nested `.git`) and stops the task with `WorktreeTamperedError` instead of continuing. The
+container runner mounts the worktree only, never the mirror.
 
 After a timeout or cancellation the Claude CLI can take a few seconds to exit (the SDK shuts it down gracefully).

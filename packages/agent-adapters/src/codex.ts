@@ -1,5 +1,6 @@
 import type { CodexOptions, ThreadEvent, ThreadOptions, TurnOptions, Usage as CodexUsage } from '@openai/codex-sdk';
 import type { AgentAdapter, Usage } from '@craftops/contracts';
+import { z } from 'zod';
 import { agentEnv, classifyFailure, modelOf, runAgent, untilAborted } from './shared';
 
 /** The part of the Codex SDK the adapter uses; injectable so tests need no network or credentials. */
@@ -17,19 +18,39 @@ export interface ModelPrice {
   cachedInputPerMTok?: number;
 }
 
+/**
+ * What a model without an entry in the price table is charged at. Deliberately high and not any model's real price:
+ * unpriced spend is over-counted, so the budget caps stop it early instead of never seeing it.
+ */
+export const CODEX_FALLBACK_PRICE: ModelPrice = { inputPerMTok: 20, outputPerMTok: 80 };
+
 export interface CodexAdapterOptions {
   /** defaults to the CODEX_API_KEY, then OPENAI_API_KEY environment variable, read at call time */
   apiKey?: string;
-  /** USD per million tokens, keyed by the model id used in policy (including `default`). Without an entry cost is reported as 0. */
+  /** USD per million tokens, keyed by the model id used in policy (including `default`). A model without an entry is charged at CODEX_FALLBACK_PRICE. */
   prices?: Record<string, ModelPrice>;
   codexFactory?: (options: CodexOptions) => CodexClient | Promise<CodexClient>;
 }
 
+const rate = z.number().nonnegative();
+const priceTable = z.record(z.string(), z.strictObject({ inputPerMTok: rate, outputPerMTok: rate, cachedInputPerMTok: rate.optional() }));
+
+/** Reads CRAFTOPS_CODEX_PRICES: JSON `{ "<model>": { "inputPerMTok": n, "outputPerMTok": n, "cachedInputPerMTok": n } }`, USD per million tokens. */
+export function parseCodexPrices(raw: string | undefined): Record<string, ModelPrice> {
+  if (!raw?.trim()) return {};
+  try {
+    return priceTable.parse(JSON.parse(raw));
+  } catch (err) {
+    // a table that cannot be read must not quietly become "no prices"
+    throw new Error(`CRAFTOPS_CODEX_PRICES must be JSON like {"<model>":{"inputPerMTok":1,"outputPerMTok":2,"cachedInputPerMTok":0.5}}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 /** Codex reports tokens only, so cost is always an estimate. `input_tokens` includes the cached ones; `output_tokens` includes reasoning. */
-function estimate(tokens: CodexUsage, price: ModelPrice | undefined): Usage {
+function estimate(tokens: CodexUsage, price: ModelPrice): Usage {
   const cached = Math.min(tokens.cached_input_tokens, tokens.input_tokens);
   const fresh = tokens.input_tokens - cached;
-  const costUsd = price ? (fresh * price.inputPerMTok + cached * (price.cachedInputPerMTok ?? price.inputPerMTok) + tokens.output_tokens * price.outputPerMTok) / 1_000_000 : 0;
+  const costUsd = (fresh * price.inputPerMTok + cached * (price.cachedInputPerMTok ?? price.inputPerMTok) + tokens.output_tokens * price.outputPerMTok) / 1_000_000;
   return { inputTokens: fresh, outputTokens: tokens.output_tokens, cacheReadTokens: cached, cacheWriteTokens: tokens.cache_write_input_tokens ?? 0, costUsd, estimated: true };
 }
 
@@ -80,7 +101,12 @@ export function createCodexAdapter(opts: CodexAdapterOptions = {}): AgentAdapter
           if (event.type === 'thread.started') run.state.sessionRef = event.thread_id;
           else if (event.type === 'turn.completed') {
             completed = true;
-            run.usage(estimate(event.usage, opts.prices?.[req.model]));
+            const price = opts.prices?.[req.model];
+            if (!price) run.log(`No price is configured for the Codex model "${req.model}" (CRAFTOPS_CODEX_PRICES): its cost is estimated at the fallback price.`);
+            const usage = estimate(event.usage, price ?? CODEX_FALLBACK_PRICE);
+            run.usage(usage);
+            // Codex reports tokens only when a turn ends, so this is the first moment the limit can be checked
+            if (usage.costUsd > req.limits.maxCostUsd) return run.fail('budget', `The estimated cost of $${usage.costUsd.toFixed(2)} went over the limit of $${req.limits.maxCostUsd}.`);
           } else if (event.type === 'turn.failed') {
             const { failureClass, retryAfterMs } = classifyFailure(event.error.message);
             return run.fail(failureClass, event.error.message, retryAfterMs);

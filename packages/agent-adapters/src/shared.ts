@@ -77,6 +77,9 @@ export async function* untilAborted<T>(source: AsyncIterable<T>, signal: AbortSi
 
 type StopReason = 'cancelled' | 'timeout' | 'budget';
 
+/** The longest wait a provider's retry hint may impose: it is parsed from error text nobody vouches for, and retrying after this costs one cheap call. */
+export const MAX_RETRY_AFTER_MS = 3_600_000;
+
 export interface AgentRun {
   /** the request's workspace, or an empty temporary directory for runs without one (triage) */
   cwd: string;
@@ -114,15 +117,19 @@ export async function runAgent(
   else ctx.signal.addEventListener('abort', onCancel, { once: true });
   const timer = setTimeout(() => stop('timeout'), req.limits.timeoutMs);
 
-  const fail: AgentRun['fail'] = (failureClass, detail, retryAfterMs) => ({
-    status: failureClass === 'cancelled' ? 'cancelled' : failureClass === 'timeout' ? 'timeout' : 'failed',
-    failureClass,
-    failureDetail: clean(detail, 500),
-    retryAfterMs: failureClass === 'rate_limit' || failureClass === 'quota' ? (retryAfterMs ?? state.retryAfterMs) : null,
-    output: null,
-    usage: state.usage,
-    sessionRef: state.sessionRef,
-  });
+  const fail: AgentRun['fail'] = (failureClass, detail, retryAfterMs) => {
+    const hint = failureClass === 'rate_limit' || failureClass === 'quota' ? (retryAfterMs ?? state.retryAfterMs) : null;
+    if (hint !== null && hint > MAX_RETRY_AFTER_MS) ctx.onEvent({ type: 'log', line: `The provider asked to wait ${hint} ms before retrying; capped at ${MAX_RETRY_AFTER_MS} ms.` });
+    return {
+      status: failureClass === 'cancelled' ? 'cancelled' : failureClass === 'timeout' ? 'timeout' : 'failed',
+      failureClass,
+      failureDetail: clean(detail, 500),
+      retryAfterMs: hint === null ? null : Math.min(hint, MAX_RETRY_AFTER_MS),
+      output: null,
+      usage: state.usage,
+      sessionRef: state.sessionRef,
+    };
+  };
   const stopped = (reason: StopReason) =>
     fail(reason, reason === 'cancelled' ? 'The run was cancelled.' : reason === 'timeout' ? `No result within ${req.limits.timeoutMs} ms.` : `The cost limit of $${req.limits.maxCostUsd} was reached.`);
 
