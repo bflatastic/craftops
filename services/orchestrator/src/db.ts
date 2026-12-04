@@ -17,10 +17,17 @@ export function openDb(path: string): Db {
 export function migrate(db: Db, namespace: string, migrations: readonly string[]): void {
   const row = db.prepare('SELECT COALESCE(MAX(version), 0) AS v FROM schema_migrations WHERE namespace = ?').get(namespace) as { v: number };
   for (let version = row.v + 1; version <= migrations.length; version++) {
-    tx(db, () => {
-      db.exec(migrations[version - 1]!);
-      db.prepare('INSERT INTO schema_migrations (namespace, version, applied_at) VALUES (?, ?, ?)').run(namespace, version, new Date().toISOString());
-    });
+    // rebuilding a table (the only way SQLite drops a constraint) needs foreign keys off, and that pragma only works outside a transaction
+    db.exec('PRAGMA foreign_keys = OFF');
+    try {
+      tx(db, () => {
+        db.exec(migrations[version - 1]!);
+        if (db.prepare('PRAGMA foreign_key_check').all().length) throw new Error(`Migration ${version} of "${namespace}" would leave rows pointing at missing rows`);
+        db.prepare('INSERT INTO schema_migrations (namespace, version, applied_at) VALUES (?, ?, ?)').run(namespace, version, new Date().toISOString());
+      });
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON');
+    }
   }
 }
 

@@ -45,8 +45,10 @@ export interface CoreOptions {
   reconcileMs?: number;
   /** injectable clock for tests */
   now?: () => number;
-  /** start with automation paused (live mode default: true until the user starts it) */
+  /** paused or not on the very first start (default: paused in live mode). Afterwards the user's last choice is kept across restarts. */
   startPaused?: boolean;
+  /** literal credentials of this process (provider keys, webhook secret): masked in everything stored, streamed or published */
+  secrets?: string[];
 }
 
 export interface ChangeBatch {
@@ -94,7 +96,7 @@ export interface Core {
 
   /** Called with every committed batch, in seq order. */
   onChange(listener: (batch: ChangeBatch) => void): () => void;
-  /** Batches after `seq`, or null when they are no longer retained (client must refetch the snapshot). */
+  /** Batches after `seq`, or null when they are no longer retained or `seq` is from before this process started (client must refetch the snapshot). */
   changesSince(seq: number): ChangeBatch[] | null;
   /** Sanitized live log lines for running runs. */
   onLog(listener: (taskId: string, runId: string, lines: string[]) => void): () => void;

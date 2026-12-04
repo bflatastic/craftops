@@ -35,8 +35,8 @@ export function harness(options: HarnessOptions = {}) {
   const github = options.world?.github ?? createFakeGitHub({ now: clock.now, repos: [{ owner: 'acme', name: 'app' }] });
   const workspace = options.world?.workspace ?? createFakeWorkspace();
   workspace.onPush = (push) => github.recordPush(push.remoteUrl, push.branch, push.sha);
-  const claude: FakeAdapter = createFakeAdapter('claude');
-  const codex: FakeAdapter = createFakeAdapter('codex');
+  const claude: FakeAdapter = createFakeAdapter('claude', {}, workspace);
+  const codex: FakeAdapter = createFakeAdapter('codex', {}, workspace);
   const core = createCore({
     dbPath: options.dbPath ?? ':memory:', mode: 'live', version: '0.0.0-test', tickMs: 0, reconcileMs: 0, now: clock.now, startPaused: false,
     ports: { github, adapters: { claude, codex }, workspace }, ...options.core,
@@ -61,6 +61,12 @@ export function harness(options: HarnessOptions = {}) {
     },
     /** an eligible issue (carries the trusted label) */
     issue: (title: string, input: Partial<ItemInput> = {}) => github.addIssue(REPO, { title, labels: ['craftops'], author: 'maintainer', ...input }).number,
+    /** a community pull request whose head already has a passing required check (CI is required by default) */
+    pr(title: string, input: Partial<ItemInput> = {}) {
+      const pr = github.addPr(REPO, { title, author: 'mika', ...input });
+      github.setChecks(REPO, pr.pr!.headSha, [{ name: 'ci/test' }]);
+      return pr;
+    },
     /** one scheduler pass, then wait for every run it started */
     async round() {
       await core.tick();

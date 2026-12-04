@@ -89,3 +89,51 @@ describe('task transitions', () => {
     expect(batches).toHaveLength(seen);
   });
 });
+
+describe('migrations', () => {
+  it('lets a reopened item have a second task on a database that already holds tasks and their evidence', () => {
+    const db = openDb(':memory:');
+    migrate(db, 'core', MIGRATIONS.slice(0, 1));
+    const v1 = createStore(db, () => Date.UTC(2026, 0, 15, 12));
+    v1.saveRepo(repo);
+    v1.insertTask({ ...blank, state: 'closed' });
+    v1.insertRun({
+      id: 'run1', taskId: 't1', repoId: 'r1', role: 'triage', stage: 'discovered', provider: 'claude', model: 'm', status: 'succeeded', failureClass: null, failureDetail: null,
+      sha: null, fencingToken: 1, sessionRef: null, lastActivity: null, usage: ZERO_USAGE, startedAt: '2026-01-15T12:00:00.000Z', heartbeatAt: '2026-01-15T12:00:00.000Z', endedAt: '2026-01-15T12:00:05.000Z',
+    });
+    v1.setChecks('t1', 'abc', 'local', [{ name: 'test', required: true, status: 'passed', command: 'npm test', durationMs: 1, outputTail: null, url: null, finishedAt: null }]);
+    v1.lock({ id: 't1', repoId: 'r1' }, ['src/a/']);
+    expect(() => v1.insertTask({ ...blank, id: 't1-r2' })).toThrow(/UNIQUE/);
+
+    migrate(db, 'core', MIGRATIONS);
+    const store = createStore(db, () => Date.UTC(2026, 0, 15, 12));
+    // nothing was lost, and what points at the task still does
+    expect(store.task('t1')).toMatchObject({ id: 't1', state: 'closed', labels: ['craftops'], scope: ['src/a/'] });
+    expect(store.runsOf('t1')).toHaveLength(1);
+    expect(store.checksOf('t1')).toHaveLength(1);
+    expect(store.locks()).toEqual([{ taskId: 't1', repoId: 'r1', paths: ['src/a/'] }]);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
+    expect(() => db.prepare("INSERT INTO checks (id, task_id, sha, name, source, required, status) VALUES ('c9', 'missing', 'abc', 'x', 'ci', 1, 'passed')").run()).toThrow(/FOREIGN KEY/);
+
+    store.insertTask({ ...blank, id: 't1-r2' });
+    expect(store.tasksOfItem('r1', 'issue', 1)).toBe(2);
+    // reconciliation works on the newest task of an item; the finished one stays as history
+    expect(store.tasksIn('r1').map((t) => t.id)).toEqual(['t1-r2']);
+    expect(store.tasks().map((t) => t.id)).toEqual(['t1', 't1-r2']);
+    // running it again is a no-op
+    migrate(db, 'core', MIGRATIONS);
+    expect(store.taskCount()).toBe(2);
+  });
+
+  it('keeps task notes apart per task and removes them', () => {
+    const { store } = setup();
+    store.note.set('covered_by', 't1', '12');
+    store.note.set('item_closed', 't1', '1');
+    expect(store.note.get('covered_by', 't1')).toBe('12');
+    expect(store.note.get('covered_by', 't2')).toBeNull();
+    store.note.set('covered_by', 't1', null);
+    expect(store.note.get('covered_by', 't1')).toBeNull();
+    expect(store.note.get('item_closed', 't1')).toBe('1');
+  });
+});

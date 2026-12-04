@@ -7,7 +7,7 @@ The orchestrator is one Node process and one SQLite file. Desktop and mobile app
 | Mode | What runs | How to start |
 |---|---|---|
 | **Demo** (default) | Real scheduler, state machine and gate on seeded fictional data with simulated agents. No GitHub, no API keys, nothing leaves the machine. | `pnpm demo` |
-| **Live** | Real GitHub App + providers. Starts **paused**; repositories are disabled and read-only until you enable them. | `CRAFTOPS_MODE=live` plus the configuration below |
+| **Live** | Real GitHub App + providers. **Paused** until you start it from an app, and your choice is kept across restarts (the startup banner says which). Repositories are disabled and read-only until you enable them. | `CRAFTOPS_MODE=live` plus the configuration below |
 
 Live mode refuses to start unless `CRAFTOPS_MODE=live` is set explicitly **and** the GitHub App **and** at least one provider credential are configured. It prints exactly what is missing.
 
@@ -69,9 +69,9 @@ The API is never unauthenticated: every client pairs with a single-use code and 
 | Global pause | Top bar in either app, or `POST /api/v1/server/pause`. Running agents are stopped; tasks keep their place. |
 | Uninstall | Disable the service unit / scheduled task, delete the install directory, and delete the data directory if you want history gone. |
 
-**Restart behaviour:** on startup the service marks every run that was in flight as `lease_lost`, reconciles any pending publication against GitHub (so a crash never produces a second pull request), and re-dispatches. Queued work is untouched. Clients reconnect and resync automatically.
+**Restart behaviour:** on startup the service marks every run that was in flight as `lease_lost`, looks for an existing branch or pull request before publishing again (so a crash never produces a second pull request), posts review comments that were recorded but not yet sent, and re-dispatches. Queued work is untouched. Clients reconnect and resync automatically.
 
-**Logs** go to stdout (journald / the scheduled task's log). Secrets are redacted before anything is logged or stored.
+**Logs** go to stdout (journald / the scheduled task's log). Known token formats and the configured credentials are redacted from logs and from model output before they are stored.
 
 ## What is verified
 

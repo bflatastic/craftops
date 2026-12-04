@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { ROLE_OUTPUT } from '@craftops/contracts';
 import type { Check, Finding, Repo, Task, WorkItem } from '@craftops/contracts';
@@ -48,11 +48,13 @@ export const SYSTEM_PROMPT = {
 };
 
 const MAX_BLOCK = 60_000;
+const MARKER = /<<<\s*(?:END\s+)?UNTRUSTED/gi;
 
-/** A fresh delimiter per block, so the content cannot close it. */
+/** A fresh random delimiter per block, which the content cannot know, and nothing shaped like a delimiter inside it. */
 function untrusted(label: string, text: string): string {
-  const tag = `${label} ${randomUUID().slice(0, 8)}`;
-  const body = text.length > MAX_BLOCK ? `${text.slice(0, MAX_BLOCK)}\n[truncated]` : text;
+  const tag = `${label} ${randomBytes(8).toString('hex')}`;
+  const clean = text.replace(MARKER, '[delimiter removed]');
+  const body = clean.length > MAX_BLOCK ? `${clean.slice(0, MAX_BLOCK)}\n[truncated]` : clean;
   return `<<<UNTRUSTED ${tag}>>>\n${body}\n<<<END UNTRUSTED ${tag}>>>`;
 }
 
@@ -75,7 +77,7 @@ export function triagePrompt(item: WorkItem, repo: Repo, tracked: Array<Pick<Tas
 
 export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task; findings: Finding[]; failedChecks: Check[] }): string {
   const { item, repo, task, findings, failedChecks } = input;
-  const parts = [describe(item, repo), `Scope reserved for this task: ${task.scope.join(', ') || '(not set)'}`];
+  const parts = [describe(item, repo), 'Scope reserved for this task:', untrusted('SCOPE', task.scope.join('\n') || '(not set)')];
   if (task.plan) parts.push('Triage notes:', untrusted('TRIAGE', task.plan));
   if (findings.length || failedChecks.length) parts.push('This is a revision. Your earlier change is in the workspace. Fix the problems below and nothing else.');
   if (findings.length) {
@@ -92,13 +94,28 @@ export function reviewPrompt(input: { item: WorkItem; repo: Repo; sha: string; d
   return [
     describe(item, repo),
     `Commit under review: ${sha}`,
-    `Check results for this commit:\n${checkLines(checks)}`,
+    'Check results for this commit:',
+    untrusted('CHECKS', checkLines(checks)),
     'The change:',
     untrusted('DIFF', diff || '(empty diff)'),
   ].join('\n\n');
 }
 
-const findingLine = (f: Pick<Finding, 'severity' | 'file' | 'line' | 'title' | 'rationale'>) => `- **${f.title}** (${f.severity}${f.file ? `, \`${f.file}${f.line === null ? '' : `:${f.line}`}\`` : ''}): ${f.rationale}`;
+const CLOSING_KEYWORD = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?=(?:[\w.-]+\/[\w.-]+)?#\d|https?:\/\/)/gi;
+
+/** Bounded, and unable to close other issues ("Fixes #12" keeps the reference, loses the keyword) or to notify people (a zero-width joiner after "@"). */
+const neutral = (text: string, max: number): string =>
+  (text.length > max ? `${text.slice(0, max)}…` : text).replace(CLOSING_KEYWORD, '').replace(/(^|[^\w`])@(?=\w)/g, '$1@‍');
+/** Model-written text on its way into a GitHub comment or PR body: also no HTML, so it cannot forge the hidden marker of the review comment. */
+export const publishable = (text: string, max: number): string => neutral(text, max).replaceAll('<', '&lt;');
+/** Model-written commit subject: one line, which git cannot read as an option. */
+export const commitSubject = (text: string): string => neutral((text.split(/\r?\n/, 1)[0] ?? '').replace(/^[\s-]+/, ''), 72).trim() || 'Update';
+
+const findingLine = (f: Pick<Finding, 'severity' | 'file' | 'line' | 'title' | 'rationale'>) =>
+  `- **${publishable(f.title, 200)}** (${f.severity}${f.file ? `, \`${publishable(f.file, 200).replaceAll('`', '')}${f.line === null ? '' : `:${f.line}`}\`` : ''}): ${publishable(f.rationale, 2000)}`;
+
+/** keeps the comment far below GitHub's 65 536 character limit */
+const MAX_FINDINGS = 12;
 
 /** One comment per PR, updated in place. Must-fix findings are kept apart from optional ones. */
 export function reviewComment(sha: string, summary: string, findings: Array<Pick<Finding, 'severity' | 'file' | 'line' | 'title' | 'rationale'>>): string {
@@ -106,9 +123,9 @@ export function reviewComment(sha: string, summary: string, findings: Array<Pick
   const optional = findings.filter((f) => f.severity === 'minor' || f.severity === 'nit');
   return [
     `### CraftOps review of \`${sha.slice(0, 7)}\``,
-    summary,
-    ...(must.length ? ['#### Needs to change', must.map(findingLine).join('\n')] : []),
-    ...(optional.length ? ['#### Optional', optional.map(findingLine).join('\n')] : []),
+    publishable(summary, 4000),
+    ...(must.length ? ['#### Needs to change', must.slice(0, MAX_FINDINGS).map(findingLine).join('\n')] : []),
+    ...(optional.length ? ['#### Optional', optional.slice(0, MAX_FINDINGS).map(findingLine).join('\n')] : []),
     '_Automated review. A maintainer decides what gets merged._',
   ].join('\n\n');
 }

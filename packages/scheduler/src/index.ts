@@ -53,6 +53,8 @@ export const planDispatch: PlanDispatch = (input) => {
   const locks: ScopeLock[] = [...input.locks];
   const scopeBlockers = (t: Task) => [...new Set(locks.filter((l) => l.taskId !== t.id && l.repoId === t.repoId && scopesOverlap(t.scope, l.paths)).map((l) => l.taskId))];
   const names = (ids: string[]) => ids.map((id) => { const t = byId.get(id); return t ? label(t) : id; }).join(', ');
+  // lower priority first, then the newer task: the one that gives way when two tasks wait on each other
+  const yieldsTo = (a: Task, b: Task) => (b.priority - a.priority || compare(b.createdAt, a.createdAt) || compare(b.id, a.id)) < 0;
 
   const budgetReason =
     spend.todayUsd >= budgets.dailyUsd ? `Daily budget reached (${usd(spend.todayUsd)} of ${usd(budgets.dailyUsd)})`
@@ -86,6 +88,18 @@ export const planDispatch: PlanDispatch = (input) => {
     return { type: 'start', taskId: t.id, stage, role, provider, model: model.model, ...(reasoningEffort && { reasoningEffort }), lockPaths };
   };
 
+  // a dependency that no longer exists counts as satisfied
+  const unmet = (t: Task) => t.dependsOn.flatMap((id) => byId.get(id) ?? []).filter((d) => d.state !== 'completed');
+  /** Where a task with unfinished dependencies goes: parked when one of them can no longer finish, waiting otherwise. */
+  const holdForDependencies = (t: Task): SchedulerDecision | null => {
+    const open = unmet(t);
+    const dead = open.filter((d) => DEAD_DEPENDENCY.includes(d.state));
+    const ids = (list: Task[]) => list.map((d) => d.id);
+    return dead.length
+      ? move(t, 'blocked', `Dependency did not complete: ${dead.map((d) => `${label(d)} (${d.state})`).join(', ')}`, ids(dead))
+      : move(t, 'waiting_dependency', `Waiting for ${names(ids(open))} to complete`, ids(open));
+  };
+
   const decide = (t: Task): SchedulerDecision | null => {
     const policy = policyOf(t);
     if (t.usage.costUsd >= policy.budgets.perTaskUsd) return move(t, 'blocked', `Task budget reached (${usd(t.usage.costUsd)} of ${usd(policy.budgets.perTaskUsd)})`);
@@ -98,17 +112,15 @@ export const planDispatch: PlanDispatch = (input) => {
         if (t.kind === 'pr_review') return move(t, 'triaged', "Scope taken from the pull request's changed files");
         return ready ? start(t, 'discovered', 'triage', []) : null;
       case 'triaged':
-      case 'waiting_dependency': {
-        // a dependency that no longer exists counts as satisfied
-        const open = t.dependsOn.flatMap((id) => byId.get(id) ?? []).filter((d) => d.state !== 'completed');
-        const dead = open.filter((d) => DEAD_DEPENDENCY.includes(d.state));
-        const ids = (list: Task[]) => list.map((d) => d.id);
-        if (dead.length) return move(t, 'blocked', `Dependency did not complete: ${dead.map((d) => `${label(d)} (${d.state})`).join(', ')}`, ids(dead));
-        if (open.length) return move(t, 'waiting_dependency', `Waiting for ${names(ids(open))} to complete`, ids(open));
-        return move(t, 'queued', t.dependsOn.length ? 'Dependencies completed' : 'Ready to start');
+      case 'waiting_dependency':
+        return unmet(t).length ? holdForDependencies(t) : move(t, 'queued', t.dependsOn.length ? 'Dependencies completed' : 'Ready to start');
+      case 'waiting_scope_lock': {
+        const blockers = scopeBlockers(t);
+        if (!blockers.length) return move(t, 'queued', 'Scope is free again');
+        // two tasks that each hold files the other waits for would wait forever: one gives way, and says so
+        const rival = blockers.flatMap((id) => byId.get(id) ?? []).find((b) => b.state === 'waiting_scope_lock' && scopeBlockers(b).includes(t.id) && yieldsTo(t, b));
+        return rival ? move(t, 'blocked', `${label(t)} and ${label(rival)} each wait for files the other holds. This one was set aside so the other can finish: retry it afterwards`, [rival.id]) : null;
       }
-      case 'waiting_scope_lock':
-        return scopeBlockers(t).length ? null : move(t, 'queued', 'Scope is free again');
       case 'rate_limited': {
         const provider = t.kind === 'issue' ? modelFor('implement', t, policy).provider : 'none';
         return ready && now >= (input.providerBackoffUntil[provider] ?? 0) ? move(t, 'queued', 'Rate limit window has passed') : null;
@@ -117,6 +129,9 @@ export const planDispatch: PlanDispatch = (input) => {
         if (!ready) return null;
         // pr_review is read-only: it never locks and starts with deterministic inspection
         if (t.kind === 'pr_review') return start(t, 'validating', 'validate', []);
+        // never triaged (retried after triage failed or refused it): without a scope it would run unlocked, so triage comes first
+        if (!t.scope.length) return start(t, 'queued', 'triage', []);
+        if (unmet(t).length) return holdForDependencies(t);
         const blockers = scopeBlockers(t);
         if (blockers.length) return move(t, 'waiting_scope_lock', `Waiting for ${names(blockers)} to release overlapping files`, blockers);
         return start(t, 'planning', 'implement', t.scope);

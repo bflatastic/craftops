@@ -14,7 +14,7 @@ export interface FakeGitHubSeed {
   botLogin?: string;
   repos: Array<RepoRef & { defaultBranch?: string; gitUrl?: string; issues?: ItemInput[]; prs?: ItemInput[] }>;
   now?: () => number;
-  /** a pushed commit reports these checks as pending, then passed after `passAfterMs` */
+  /** a pushed commit, and the head of every pull request, reports these checks as pending, then passed after `passAfterMs` */
   autoCi?: { names: string[]; passAfterMs: number };
   /** scripted future activity; a step runs once `atMs` has elapsed and is retried while it returns false */
   timeline?: Array<{ atMs: number; run: (gh: FakeGitHub) => boolean | void }>;
@@ -76,6 +76,8 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
   const iso = () => new Date(now()).toISOString();
   const nextNumber = (r: RepoState) => Math.max(0, ...r.items.keys()) + 1;
   const touch = (item: WorkItem) => void (item.updatedAt = iso());
+  /** automatic CI starts when a commit first shows up */
+  const ciStarts = (sha: string) => void (pushedAt.has(sha) || pushedAt.set(sha, now()));
 
   function add(target: Target, kind: WorkItem['kind'], input: ItemInput): WorkItem {
     const r = state(target);
@@ -92,6 +94,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
       },
     };
     r.items.set(number, item);
+    if (item.pr) ciStarts(item.pr.headSha);
     if (diff !== undefined) r.diffs.set(number, diff);
     return item;
   }
@@ -187,6 +190,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
       const item = get(repo, number);
       if (!item.pr) throw new Error(`#${number} is not a pull request`);
       item.pr.headSha = sha ?? fakeSha(`${item.pr.headSha}:next`);
+      ciStarts(item.pr.headSha);
       touch(item);
       return item.pr.headSha;
     },
@@ -200,7 +204,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
       const r = [...repos.values()].find((x) => x.gitUrl === remoteUrl);
       if (!r) return;
       r.heads.set(branch, sha);
-      if (!pushedAt.has(sha)) pushedAt.set(sha, now());
+      ciStarts(sha);
       const pr = openPr(r, branch);
       if (pr?.pr && pr.pr.headSha !== sha) {
         pr.pr.headSha = sha;

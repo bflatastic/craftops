@@ -58,6 +58,9 @@ function validate(raw: Raw): PolicyParseResult {
   const result = Policy.safeParse(raw);
   if (!result.success) return { ok: false, issues: result.error.issues.map((issue) => ({ path: issue.path.join('.'), message: plain(issue) })) };
   const issues = unknownKeys(raw, result.data);
+  const { botPrefix } = DEFAULT_POLICY.branches;
+  // the workspace only ever pushes under the shipped prefix, so any other value would make every publication fail
+  if (result.data.branches.botPrefix !== botPrefix) issues.push({ path: 'branches.botPrefix', message: `Must stay "${botPrefix}": CraftOps only pushes branches under this prefix.` });
   return issues.length ? { ok: false, issues } : { ok: true, policy: result.data };
 }
 

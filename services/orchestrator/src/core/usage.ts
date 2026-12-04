@@ -9,9 +9,11 @@ const round = (usd: number) => Math.round(usd * 1e6) / 1e6;
 
 const COST = "json_extract(usage, '$.costUsd')";
 const ESTIMATED = "json_extract(usage, '$.estimated')";
+/** Spend belongs to the day a run ended (a run still going: the day it started), so a run across midnight counts against the budget that is open. */
+const SPENT_AT = 'COALESCE(ended_at, started_at)';
 
 function spendSince(store: Store, since: string): { usd: number; estimated: boolean } {
-  const row = store.sql(`SELECT COALESCE(SUM(${COST}), 0) AS usd, COALESCE(MAX(${ESTIMATED}), 0) AS estimated FROM runs WHERE started_at >= ?`).get(since) as { usd: number; estimated: number };
+  const row = store.sql(`SELECT COALESCE(SUM(${COST}), 0) AS usd, COALESCE(MAX(${ESTIMATED}), 0) AS estimated FROM runs WHERE ${SPENT_AT} >= ?`).get(since) as { usd: number; estimated: number };
   return { usd: round(row.usd), estimated: row.estimated === 1 };
 }
 
@@ -26,13 +28,13 @@ export function usageReport(store: Store, policy: Policy, now: number, days: num
   // deterministic validation runs spend no tokens, so they are not usage
   const buckets = store
     .sql(
-      `SELECT substr(started_at, 1, 10) AS day, provider, COALESCE(model, '') AS model, role, repo_id AS repoId,
+      `SELECT substr(${SPENT_AT}, 1, 10) AS day, provider, COALESCE(model, '') AS model, role, repo_id AS repoId,
          COUNT(*) AS runs, SUM(status IN ('failed', 'timeout')) AS failedRuns,
          SUM(json_extract(usage, '$.inputTokens')) AS inputTokens, SUM(json_extract(usage, '$.outputTokens')) AS outputTokens,
          SUM(json_extract(usage, '$.cacheReadTokens')) AS cacheReadTokens, SUM(json_extract(usage, '$.cacheWriteTokens')) AS cacheWriteTokens,
          SUM(CASE WHEN ${ESTIMATED} THEN 0 ELSE ${COST} END) AS costUsd, SUM(CASE WHEN ${ESTIMATED} THEN ${COST} ELSE 0 END) AS estimatedCostUsd,
          SUM(CASE WHEN ended_at IS NULL THEN 0 ELSE (julianday(ended_at) - julianday(started_at)) * ${DAY_MS} END) AS elapsedMs
-       FROM runs WHERE started_at >= ? AND provider != 'none'
+       FROM runs WHERE ${SPENT_AT} >= ? AND provider != 'none'
        GROUP BY day, provider, model, role, repo_id ORDER BY day, provider, model, role, repo_id`,
     )
     .all(since) as unknown as UsageBucket[];

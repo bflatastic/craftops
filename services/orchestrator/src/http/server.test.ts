@@ -274,6 +274,16 @@ describe('devices and roles', () => {
 });
 
 describe('validation and errors', () => {
+  it('hands every event filter to the core, type prefix and correlation id included', async () => {
+    const { call, core, pairAs } = setup();
+    const { token } = await pairAs('viewer');
+    const queries: unknown[] = [];
+    core.events = (query) => (queries.push(query), []);
+    const res = await call(token, 'GET', `${ROUTES.events}?typePrefix=task.&correlationId=delivery-1&level=warn`);
+    expect(res.statusCode).toBe(200);
+    expect(queries).toEqual([{ typePrefix: 'task.', correlationId: 'delivery-1', level: 'warn', limit: 100 }]);
+  });
+
   it('answers invalid bodies and queries with a 400 ApiError', async () => {
     const { app, call, errorCode, pairAs } = setup();
     const { token } = await pairAs('admin');

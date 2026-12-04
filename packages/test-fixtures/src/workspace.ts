@@ -12,12 +12,14 @@ export interface FakeWorkspaceTask {
   headSha: string;
   /** commits made through `commitAll` */
   commits: number;
+  /** the worktree holds edits that are not committed yet */
+  dirty: boolean;
   files: ChangedFile[];
   patch: string;
 }
 
 export interface FakeWorkspace extends WorkspacePort {
-  /** what the next commit of a task contains; null or nothing = the agent changed nothing. Default: one new file per commit. */
+  /** what the next commit of an edited worktree contains; null or nothing = the edits cancel out. Default: one new file per commit. */
   changes: (ctx: { taskId: string; repo: string; branch: string; commit: number }) => FakeFile[] | { files: ChangedFile[]; patch: string } | null;
   /** canned validation results; undefined = every command passes */
   validation: (ctx: { taskId: string; sha: string; runner: 'host' | 'container'; commands: ValidationCommand[] }) => ValidationResult[] | undefined;
@@ -32,7 +34,9 @@ export interface FakeWorkspace extends WorkspacePort {
   /** current worktree of a task, mutable (move `headSha` to simulate an out-of-band commit) */
   task(taskId: string): FakeWorkspaceTask | undefined;
   /** start a task with existing work, as after a restart */
-  seedTask(task: Omit<FakeWorkspaceTask, 'files' | 'patch' | 'commits'> & { files: FakeFile[] | { files: ChangedFile[]; patch: string }; commits?: number }): void;
+  seedTask(task: Omit<FakeWorkspaceTask, 'files' | 'patch' | 'commits' | 'dirty'> & { files: FakeFile[] | { files: ChangedFile[]; patch: string }; commits?: number }): void;
+  /** something wrote files in the worktree at `path` (the fake adapters call this for runs that may write) */
+  edit(path: string): void;
 }
 
 const patchFor = (path: string, note: string) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1,1 +1,2 @@\n export {};\n+// ${note}\n`;
@@ -75,23 +79,28 @@ export function createFakeWorkspace(): FakeWorkspace {
     removed: [],
     task: (taskId) => tasks.get(taskId),
     seedTask({ files, commits = 1, ...rest }) {
-      const task: FakeWorkspaceTask = { ...rest, commits, files: [], patch: '' };
+      const task: FakeWorkspaceTask = { ...rest, commits, dirty: false, files: [], patch: '' };
       apply(task, files, `seeded at ${rest.headSha.slice(0, 7)}`);
       tasks.set(rest.taskId, task);
     },
+    edit: (path) => void (at(path).dirty = true),
 
     async prepare({ taskId, repo, baseRef, branch, checkoutSha }) {
       let task = tasks.get(taskId);
       if (!task) {
         const baseSha = fakeSha(`${repo.owner}/${repo.name}:${baseRef}`);
-        task = { taskId, repo: `${repo.owner}/${repo.name}`, branch, baseSha, headSha: baseSha, commits: 0, files: [], patch: '' };
+        task = { taskId, repo: `${repo.owner}/${repo.name}`, branch, baseSha, headSha: baseSha, commits: 0, dirty: false, files: [], patch: '' };
         tasks.set(taskId, task);
       }
-      if (checkoutSha) task.headSha = checkoutSha;
+      // a forced checkout: whatever was lying in the worktree is gone
+      if (checkoutSha) Object.assign(task, { headSha: checkoutSha, dirty: false });
       return { path: PREFIX + taskId, baseSha: task.baseSha, headSha: task.headSha };
     },
     async commitAll(path, message) {
       const task = at(path);
+      // like git: a clean tree has nothing to commit
+      if (!task.dirty) return null;
+      task.dirty = false;
       const files = ws.changes({ taskId: task.taskId, repo: task.repo, branch: task.branch, commit: task.commits });
       if (!files || (Array.isArray(files) ? files : files.files).length === 0) return null;
       task.commits++;

@@ -374,3 +374,53 @@ describe('planDispatch: invariants', () => {
     expect(started.filter((d) => d.role === 'validate')).toHaveLength(1);
   });
 });
+
+describe('planDispatch: review findings', () => {
+  it('M6: triages a queued issue that has no scope before anything else, where it stands', () => {
+    const untriaged = task({ scope: [] });
+    const locks = [{ taskId: 'someone', repoId: 'r1', paths: ['*'] }];
+    expect(of(plan({ tasks: [untriaged], locks }), untriaged)).toEqual({ type: 'start', taskId: untriaged.id, stage: 'queued', role: 'triage', provider: 'claude', model: DEFAULT_POLICY.models.triage.model, lockPaths: [] });
+    // a pull request review has no scope by design
+    const pr = task({ kind: 'pr_review', scope: [] });
+    expect(of(plan({ tasks: [pr] }), pr)).toMatchObject({ type: 'start', role: 'validate' });
+  });
+
+  it('M6: checks the dependencies of a queued task, which a task triaged in the queue only has from then on', () => {
+    const dep = task({ state: 'implementing' });
+    const dead = task({ state: 'cancelled' });
+    const waits = task({ dependsOn: [dep.id] });
+    const stuck = task({ dependsOn: [dead.id] });
+    const decisions = plan({ tasks: [dep, dead, waits, stuck], activeRuns: [run({ taskId: dep.id })] });
+    expect(of(decisions, waits)).toMatchObject({ type: 'move', to: 'waiting_dependency', blockedByTaskIds: [dep.id] });
+    expect(of(decisions, stuck)).toMatchObject({ type: 'move', to: 'blocked', blockedByTaskIds: [dead.id] });
+  });
+
+  it('breaks a mutual scope wait: the lower-priority, then newer, task is set aside and names both', () => {
+    const waiting = (over: Partial<Task>) => task({ state: 'waiting_scope_lock', headSha: 'abc', ...over });
+    const cases: Array<[Task, Task]> = [
+      // [loser, winner]
+      [waiting({ scope: ['src/a/', 'src/b/'], priority: 3 }), waiting({ scope: ['src/b/', 'src/a/'], priority: 1 })],
+      [waiting({ scope: ['src/a/', 'src/b/'], createdAt: '2026-01-02T00:00:00.000Z' }), waiting({ scope: ['src/b/', 'src/a/'], createdAt: '2026-01-01T00:00:00.000Z' })],
+    ];
+    for (const [loser, winner] of cases) {
+      // each holds the files it started with and waits for the other's
+      const locks = [{ taskId: loser.id, repoId: 'r1', paths: ['src/a/'] }, { taskId: winner.id, repoId: 'r1', paths: ['src/b/'] }];
+      for (const tasks of [[loser, winner], [winner, loser]]) {
+        const decisions = plan({ tasks, locks });
+        expect(decisions).toEqual([{
+          type: 'move', taskId: loser.id, to: 'blocked', blockedByTaskIds: [winner.id],
+          reason: `#${loser.number} "${loser.title}" and #${winner.number} "${winner.title}" each wait for files the other holds. This one was set aside so the other can finish: retry it afterwards`,
+        }]);
+      }
+      // parked tasks hold no locks: the other one is free on the next pass
+      expect(of(plan({ tasks: [{ ...loser, state: 'blocked' }, winner], locks: [locks[1]!] }), winner)).toMatchObject({ type: 'move', to: 'queued' });
+    }
+  });
+
+  it('leaves a one-sided scope wait alone', () => {
+    const holder = task({ state: 'waiting_scope_lock', scope: ['src/a/', 'src/c/'] });
+    const waits = task({ state: 'waiting_scope_lock', scope: ['src/a/'] });
+    const locks = [{ taskId: holder.id, repoId: 'r1', paths: ['src/a/'] }, { taskId: 'someone', repoId: 'r1', paths: ['src/c/'] }];
+    expect(plan({ tasks: [holder, waits], locks })).toEqual([]);
+  });
+});

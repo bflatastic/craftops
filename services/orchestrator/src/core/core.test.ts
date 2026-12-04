@@ -224,11 +224,15 @@ describe('change feed and read models', () => {
     await a.core.stop();
 
     const b = harness({ dbPath, world: a.world });
-    expect(b.core.snapshot().seq).toBe(seq);
-    expect(b.core.changesSince(seq)).toEqual([]);
-    expect(b.core.changesSince(seq - 1)).toBeNull();
+    // a new process is a new feed: its numbers continue, and every position from the old process means "refetch"
+    const boot = b.core.snapshot().seq;
+    expect(boot).toBeGreaterThan(seq);
+    expect(b.core.changesSince(seq)).toBeNull();
+    expect(b.core.changesSince(boot - 1)).toBeNull();
+    expect(b.core.changesSince(boot)).toEqual([]);
     b.core.audit({ type: 'test.noise', level: 'info', message: 'x', actor: USER });
-    expect(b.core.snapshot().seq).toBe(seq + 1);
+    expect(b.core.snapshot().seq).toBe(boot + 1);
+    expect(b.core.changesSince(boot)).toHaveLength(1);
     expect(b.core.repos()).toHaveLength(1);
     await b.core.stop();
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

@@ -5,7 +5,7 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
 import { API_PREFIX, DEFAULT_PORT, DEMO_PAIRING_CODE, DeviceRole, ROUTES } from '@craftops/contracts';
 import pkg from '../package.json' with { type: 'json' };
-import { ConfigError, isLoopback, loadConfig, resolveDataDir, resolveMode } from './config';
+import { ConfigError, automationNotice, isLoopback, knownSecrets, loadConfig, resolveDataDir, resolveMode } from './config';
 import { openDb, type Db } from './db';
 import { createAuth } from './http/auth';
 import { createServer } from './http/server';
@@ -48,8 +48,8 @@ async function serve(argv: string[]) {
   const ports = config.mode === 'demo' ? (await import('@craftops/test-fixtures')).createDemoPorts({ speed: config.demoSpeed }) : (await import('./live')).createLivePorts(config);
   // imported here so the maintenance commands never load the scheduler and pipeline
   const { createCore } = await import('./core');
-  // live mode never begins work on its own: the user starts automation from the app
-  const core = createCore({ dbPath: join(config.dataDir, DB_FILE), mode: config.mode, ports, version: pkg.version, startPaused: config.mode === 'live' });
+  // live mode never begins work on its own: it is paused until the user starts automation from the app, and that choice is then kept
+  const core = createCore({ dbPath: join(config.dataDir, DB_FILE), mode: config.mode, ports, version: pkg.version, startPaused: config.mode === 'live', secrets: knownSecrets(process.env) });
   const server = createServer(core, {
     mode: config.mode,
     version: pkg.version,
@@ -100,7 +100,7 @@ async function serve(argv: string[]) {
       `  URL        ${config.tls ? 'https' : 'http'}://${config.host.includes(':') ? `[${config.host}]` : config.host}:${port}`,
       `  Data       ${config.dataDir}`,
       `  Pair with  ${pairing}`,
-      ...(config.mode === 'live' ? ['  Automation is PAUSED. Resume it from the app when you are ready.'] : []),
+      ...(config.mode === 'live' ? [`  ${automationNotice(core.snapshot().server.paused)}`] : []),
       '',
     ].join('\n'),
   );

@@ -35,6 +35,11 @@ export class ConfigError extends Error {
 }
 
 const read = (env: Env, name: string) => env[name]?.trim() || undefined;
+/** Literal credentials this process was given: the core masks them wherever text is stored, streamed or published. */
+export const knownSecrets = (env: Env): string[] => [...PROVIDER_CREDENTIALS, 'CRAFTOPS_GITHUB_WEBHOOK_SECRET'].flatMap((name) => read(env, name) ?? []);
+/** What the console says at startup: the state automation is really in. Live mode is paused until someone starts it from the app, and that choice is kept across restarts. */
+export const automationNotice = (paused: boolean): string =>
+  paused ? 'Automation is PAUSED. Start it from the app when you are ready.' : 'Automation is RUNNING: it was started from the app, and that is kept across restarts. Pause it from the app.';
 export const isLoopback = (host: string) => host === 'localhost' || host === '::1' || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host);
 
 /** `--demo` wins; otherwise live only when CRAFTOPS_MODE says so explicitly. */

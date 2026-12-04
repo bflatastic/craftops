@@ -1,7 +1,7 @@
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PORT } from '@craftops/contracts';
-import { ConfigError, isLoopback, loadConfig, resolveDataDir, type Env } from '../config';
+import { ConfigError, automationNotice, isLoopback, knownSecrets, loadConfig, resolveDataDir, type Env } from '../config';
 
 const HOME = join('home', 'ada');
 const GITHUB: Env = { CRAFTOPS_GITHUB_APP_ID: '123', CRAFTOPS_GITHUB_PRIVATE_KEY: 'placeholder-key', CRAFTOPS_GITHUB_WEBHOOK_SECRET: 'placeholder-secret' };
@@ -93,5 +93,18 @@ describe('resolveDataDir', () => {
     expect(resolveDataDir({}, 'demo', 'darwin', HOME)).toBe(join(HOME, 'Library', 'Application Support', 'CraftOps', 'demo'));
     expect(resolveDataDir({ CRAFTOPS_DATA_DIR: join('srv', 'craftops') }, 'live', 'linux', HOME)).toBe(resolve('srv', 'craftops'));
     expect(resolveDataDir({ CRAFTOPS_DATA_DIR: join('srv', 'craftops') }, 'demo', 'linux', HOME)).toBe(resolve('srv', 'craftops', 'demo'));
+  });
+});
+
+describe('what the startup banner and the core are told', () => {
+  it('describes automation as it really is', () => {
+    expect(automationNotice(true)).toMatch(/^Automation is PAUSED\./);
+    expect(automationNotice(false)).toMatch(/^Automation is RUNNING:/);
+    expect(automationNotice(false)).toContain('kept across restarts');
+  });
+
+  it('collects the credentials that must never appear in stored or published text', () => {
+    expect(knownSecrets({ ANTHROPIC_API_KEY: ' key-a ', OPENAI_API_KEY: '', CRAFTOPS_GITHUB_WEBHOOK_SECRET: 'hook', CRAFTOPS_HOST: 'not-a-secret' })).toEqual(['key-a', 'hook']);
+    expect(knownSecrets({})).toEqual([]);
   });
 });

@@ -212,6 +212,7 @@ describe('community pull requests', () => {
 
     // new commits invalidate the stored review and trigger a fresh one
     const second = h.github.movePrHead(REPO, pr.number);
+    h.github.setChecks(REPO, second, [{ name: 'ci/test' }]);
     h.clock.advance(1000);
     await h.core.tick();
     const stale = h.detail(pr.number, 'pr_review');
@@ -239,13 +240,13 @@ describe('community pull requests', () => {
     await h.enable();
     h.policy(`${VALIDATION}  runContributorCode: container_only\n`);
     // policy allows it but there is no container runtime: still no execution
-    const a = h.github.addPr(REPO, { title: 'First', author: 'mika' });
+    const a = h.pr('First');
     await h.settle();
     expect(h.task(a.number, 'pr_review').state).toBe('ready_for_merge');
     expect(h.workspace.validations).toEqual([]);
 
     h.workspace.container = true;
-    const b = h.github.addPr(REPO, { title: 'Second', author: 'mika' });
+    const b = h.pr('Second');
     await h.settle();
     expect(h.task(b.number, 'pr_review').state).toBe('ready_for_merge');
     expect(h.workspace.validations).toEqual([expect.objectContaining({ runner: 'container', sha: b.pr!.headSha })]);
@@ -280,7 +281,7 @@ describe('community pull requests', () => {
     h.github.addIssue(REPO, { title: 'Blocked', labels: ['craftops', 'security'] });
     h.github.addPr(REPO, { title: 'Draft', author: 'mika', draft: true });
     const issue = h.issue('Already being fixed');
-    h.github.addPr(REPO, { title: 'Contributor fix', author: 'mika', pr: { linkedIssues: [issue] } });
+    h.github.addPr(REPO, { title: 'Maintainer fix', author: 'maintainer', authorAssociation: 'MEMBER', pr: { linkedIssues: [issue] } });
     await h.settle();
     await h.round();
 

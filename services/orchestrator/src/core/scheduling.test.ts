@@ -18,7 +18,7 @@ describe('concurrency limits', () => {
     let peak = 0;
     h.core.onChange(() => (peak = Math.max(peak, h.core.snapshot().server.slots.aiActive)));
     for (let i = 0; i < 6; i++) h.issue(`Task ${i + 1}`);
-    h.github.addPr(REPO, { title: 'Community fix', author: 'mika' });
+    h.pr('Community fix');
     await h.settle(200);
 
     expect(h.tasks().map((t) => t.state).sort()).toEqual(['ready_for_merge', ...Array<string>(6).fill('waiting_ci')]);
@@ -271,7 +271,7 @@ describe('budgets and rate limits', () => {
     const issue = h.issue('Implement me');
     await h.settle();
     const other = h.issue('Me too');
-    const pr = h.github.addPr(REPO, { title: 'Community fix', author: 'mika' });
+    const pr = h.pr('Community fix');
     await h.settle();
 
     // fresh implementation: nothing to lose, so it goes back through the queue; the reason is visible
@@ -378,9 +378,11 @@ describe('operator controls', () => {
     const before = h.tasks().map((t) => [t.number, t.state, t.attempts]);
 
     const status = h.core.setPaused(true, 'Investigating', USER);
-    expect(status).toMatchObject({ paused: true, pausedReason: 'Investigating', slots: { aiActive: 0 } });
-    await h.core.idle();
+    // the runs are over in the books at once, but their slots stay taken until the agent processes have really stopped
+    expect(status).toMatchObject({ paused: true, pausedReason: 'Investigating', slots: { aiActive: 2 } });
     expect(running(h)).toEqual([]);
+    await h.core.idle();
+    expect(h.core.snapshot().server.slots.aiActive).toBe(0);
     expect(h.core.snapshot().runs.filter((r) => r.role === 'implement').map((r) => [r.status, r.failureClass])).toEqual([['cancelled', 'cancelled'], ['cancelled', 'cancelled']]);
     // tasks stay where they were and no attempt was spent
     expect(h.tasks().map((t) => [t.number, t.state, t.attempts])).toEqual(before);

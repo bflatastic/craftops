@@ -1,23 +1,27 @@
 import { randomUUID } from 'node:crypto';
-import { ZERO_USAGE, canTransition, isTerminal } from '@craftops/contracts';
+import { ZERO_USAGE, canTransition, isActive, isTerminal } from '@craftops/contracts';
 import type { Repo, Task, WorkItem } from '@craftops/contracts';
-import { checkEligibility, priorityFor } from '@craftops/policy';
+import { branchNameFor, checkEligibility, priorityFor } from '@craftops/policy';
 import { errorText } from './engine';
 import type { Ctx, Engine } from './engine';
-import { ciToCheck } from './pipeline';
-import type { TaskPatch } from './store';
+import { cleanCi, mergedEarlyReason } from './pipeline';
 
 const GITHUB = { kind: 'github', id: 'github' } as const;
 const DEFAULT_RECONCILE_MS = 60_000;
 /** listings overlap by this much, so clock skew between us and GitHub never hides a close or a merge */
 const SYNC_OVERLAP_MS = 120_000;
+/** accounts whose pull request can stand in for CraftOps' own work on an issue: the ones with write access */
+const WRITE_ACCESS: ReadonlySet<string> = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+const NEW_COMMITS = 'New commits pushed — re-reviewing';
+/** A task parked with this reason is released by reconciliation alone, once GitHub says it is eligible again. */
+export const INELIGIBLE = 'No longer eligible: ';
 const short = (sha: string) => sha.slice(0, 7);
 // GitHub logins are case-insensitive and apps carry a "[bot]" suffix
 const login = (name: string) => name.replace(/\[bot\]$/i, '').toLowerCase();
 const sameLabels = (a: string[], b: string[]) => a.length === b.length && a.every((label) => b.includes(label));
 
 /** Deterministic reconciliation with GitHub: no model is involved in anything here. */
-export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | 'revise'>) {
+export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | 'settleCi'>) {
   const { store } = ctx;
   const { github } = ctx.ports;
   let lastRun = -Infinity;
@@ -29,6 +33,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
   let lastAdmitted = 0;
 
   const abort = (task: Task, detail: string) => engine.cancelRuns(detail, (run) => run.taskId === task.id);
+  const isBot = (author: string) => login(author) === login(bot ?? '');
 
   function refuse(repo: Repo, item: WorkItem, reason: string): void {
     const key = `${repo.id}:${item.kind}:${item.number}`;
@@ -37,19 +42,25 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
     store.event({ type: 'admission.skipped', repoId: repo.id, actor: GITHUB, message: `#${item.number} was not picked up: ${reason}`, data: { kind: item.kind, number: item.number, reason } });
   }
 
-  function admit(repo: Repo, item: WorkItem): void {
+  /** `previous` is the finished task of a reopened item: it stays as history and the new task's id is derived from it. */
+  function admit(repo: Repo, item: WorkItem, previous?: Task): void {
     const policy = ctx.policy(repo.id);
     const verdict = checkEligibility(item, repo, policy, bot);
     if (!verdict.eligible) return refuse(repo, item, verdict.reason);
     refused.delete(`${repo.id}:${item.kind}:${item.number}`);
+    const kind = item.pr ? 'pr_review' : 'issue';
+    const round = previous ? `-r${store.tasksOfItem(repo.id, kind, item.number) + 1}` : '';
     const task = store.insertTask({
-      id: randomUUID(), repoId: repo.id, kind: item.pr ? 'pr_review' : 'issue', number: item.number, title: item.title, url: item.url, author: item.author,
-      contributorOwned: item.pr !== null && login(item.author) !== login(bot ?? ''), labels: item.labels, state: 'discovered', stateReason: null, pausedFrom: null,
+      id: previous ? `${previous.id.replace(/-r\d+$/, '')}${round}` : randomUUID(),
+      repoId: repo.id, kind, number: item.number, title: item.title, url: item.url, author: item.author,
+      contributorOwned: item.pr !== null && !isBot(item.author), labels: item.labels, state: 'discovered', stateReason: null, pausedFrom: null,
       priority: priorityFor(item.labels, policy), complexity: null, scope: [], dependsOn: [], plan: null, baseRef: item.pr?.baseRef ?? null, baseSha: item.pr?.baseSha ?? null,
-      branch: item.pr?.headRef ?? null, headSha: item.pr?.headSha ?? null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null,
+      // new work on a reopened issue gets its own branch (and pull request): the earlier one may be merged, or still checked out
+      branch: item.pr?.headRef ?? (previous ? `${branchNameFor(item, policy)}${round}` : null), headSha: item.pr?.headSha ?? null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null,
       revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: ctx.policyVersion(), createdAt: new Date((lastAdmitted = Math.max(ctx.now(), lastAdmitted + 1))).toISOString(),
     });
-    store.event({ type: 'task.admitted', repoId: repo.id, taskId: task.id, actor: GITHUB, message: `Picked up ${item.pr ? 'pull request' : 'issue'} #${item.number}: ${verdict.reason}`, data: { number: item.number, kind: task.kind } });
+    const what = `${item.pr ? 'pull request' : 'issue'} #${item.number}`;
+    store.event({ type: 'task.admitted', repoId: repo.id, taskId: task.id, actor: GITHUB, message: previous ? `Picked up ${what} again: it is open again. ${verdict.reason}` : `Picked up ${what}: ${verdict.reason}`, data: { number: item.number, kind, ...(previous && { previousTaskId: previous.id }) } });
   }
 
   const leave = (task: Task, to: 'closed' | 'superseded' | 'blocked' | 'completed', reason: string) => {
@@ -59,73 +70,117 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
   };
   /** `completed` exists only here: the tracked pull request was observed as merged while it was ready for merge. */
   const merged = (task: Task, prNumber: number) =>
-    task.state === 'ready_for_merge' ? leave(task, 'completed', `Pull request #${prNumber} was merged`) : leave(task, 'closed', `Pull request #${prNumber} was merged before CraftOps had marked it ready`);
-
-  /** Title and labels follow GitHub. A label change is re-checked: removing the trusted label or adding a blocked one stops the work. */
-  function refresh(repo: Repo, task: Task, item: WorkItem): void {
-    const relabelled = !sameLabels(task.labels, item.labels);
-    if (!relabelled && task.title === item.title) return;
-    store.updateTask(task.id, { title: item.title, labels: item.labels });
-    const verdict = relabelled ? checkEligibility(item, repo, ctx.policy(repo.id), bot) : null;
-    if (verdict && !verdict.eligible) leave(task, 'blocked', `No longer eligible: ${verdict.reason}`);
+    task.state === 'ready_for_merge' ? leave(task, 'completed', `Pull request #${prNumber} was merged`) : leave(task, 'closed', mergedEarlyReason(prNumber));
+  /** The tracked item itself was closed. Remembered, because only then is seeing it open again a reopen. */
+  const itemClosed = (task: Task, reason: string) => {
+    store.note.set('item_closed', task.id, '1');
+    leave(task, 'closed', reason);
+  };
+  /** Back to the queue after its commit changed. A paused or parked task keeps its state: a human resumes or retries it. */
+  function requeue(taskId: string, reason: string, data: Record<string, unknown>): void {
+    const task = store.mustTask(taskId);
+    if (task.state !== 'paused' && task.state !== 'blocked' && canTransition(task.state, 'queued')) store.transition(taskId, 'queued', { reason, actor: GITHUB, data });
   }
 
-  function syncPullRequest(repo: Repo, task: Task | undefined, item: WorkItem): void {
-    const pr = item.pr!;
-    if (!task) return item.state === 'open' ? admit(repo, item) : undefined;
-    if (isTerminal(task.state)) return;
-    if (item.merged) return merged(task, item.number);
-    if (item.state === 'closed') return leave(task, 'closed', 'Pull request was closed on GitHub');
-    if (pr.headSha === task.headSha) return refresh(repo, task, item);
-
-    // new commits: whatever was validated or reviewed belongs to the old commit (reviewedSha no longer matches headSha)
-    const reason = 'New commits pushed — re-reviewing';
-    abort(task, reason);
-    const patch: TaskPatch = { headSha: pr.headSha, baseSha: pr.baseSha, baseRef: pr.baseRef, branch: pr.headRef, title: item.title, labels: item.labels, attempts: 0 };
-    store.backoffs.clear('task', task.id);
-    if (task.state === 'paused' || !canTransition(task.state, 'queued')) store.updateTask(task.id, patch);
-    else store.transition(task.id, 'queued', { reason, patch, actor: GITHUB, data: { previousSha: task.headSha, sha: pr.headSha } });
+  /**
+   * Title and labels follow GitHub, and eligibility is decided again on every pass, before anything is re-queued:
+   * a blocked label, a removed trusted label, a pull request turned draft or a workflow switched off stops the work.
+   */
+  function stillEligible(repo: Repo, task: Task, item: WorkItem): boolean {
+    if (task.title !== item.title || !sameLabels(task.labels, item.labels)) store.updateTask(task.id, { title: item.title, labels: item.labels });
+    const verdict = checkEligibility(item, repo, ctx.policy(repo.id), bot);
+    if (!verdict.eligible) leave(task, 'blocked', `${INELIGIBLE}${verdict.reason}`);
+    else if (task.state === 'blocked' && task.stateReason?.startsWith(INELIGIBLE)) store.transition(task.id, 'queued', { actor: GITHUB, reason: `Eligible again: ${verdict.reason}` });
+    return verdict.eligible;
   }
 
-  function syncIssue(repo: Repo, task: Task | undefined, item: WorkItem, linkedPr: number | undefined, prs: Map<number, WorkItem | null>): void {
-    const duplicate = linkedPr === undefined ? null : `Pull request #${linkedPr} already addresses this issue`;
-    if (!task) {
-      if (item.state !== 'open') return;
-      return duplicate ? refuse(repo, item, duplicate) : admit(repo, item);
+  /**
+   * The task to sync for an item: its open task, after admitting an item that is new or was reopened. A finished task
+   * is only picked up again when its item was seen closed in between (a reopen), or when the pull request it was set
+   * aside for went away unmerged. A task an operator cancelled, or triage marked as a duplicate, stays finished.
+   */
+  function tracked(repo: Repo, task: Task | undefined, item: WorkItem, covering: WorkItem | undefined, prs: Map<number, WorkItem | null>): Task | null {
+    if (task && !isTerminal(task.state)) return task;
+    if (item.state !== 'open') {
+      if (task) store.note.set('item_closed', task.id, '1');
+      return null;
     }
-    if (isTerminal(task.state)) return;
-    if (item.state === 'closed') return task.prNumber !== null && prs.get(task.prNumber)?.merged ? merged(task, task.prNumber) : leave(task, 'closed', 'Issue was closed on GitHub');
-    // someone else's PR for an issue we have not published anything for: stop duplicating their work
-    if (duplicate && task.prNumber === null) return leave(task, 'superseded', duplicate);
-    refresh(repo, task, item);
+    const setAsideFor = task ? store.note.get('covered_by', task.id) : null;
+    if (setAsideFor !== null && prs.get(Number(setAsideFor))?.merged) store.note.set('covered_by', task!.id, null);
+    const again = task && (task.state === 'closed' || task.state === 'completed' ? store.note.get('item_closed', task.id) !== null : task.state === 'superseded' && !covering && store.note.get('covered_by', task.id) !== null);
+    if (task && !again) return null;
+    if (covering) refuse(repo, item, `Pull request #${covering.number} already addresses this issue`);
+    else admit(repo, item, task);
+    return null;
   }
 
-  /** Reads CI for tasks waiting on it. Merge-ready needs positive evidence: at least one check, none pending, none failed. */
+  function syncPullRequest(repo: Repo, found: Task | undefined, item: WorkItem, prs: Map<number, WorkItem | null>): void {
+    const task = tracked(repo, found, item, undefined, prs);
+    const pr = item.pr!;
+    if (!task) return;
+    if (item.merged) return merged(task, item.number);
+    if (item.state === 'closed') return itemClosed(task, 'Pull request was closed on GitHub');
+    const moved = pr.headSha !== task.headSha;
+    if (moved) {
+      // record the new commit first: whatever was validated or reviewed belongs to the old one (reviewedSha no longer matches headSha)
+      abort(task, NEW_COMMITS);
+      store.backoffs.clear('task', task.id);
+      store.updateTask(task.id, { headSha: pr.headSha, baseSha: pr.baseSha, baseRef: pr.baseRef, branch: pr.headRef, attempts: 0 });
+    }
+    if (stillEligible(repo, task, item) && moved) requeue(task.id, NEW_COMMITS, { previousSha: task.headSha, sha: pr.headSha });
+  }
+
+  /**
+   * The bot's own pull request must be at a commit the bot pushed. Any other head was put there by someone with write
+   * access (a push, a committed suggestion, "Update branch"): the stored validation and review do not describe it, so
+   * the task leaves `waiting_ci` / `ready_for_merge` and that commit is validated and reviewed read-only. The branch is never overwritten.
+   */
+  function observeOwnHead(task: Task, sha: string): void {
+    const inspected = store.note.get('foreign_head', task.id) === task.headSha;
+    // the bot's own commits: every one it pushed has a publication record, every one it made has the implement run that made it
+    const ours = () => store.publications.get(task.id, 'create_draft_pr', sha) !== null || store.runsOf(task.id).some((run) => run.role === 'implement' && run.sha === sha);
+    if (sha === task.headSha || (!inspected && ours())) return;
+    const reason = `Commit ${short(sha)} was pushed to the CraftOps branch by someone else — validating and reviewing it`;
+    abort(task, reason);
+    store.note.set('foreign_head', task.id, sha);
+    store.backoffs.clear('task', task.id);
+    store.updateTask(task.id, { headSha: sha, attempts: 0 });
+    store.event({ type: 'task.foreign_commit', level: 'warn', repoId: task.repoId, taskId: task.id, actor: GITHUB, message: `#${task.number}: ${reason}`, data: { previousSha: task.headSha, sha } });
+    requeue(task.id, reason, { previousSha: task.headSha, sha });
+  }
+
+  function syncIssue(repo: Repo, found: Task | undefined, item: WorkItem, covering: WorkItem | undefined, prs: Map<number, WorkItem | null>): void {
+    const task = tracked(repo, found, item, covering, prs);
+    if (!task) return;
+    if (item.state === 'closed') return task.prNumber !== null && prs.get(task.prNumber)?.merged ? merged(task, task.prNumber) : itemClosed(task, 'Issue was closed on GitHub');
+    if (!stillEligible(repo, task, item)) return;
+
+    const setAsideFor = store.note.get('covered_by', task.id);
+    if (covering && task.prNumber === null) {
+      if (setAsideFor !== null || task.state === 'blocked') return;
+      // a maintainer's pull request for an issue we have not published anything for: stop duplicating their work
+      store.note.set('covered_by', task.id, String(covering.number));
+      const reason = `Pull request #${covering.number} already addresses this issue`;
+      // work that has not started is dropped quietly; work in progress is parked with everything it has, and a human decides
+      if (task.headSha === null && !isActive(task.state)) leave(task, 'superseded', reason);
+      else leave(task, 'blocked', `${reason} (${covering.url}) — retry to continue anyway, or cancel this task`);
+    } else if (setAsideFor !== null && !covering) {
+      store.note.set('covered_by', task.id, null);
+      // closed without merging, turned into a draft, or no longer linking the issue
+      if (task.state === 'blocked' && !prs.get(Number(setAsideFor))?.merged) store.transition(task.id, 'queued', { actor: GITHUB, reason: `Pull request #${setAsideFor} no longer covers this issue — continuing` });
+    }
+  }
+
+  /** Reads CI for tasks that wait for it, and again for tasks already marked ready: a check that fails or re-runs later takes "ready" back. */
   async function checkCi(repo: Repo): Promise<void> {
-    for (const task of store.tasksIn(repo.id)) {
-      if (task.state === 'draft_pr') {
-        // only reached after a crash between the two transitions of a publication
-        if (ctx.policy(repo.id).validation.requireCi) store.transition(task.id, 'waiting_ci', { reason: 'Waiting for CI' });
-        else store.transition(task.id, 'ready_for_merge', { reason: 'Draft PR is ready for a human to review and merge' });
-        continue;
-      }
+    const { requireCi } = ctx.policy(repo.id).validation;
+    for (const listed of store.tasksIn(repo.id)) {
+      let task = listed;
+      // only reached after a crash between the two transitions of a publication
+      if (task.state === 'draft_pr') task = store.transition(task.id, requireCi ? 'waiting_ci' : 'ready_for_merge', { reason: requireCi ? 'Waiting for CI' : 'Draft PR is ready for a human to review and merge' });
       const sha = task.headSha;
-      if (task.state !== 'waiting_ci' || sha === null) continue;
-      const ci = await github.getChecks(repo, sha);
-      store.write(() => {
-        const current = store.task(task.id);
-        if (current?.state !== 'waiting_ci' || current.headSha !== sha) return;
-        const known = store.checksOf(task.id).filter((c) => c.sha === sha && c.source === 'ci');
-        const unchanged = known.length === ci.length && ci.every((c) => known.some((k) => k.name === c.name && k.status === c.status && k.required === c.required));
-        const checks = unchanged ? known : store.setChecks(task.id, sha, 'ci', ci.map((c) => ciToCheck(c, store.iso())));
-        const relevant = ci.some((c) => c.required) ? ci.filter((c) => c.required) : ci;
-        const names = (status: string) => relevant.filter((c) => c.status === status).map((c) => c.name).join(', ');
-        const input = { actor: GITHUB, data: { sha, checkIds: checks.map((c) => c.id) } };
-        if (names('failed')) return engine.revise(current, `CI failed on ${short(sha)}: ${names('failed')}`, `CI still failing after ${current.revision} revision${current.revision === 1 ? '' : 's'}: ${names('failed')}`, input);
-        const waiting = !relevant.length ? `no checks reported yet for ${short(sha)}` : names('pending') ? `${names('pending')} still running` : !names('passed') ? 'every check was skipped' : null;
-        if (waiting === null) return void store.transition(task.id, 'ready_for_merge', { ...input, reason: `CI passed on ${short(sha)} — ready for a human to review and merge` });
-        if (current.stateReason !== `Waiting for CI: ${waiting}`) store.updateTask(task.id, { stateReason: `Waiting for CI: ${waiting}` });
-      });
+      if (sha === null || (task.state !== 'waiting_ci' && !(requireCi && task.state === 'ready_for_merge'))) continue;
+      engine.settleCi(task.id, sha, requireCi ? cleanCi(await github.getChecks(repo, sha)) : []);
     }
   }
 
@@ -134,11 +189,13 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
       const syncedAt = store.iso();
       bot ??= await github.botLogin();
       const items = (await github.listWorkItems(repo, repo.lastSyncedAt ? new Date(Date.parse(repo.lastSyncedAt) - SYNC_OVERLAP_MS).toISOString() : undefined)).sort((a, b) => a.number - b.number);
-      // a closed issue whose PR is not in this listing: look the PR up, so a merge is never mistaken for a plain close
       const prs = new Map<number, WorkItem | null>(items.filter((i) => i.pr).map((i) => [i.number, i]));
       const closed = new Set(items.filter((i) => !i.pr && i.state === 'closed').map((i) => i.number));
+      // pull requests this pass has to know about that the listing does not carry: never mistake a merge for a plain close
       for (const task of store.tasksIn(repo.id)) {
-        if (task.kind === 'issue' && task.prNumber !== null && closed.has(task.number) && !prs.has(task.prNumber) && !isTerminal(task.state)) prs.set(task.prNumber, await github.getWorkItem(repo, task.prNumber));
+        const own = task.kind === 'issue' && task.prNumber !== null && closed.has(task.number) && !isTerminal(task.state) ? task.prNumber : null;
+        const setAsideFor = task.state === 'blocked' || task.state === 'superseded' ? store.note.get('covered_by', task.id) : null;
+        for (const number of [own, setAsideFor === null ? null : Number(setAsideFor)]) if (number !== null && !prs.has(number)) prs.set(number, await github.getWorkItem(repo, number));
       }
 
       store.batch(() =>
@@ -147,7 +204,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
           const ownPr = new Map(tasks.filter((t) => t.kind === 'issue' && t.prNumber !== null).map((t) => [t.prNumber!, t]));
           const find = (kind: Task['kind'], number: number) => tasks.find((t) => t.kind === kind && t.number === number);
           const current = (task: Task | undefined) => (task ? store.mustTask(task.id) : undefined);
-          const linked = new Map<number, number>();
+          const covering = new Map<number, WorkItem>();
 
           // pull requests first, so a merge is seen before the issue it closes
           for (const item of items.filter((i) => i.pr)) {
@@ -157,12 +214,15 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
               if (isTerminal(task.state)) continue;
               if (item.merged) merged(task, item.number);
               else if (item.state === 'closed') leave(task, 'closed', `Pull request #${item.number} was closed without merging`);
+              else observeOwnHead(task, item.pr!.headSha);
               continue;
             }
-            if (item.state === 'open' && login(item.author) !== login(bot ?? '')) for (const issue of item.pr!.linkedIssues) linked.set(issue, item.number);
-            syncPullRequest(repo, current(find('pr_review', item.number)), item);
+            // "Fixes #N" is text anyone can write: it only counts on an open, non-draft pull request from an account with write access.
+            // The bot's own pull requests are tracked through their task instead (and must not set that task aside after a crash).
+            if (item.state === 'open' && !item.draft && !isBot(item.author) && WRITE_ACCESS.has(item.authorAssociation)) for (const issue of item.pr!.linkedIssues) covering.set(issue, item);
+            syncPullRequest(repo, current(find('pr_review', item.number)), item, prs);
           }
-          for (const item of items.filter((i) => !i.pr)) syncIssue(repo, current(find('issue', item.number)), item, linked.get(item.number), prs);
+          for (const item of items.filter((i) => !i.pr)) syncIssue(repo, current(find('issue', item.number)), item, covering.get(item.number), prs);
         }),
       );
       await checkCi(repo);

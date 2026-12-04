@@ -140,3 +140,14 @@ describe('DEFAULT_WORKFLOW_MD', () => {
     expect(DEFAULT_WORKFLOW_MD).toContain('Merge a pull request');
   });
 });
+
+describe('branches.botPrefix (L5)', () => {
+  it('rejects any prefix other than the shipped one, in the global policy and in an override', () => {
+    const issue = { path: 'branches.botPrefix', message: 'Must stay "craftops/": CraftOps only pushes branches under this prefix.' };
+    expect(parsePolicyYaml('branches:\n  botPrefix: bot/\n')).toEqual({ ok: false, issues: [issue] });
+    expect(parsePolicyYaml('branches:\n  botPrefix: ""\n')).toEqual({ ok: false, issues: [issue] });
+    expect(resolvePolicy('', 'branches:\n  botPrefix: craftops/x-\n')).toEqual({ ok: false, issues: [issue] });
+    expect(parsePolicyYaml('branches:\n  botPrefix: craftops/\n').ok).toBe(true);
+    expect(parsePolicyYaml(DEFAULT_POLICY_YAML).ok).toBe(true);
+  });
+});

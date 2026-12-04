@@ -1,3 +1,10 @@
+const TASK_COLUMNS = `
+    id TEXT PRIMARY KEY, repo_id TEXT NOT NULL REFERENCES repos(id), kind TEXT NOT NULL, number INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL,
+    author TEXT NOT NULL, contributor_owned INTEGER NOT NULL, labels TEXT NOT NULL, state TEXT NOT NULL, state_reason TEXT, paused_from TEXT,
+    priority INTEGER NOT NULL, complexity TEXT, scope TEXT NOT NULL, depends_on TEXT NOT NULL, "plan" TEXT, base_ref TEXT, base_sha TEXT, branch TEXT,
+    head_sha TEXT, validated_sha TEXT, reviewed_sha TEXT, review_verdict TEXT, pr_number INTEGER, pr_url TEXT, revision INTEGER NOT NULL,
+    attempts INTEGER NOT NULL, usage TEXT NOT NULL, policy_version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, version INTEGER NOT NULL`;
+
 /** Append-only (see ../db `migrate`). Column names are the snake_case of the contract field names. */
 export const MIGRATIONS: readonly string[] = [
   `
@@ -9,12 +16,7 @@ export const MIGRATIONS: readonly string[] = [
     UNIQUE (owner, name)
   );
 
-  CREATE TABLE tasks (
-    id TEXT PRIMARY KEY, repo_id TEXT NOT NULL REFERENCES repos(id), kind TEXT NOT NULL, number INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL,
-    author TEXT NOT NULL, contributor_owned INTEGER NOT NULL, labels TEXT NOT NULL, state TEXT NOT NULL, state_reason TEXT, paused_from TEXT,
-    priority INTEGER NOT NULL, complexity TEXT, scope TEXT NOT NULL, depends_on TEXT NOT NULL, "plan" TEXT, base_ref TEXT, base_sha TEXT, branch TEXT,
-    head_sha TEXT, validated_sha TEXT, reviewed_sha TEXT, review_verdict TEXT, pr_number INTEGER, pr_url TEXT, revision INTEGER NOT NULL,
-    attempts INTEGER NOT NULL, usage TEXT NOT NULL, policy_version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, version INTEGER NOT NULL,
+  CREATE TABLE tasks (${TASK_COLUMNS},
     UNIQUE (repo_id, kind, number)
   );
   CREATE INDEX tasks_state ON tasks (state);
@@ -64,5 +66,14 @@ export const MIGRATIONS: readonly string[] = [
 
   -- kind: 'provider' (key = provider) or 'task' (key = task id); until = epoch ms
   CREATE TABLE backoffs (kind TEXT NOT NULL, "key" TEXT NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (kind, "key"));
+  `,
+  // a reopened issue or PR gets a new task row next to its finished one, so (repo, kind, number) is no longer unique
+  `
+  CREATE TABLE tasks_v2 (${TASK_COLUMNS});
+  INSERT INTO tasks_v2 SELECT * FROM tasks;
+  DROP TABLE tasks;
+  ALTER TABLE tasks_v2 RENAME TO tasks;
+  CREATE INDEX tasks_state ON tasks (state);
+  CREATE INDEX tasks_item ON tasks (repo_id, kind, number);
   `,
 ];

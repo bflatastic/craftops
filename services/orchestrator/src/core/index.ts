@@ -9,9 +9,10 @@ import { DEMO_POLICY_YAML, buildDemoSeed } from '@craftops/test-fixtures';
 import type { DemoSeed } from '@craftops/test-fixtures';
 import { migrate, openDb } from '../db';
 import { createEngine, errorText } from './engine';
+import { mergedEarly } from './pipeline';
 import type { Ctx } from './engine';
 import { MIGRATIONS } from './migrations';
-import { createReconciler } from './reconcile';
+import { INELIGIBLE, createReconciler } from './reconcile';
 import { createStore } from './store';
 import type { Core, CoreOptions } from './types';
 import { usageReport, usageSummary } from './usage';
@@ -67,11 +68,12 @@ export function createCore(opts: CoreOptions): Core {
 
   const serverStatus = (): ServerStatus => {
     const { concurrency } = policy(null);
-    const running = store.runningRuns();
-    const validationActive = running.filter((r) => r.role === 'validate').length;
+    // a cancelled run whose worker is still exiting keeps its slot
+    const holding = engine.occupied();
+    const validationActive = holding.filter((r) => r.role === 'validate').length;
     return {
       version: opts.version, mode: opts.mode, paused: paused(), pausedReason: paused() ? store.meta.get('paused_reason') || null : null, startedAt, policyVersion: policyVersion(),
-      slots: { aiLimit: concurrency.global, aiActive: running.length - validationActive, validationLimit: concurrency.validation, validationActive },
+      slots: { aiLimit: concurrency.global, aiActive: holding.length - validationActive, validationLimit: concurrency.validation, validationActive },
     };
   };
   const serverChanged = () => store.changed({ entity: 'server', data: serverStatus() });
@@ -104,6 +106,7 @@ export function createCore(opts: CoreOptions): Core {
   if (opts.mode === 'demo' && !store.repos().length && !store.taskCount()) loadDemoSeed(opts.ports.demoSeed ?? buildDemoSeed(now()));
   // whatever was running when the previous process ended has no worker any more
   engine.recover(true);
+  engine.replay();
 
   /* ───── policy API ───── */
   function policyDocument(repoId: string | null): PolicyDocument {
@@ -147,7 +150,10 @@ export function createCore(opts: CoreOptions): Core {
         return null;
       case 'retry':
         if (task.state !== 'failed' && task.state !== 'blocked') return `Only failed or blocked tasks can be retried; this task is ${words(task.state)}`;
-        // a fresh attempt budget and no leftover backoff, or the scheduler would park it again at once
+        // parked by reconciliation, which also releases it: a retry must not put ineligible work back in the queue
+        if (task.stateReason?.startsWith(INELIGIBLE)) return `${task.stateReason}. It continues by itself once that changes.`;
+        // a fresh attempt budget and no leftover backoff, or the scheduler would park it again at once.
+        // An issue that never got a scope is triaged first: the scheduler sends it there from the queue.
         store.backoffs.clear('task', task.id);
         store.transition(task.id, 'queued', { actor, reason: `Retry requested by ${actor.id}`, patch: { attempts: 0 } });
         return null;
@@ -246,7 +252,10 @@ export function createCore(opts: CoreOptions): Core {
       const stale = (sha: string | null) => sha !== null && sha !== task.headSha;
       const blockedBy =
         task.state === 'waiting_scope_lock' ? store.locks().filter((l) => l.taskId !== id && l.repoId === task.repoId && scopesOverlap(task.scope, l.paths)).map((l) => l.taskId)
-        : task.state === 'waiting_dependency' ? task.dependsOn.filter((dep) => store.task(dep)?.state !== 'completed')
+        : task.state === 'waiting_dependency' ? task.dependsOn.filter((dep) => {
+            const on = store.task(dep);
+            return on !== null && on.state !== 'completed' && !mergedEarly(on);
+          })
         : [];
       return {
         task, timeline: store.events({ taskId: id, limit: TIMELINE_EVENTS }).reverse(), runs: store.runsOf(id), checks: store.checksOf(id), findings: store.findingsOf(id),
@@ -261,6 +270,7 @@ export function createCore(opts: CoreOptions): Core {
         store.meta.set('paused_reason', reason ?? '');
         // the kill switch: runs end now, their tasks stay where they are and are dispatched again on resume
         if (next) engine.cancelRuns('Automation was paused');
+        else engine.replay();
         store.event({ type: next ? 'server.paused' : 'server.resumed', level: next ? 'warn' : 'info', actor, message: next ? `Automation paused by ${actor.id}${reason ? `: ${reason}` : ''}` : `Automation resumed by ${actor.id}`, data: { reason } });
         serverChanged();
       });

@@ -84,6 +84,13 @@ export interface TransitionInput {
   data?: Record<string, unknown>;
 }
 
+/**
+ * item_closed: the tracked issue or PR was seen closed (so seeing it open again is a reopen).
+ * covered_by: number of the maintainer PR this task was set aside for.
+ * foreign_head: a commit on the bot's branch that CraftOps did not make; it is inspected read-only, never built on.
+ */
+export type TaskNote = 'item_closed' | 'covered_by' | 'foreign_head';
+
 export type Store = ReturnType<typeof createStore>;
 
 export function createStore(db: Db, now: () => number) {
@@ -101,10 +108,19 @@ export function createStore(db: Db, now: () => number) {
   const meta = {
     get: (key: string): string | null => ((sql('SELECT "value" FROM meta WHERE "key" = ?').get(key) as { value: string } | undefined)?.value ?? null),
     set: (key: string, value: string) => void sql('INSERT INTO meta ("key", "value") VALUES (?, ?) ON CONFLICT("key") DO UPDATE SET "value" = excluded."value"').run(key, value),
+    delete: (key: string) => void sql('DELETE FROM meta WHERE "key" = ?').run(key),
+  };
+  /** Facts about one task that the task contract has no field for. */
+  const note = {
+    get: (kind: TaskNote, taskId: string): string | null => meta.get(`${kind}:${taskId}`),
+    set: (kind: TaskNote, taskId: string, value: string | null) => (value === null ? meta.delete(`${kind}:${taskId}`) : meta.set(`${kind}:${taskId}`, value)),
   };
 
   /* ───── change feed ───── */
-  let seq = Number(meta.get('seq') ?? 0);
+  // a new process starts a new feed: every client that was connected to the previous one refetches the snapshot
+  const bootSeq = Number(meta.get('seq') ?? 0) + 1;
+  let seq = bootSeq;
+  meta.set('seq', String(seq));
   let pending: Change[] = [];
   let depth = 0;
   let batching = 0;
@@ -163,9 +179,10 @@ export function createStore(db: Db, now: () => number) {
     derived: (_changes: Change[]): Change[] => [],
     seq: () => seq,
     since(after: number): ChangeBatch[] | null {
+      if (after < bootSeq || after > seq) return null;
       if (after === seq) return [];
       const oldest = batches[0];
-      if (after > seq || !oldest || after < oldest.seq - 1) return null;
+      if (!oldest || after < oldest.seq - 1) return null;
       return batches.filter((b) => b.seq > after);
     },
     subscribe(listener: (batch: ChangeBatch) => void): () => void {
@@ -184,6 +201,7 @@ export function createStore(db: Db, now: () => number) {
   function events(query: Partial<EventQuery> & { limit: number }): ActivityEvent[] {
     const filters: Array<[string, SQLInputValue | undefined]> = [
       ['seq < ?', query.before], ['task_id = ?', query.taskId], ['repo_id = ?', query.repoId], ['type = ?', query.type], ['level = ?', query.level],
+      ['correlation_id = ?', query.correlationId], ['instr(type, ?) = 1', query.typePrefix],
     ];
     const active = filters.filter(([, value]) => value !== undefined);
     const where = active.length ? `WHERE ${active.map(([clause]) => clause).join(' AND ')}` : '';
@@ -299,7 +317,8 @@ export function createStore(db: Db, now: () => number) {
       void sql("INSERT OR IGNORE INTO publications (task_id, operation, head_sha, status, created_at) VALUES (?, ?, ?, 'pending', ?)").run(taskId, operation, headSha, iso()),
     done: (taskId: string, operation: string, headSha: string, pr: { number: number; url: string } | null) =>
       void sql("UPDATE publications SET status = 'done', pr_number = ?, pr_url = ? WHERE task_id = ? AND operation = ? AND head_sha = ?").run(pr?.number ?? null, pr?.url ?? null, taskId, operation, headSha),
-    pending: () => (sql("SELECT * FROM publications WHERE status = 'pending'").all() as Row[]).map((row) => publicationOf(row)!),
+    drop: (taskId: string, operation: string, headSha: string) => void sql('DELETE FROM publications WHERE task_id = ? AND operation = ? AND head_sha = ?').run(taskId, operation, headSha),
+    pending: (operation: string) => (sql("SELECT * FROM publications WHERE status = 'pending' AND operation = ?").all(operation) as Row[]).map((row) => publicationOf(row)!),
   };
 
   /* ───── backoffs ───── */
@@ -329,7 +348,7 @@ export function createStore(db: Db, now: () => number) {
   };
 
   return {
-    db, sql, iso, meta, write, batch, feed, changed,
+    db, sql, iso, meta, note, write, batch, feed, changed,
     event: (input: EventInput): ActivityEvent => write(() => addEvent(input)),
     events,
     task, mustTask, updateTask, transition,
@@ -337,7 +356,10 @@ export function createStore(db: Db, now: () => number) {
     tasks: (): Task[] => select(T.tasks, 'ORDER BY created_at, id'),
     recentlyFinishedTasks: (limit: number): Task[] => select(T.tasks, "WHERE state IN ('completed', 'cancelled', 'superseded', 'closed') ORDER BY updated_at DESC LIMIT ?", limit),
     openTasks: (): Task[] => select(T.tasks, "WHERE state NOT IN ('completed', 'cancelled', 'superseded', 'closed') ORDER BY created_at, id"),
-    tasksIn: (repoId: string): Task[] => select(T.tasks, 'WHERE repo_id = ?', repoId),
+    /** One task per issue or PR: the newest row (a reopened item leaves its finished task behind). */
+    tasksIn: (repoId: string): Task[] =>
+      select(T.tasks, 'AS t WHERE repo_id = ? AND rowid = (SELECT MAX(rowid) FROM tasks WHERE repo_id = t.repo_id AND kind = t.kind AND number = t.number) ORDER BY created_at, id', repoId),
+    tasksOfItem: (repoId: string, kind: Task['kind'], number: number): number => (sql('SELECT COUNT(*) AS n FROM tasks WHERE repo_id = ? AND kind = ? AND number = ?').get(repoId, kind, number) as { n: number }).n,
     tasksInState: (state: TaskState): Task[] => select(T.tasks, 'WHERE state = ?', state),
     taskCount: (): number => (sql('SELECT COUNT(*) AS n FROM tasks').get() as { n: number }).n,
 

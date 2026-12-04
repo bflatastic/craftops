@@ -122,6 +122,9 @@ describe('fake workspace', () => {
     const input = { taskId: 't1', repo: REPO, cloneUrl: 'u', authHeader: null, baseRef: 'main', branch: 'craftops/issue-3-x' };
     const opened = await ws.prepare(input);
     expect(opened.headSha).toBe(opened.baseSha);
+    // like git: nothing to commit until something edits the worktree
+    expect(await ws.commitAll(opened.path, 'feat: nothing')).toBeNull();
+    ws.edit(opened.path);
     const commit = await ws.commitAll(opened.path, 'feat: x');
     expect(commit!.sha).not.toBe(opened.baseSha);
     expect(await ws.prepare(input)).toEqual({ ...opened, headSha: commit!.sha });
@@ -207,5 +210,43 @@ describe.each<[string, (now: number) => DemoSeed]>([['tiny', tinyDemoSeed], ['fu
     for (const taskId of Object.keys(seed.artifacts)) expect(tasks.has(taskId), taskId).toBe(true);
     for (const event of seed.events) if (event.taskId !== null) expect(tasks.has(event.taskId), event.taskId).toBe(true);
     for (const lock of seed.locks) expect(isTerminal(tasks.get(lock.taskId)!.state), `lock of ${lock.taskId}`).toBe(false);
+  });
+});
+
+describe('fakes work together like the real parts', () => {
+  it('starts automatic CI for the head of a pull request, and again when the head moves', async () => {
+    let time = 0;
+    const gh = createFakeGitHub({ repos: [REPO], now: () => time, autoCi: { names: ['build'], passAfterMs: 100 } });
+    const pr = gh.addPr(REPO, { title: 'Fix' });
+    const status = async (sha: string) => (await gh.getChecks(REPO, sha)).map((c) => c.status);
+    expect(await status(pr.pr!.headSha)).toEqual(['pending']);
+    time = 100;
+    expect(await status(pr.pr!.headSha)).toEqual(['passed']);
+    const moved = gh.movePrHead(REPO, pr.number);
+    expect(await status(moved)).toEqual(['pending']);
+    // a commit nobody pushed has no CI, and neither has anything without autoCi
+    expect(await status('unknown')).toEqual([]);
+    const plain = createFakeGitHub({ repos: [REPO] });
+    expect(await plain.getChecks(REPO, plain.addPr(REPO, { title: 'Fix' }).pr!.headSha)).toEqual([]);
+  });
+
+  it('leaves edits in the worktree only after a run that may write and succeeded', async () => {
+    const ws = createFakeWorkspace();
+    const opened = await ws.prepare({ taskId: 't1', repo: REPO, cloneUrl: 'u', authHeader: null, baseRef: 'main', branch: 'craftops/issue-3-x' });
+    const adapter = createFakeAdapter('mock', { implement: [{ fail: { failureClass: 'timeout' } }, {}] }, ws);
+    const run = (over: Partial<AgentRunRequest>) => adapter.run({ ...request('implement'), cwd: opened.path, ...over }, context().ctx);
+
+    // the first run fails, the second may not write
+    await run({ readOnly: false });
+    await run({ readOnly: true });
+    expect(ws.task('t1')!.dirty).toBe(false);
+    expect(await ws.commitAll(opened.path, 'nothing')).toBeNull();
+    await run({ readOnly: false });
+    expect(ws.task('t1')!.dirty).toBe(true);
+    expect(await ws.commitAll(opened.path, 'feat: x')).not.toBeNull();
+    // a forced checkout of another commit throws uncommitted edits away
+    ws.edit(opened.path);
+    await ws.prepare({ taskId: 't1', repo: REPO, cloneUrl: 'u', authHeader: null, baseRef: 'main', branch: 'x', checkoutSha: 'abc1234' });
+    expect(ws.task('t1')).toMatchObject({ headSha: 'abc1234', dirty: false });
   });
 });

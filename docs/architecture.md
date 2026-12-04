@@ -37,32 +37,36 @@ CraftOps is one long-running service (the **orchestrator**) plus thin clients. T
 discovered → triaged → queued → planning → implementing → validating → reviewing ─┬─▶ draft_pr → waiting_ci → ready_for_merge → completed
                                                               ▲            │       │                                   (only after a human merge is observed)
                                                               └─ revising ◀┘ (bounded, default 2)
-pr_review tasks:  queued → validating (read-only) → reviewing → ready_for_merge | changes_requested
+pr_review tasks:  queued → validating (read-only) → reviewing → waiting_ci → ready_for_merge | changes_requested
+                  (waiting_ci only when the rules require CI; a failed required check keeps the task there, named)
 side states:      waiting_dependency · waiting_scope_lock · rate_limited · paused · blocked · failed · cancelled · superseded · closed
 ```
 
 - The legal edges live in `packages/contracts/src/task.ts` (`canTransition`). One store function performs every transition and writes the audit event in the same transaction.
-- Each stage consumes exactly one **run**. A run is claimed in an `IMMEDIATE` SQLite transaction that re-checks slot limits and scope locks, so the concurrency limit is transactional, not advisory.
+- Each stage consumes exactly one **run**. A run is claimed in an `IMMEDIATE` SQLite transaction that re-checks slot limits and scope locks, so the concurrency limit is transactional, not advisory. A stopped run keeps its slot until its worker process has exited, or for 8 seconds at most.
 - Runs heartbeat. A run whose lease goes stale is marked `lease_lost`; its task stays in its stage and is re-dispatched. Results carry a **fencing token** and are discarded if the run was superseded.
 - Scope locks (path prefixes) are held from first claim until the task leaves the pipeline — including while its draft PR awaits merge — so overlapping work waits instead of colliding. Worktree separation alone is not treated as conflict prevention: the actual changed files are checked after implementation.
-- Publication is a control-plane step, never a worker capability: gate → record intent (`pending`, unique per task + head SHA) → push bot branch → find-or-create draft PR → record `done`. A crash anywhere in that sequence is reconciled on restart without a second PR.
+- Two tasks that each wait for files the other holds are detected (pairwise): the lower-priority one is parked `blocked` with both named.
+- Publication is a control-plane step, never a worker capability: gate → record intent (unique per task + head SHA) → push bot branch → find-or-create draft PR by branch → record `done`. A crash anywhere in that sequence leaves the task in `reviewing`; it runs again and finds the branch or the PR that already exists, so there is no second PR. Review comments record a `pending` intent that is replayed at startup and on resume, and the comment is found by its marker before posting, so there is no second comment either.
+- A closed issue or PR that is reopened is admitted again as a new task (`…-r2`, issues on a new branch `…-r2`). Cancelled tasks and triage duplicates stay finished. An item that stops matching the rules is parked and continues by itself when it matches again.
 
 ## Scheduling rules
 
 - Default **2** concurrent AI runs globally, counting triage and review. Per-repo and per-provider caps are optional. Deterministic validation has its own limit.
-- Budgets (per task, daily, monthly) are enforced by the scheduler: at the cap, no new AI run starts.
-- A rate-limited or unavailable provider backs off on its own; other providers and tasks continue.
+- Budgets (per task, daily, monthly) are enforced by the scheduler: at the cap, no new AI run starts. A run that is cancelled or loses its lease is still charged what its provider last reported. Codex cost comes from the price table in `CRAFTOPS_CODEX_PRICES` ([providers.md](providers.md)).
+- A rate-limited or unavailable provider backs off on its own, never longer than `retries.backoffMaxSeconds` whatever the provider suggests; other providers and tasks continue.
 - Models never schedule, poll, or read status. They are used for triage, implementation and review only.
 
 ## Realtime
 
 - `GET /snapshot` is authoritative. The WebSocket sends `change` batches with a strictly increasing `seq`.
-- A client that sees a gap discards its copy and refetches the snapshot. After a server restart every client resyncs.
+- A client that sees a gap discards its copy and refetches the snapshot. After a server restart every client resyncs: `seq` restarts above every value the previous process issued, and a position from before the restart is answered with "refetch".
+- The live log of a running task is kept in memory (last 500 lines) and saved with the task every 3 seconds while lines arrive, so it survives a reconnect and, up to the last save, a crash.
 - The device token travels in the first WebSocket frame, never in a URL.
 
 ## Demo mode
 
-Demo mode is the same core, scheduler, gate and pipeline running on fake ports and seeded fictional data (`packages/test-fixtures`). It is the default; live mode requires explicit configuration and starts paused.
+Demo mode is the same core, scheduler, gate and pipeline running on fake ports and seeded fictional data (`packages/test-fixtures`). It is the default; live mode requires explicit configuration and stays paused until you start it from an app. That choice is stored and survives restarts; the startup banner prints the actual state.
 
 ## Relation to OpenAI Symphony
 

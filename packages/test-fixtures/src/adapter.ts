@@ -1,5 +1,6 @@
 import { ZERO_USAGE } from '@craftops/contracts';
 import type { AgentAdapter, AgentRunRequest, AgentRunResult, FailureClass, ImplementOutput, Provider, ReviewOutput, TriageOutput, Usage } from '@craftops/contracts';
+import type { FakeWorkspace } from './workspace';
 
 type Role = AgentRunRequest['role'];
 
@@ -65,7 +66,8 @@ const sleep = (ms: number, signal: AbortSignal | null): Promise<boolean> =>
   });
 const aborted = (signal: AbortSignal): Promise<true> => new Promise((resolve) => (signal.aborted ? resolve(true) : signal.addEventListener('abort', () => resolve(true), { once: true })));
 
-export function createFakeAdapter(provider: Provider, script: FakeScript = {}): FakeAdapter {
+/** With a fake `workspace`, a run that may write and succeeds leaves edits in its worktree, as a real agent does. */
+export function createFakeAdapter(provider: Provider, script: FakeScript = {}, workspace?: Pick<FakeWorkspace, 'edit'>): FakeAdapter {
   const counts: Partial<Record<Role, number>> = {};
   let sessions = 0;
   const adapter: FakeAdapter = {
@@ -105,6 +107,7 @@ export function createFakeAdapter(provider: Provider, script: FakeScript = {}): 
           return { status: failureClass === 'timeout' ? 'timeout' : 'failed', failureClass, failureDetail: detail ?? `Simulated ${failureClass}`, retryAfterMs: retryAfterMs ?? null, output: null, usage, sessionRef };
         }
         await step.effect?.(req);
+        if (!req.readOnly && req.cwd !== null) workspace?.edit(req.cwd);
         const output = typeof step.output === 'function' ? (step.output as (r: AgentRunRequest) => unknown)(req) : (step.output ?? defaultOutput(req));
         return { status: 'succeeded', failureClass: null, failureDetail: null, retryAfterMs: null, output, usage, sessionRef };
       } finally {

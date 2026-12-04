@@ -3,7 +3,7 @@ import { AI_ROLES, ROLE_OUTPUT, ZERO_USAGE, addUsage, canTransition } from '@cra
 import type { AgentRole, AgentRunRequest, AgentRunResult, FailureClass, Policy, Run, SchedulerDecision, SchedulerInput, Task, Usage } from '@craftops/contracts';
 import { backoffMs, planDispatch, scopesOverlap } from '@craftops/scheduler';
 import { redactSecrets } from '@craftops/worker';
-import { createPipeline } from './pipeline';
+import { createPipeline, mergedEarly } from './pipeline';
 import { outputSchema } from './prompts';
 import type { RoleOutput } from './pipeline';
 import type { Store, TransitionInput } from './store';
@@ -35,13 +35,23 @@ interface LiveRun {
   controller: AbortController;
   /** true when the control plane ended the run itself (pause, cancel, new commits) */
   cancelled: boolean;
+  /** when its worker was told to stop; until the worker is gone it still occupies its slot */
+  stoppedAt: number | null;
+  /** latest cumulative usage the provider streamed */
+  usage: Usage | null;
   reasoningEffort: StartDecision['reasoningEffort'];
   lastTouch: number;
 }
 
 /** A stage failure with its class; anything else thrown by a stage counts as `provider_error`. */
 export class RunFailure extends Error {
-  constructor(readonly failureClass: FailureClass, detail: string, readonly result: AgentRunResult | null = null) {
+  constructor(
+    readonly failureClass: FailureClass,
+    detail: string,
+    readonly result: AgentRunResult | null = null,
+    /** who asked us to slow down, when it was not the run's own provider */
+    readonly limiter: { who: string; retryAfterMs: number } | null = null,
+  ) {
     super(detail);
   }
 }
@@ -49,14 +59,27 @@ export class RunFailure extends Error {
 class Superseded extends Error {}
 
 const HEARTBEAT_MS = 5_000;
-/** An aborted agent process can outlive its abort by a few seconds; nothing else may use its worktree until then. */
+/** An aborted agent process can outlive its abort by a few seconds: until then it keeps its slot and nothing else may use its worktree. */
 const WORKER_EXIT_GRACE_MS = 8_000;
 const LOG_TAIL_LINES = 500;
+/** how often the tail of a streaming run is written to disk, so a crash keeps recent diagnostics */
+const LOG_SAVE_MS = 3_000;
+/** longest single string of model output that is stored or published */
+const MAX_FIELD = 8_000;
+const COUNTERS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'costUsd'] as const;
 const isAi = (role: AgentRole) => (AI_ROLES as readonly AgentRole[]).includes(role);
 const hasUsage = (u: Usage) => u.costUsd > 0 || u.inputTokens > 0 || u.outputTokens > 0;
+const combine = (a: Usage, b: Usage, fn: (x: number, y: number) => number): Usage => ({ ...a, ...Object.fromEntries(COUNTERS.map((key) => [key, fn(a[key], b[key])])), estimated: a.estimated || b.estimated });
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+const clock = (ms: number) => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
 export const errorText = (error: unknown) => redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 500);
-export const outcome = (result: AgentRunResult | null): Partial<Run> => (result ? { usage: result.usage, sessionRef: result.sessionRef } : {});
+/** set by `services/worker` when something that ran in a worktree changed its `.git` entry */
+const isTampered = (error: unknown) => error instanceof Error && error.name === 'WorktreeTamperedError';
+/** GitHub's "slow down": the wait it asks for travels on the error */
+const retryHint = (error: unknown): number | null => {
+  const hint = (error as { retryAfterMs?: unknown } | null)?.retryAfterMs;
+  return typeof hint === 'number' && hint >= 0 ? hint : null;
+};
 
 export type Engine = ReturnType<typeof createEngine>;
 
@@ -68,8 +91,9 @@ export function createEngine(ctx: Ctx) {
   /** tasks whose stateReason is a scheduler explanation, cleared when they start */
   const explained = new Set<string>();
   const inflight = new Set<Promise<unknown>>();
-  const tails = new Map<string, string[]>();
+  const tails = new Map<string, { lines: string[]; savedAt: number }>();
   const logListeners = new Set<(taskId: string, runId: string, lines: string[]) => void>();
+  const secrets = (ctx.opts.secrets ?? []).filter((secret) => secret.length >= 8);
   let heartbeat: NodeJS.Timeout | null = null;
   let stopped = false;
 
@@ -85,12 +109,24 @@ export function createEngine(ctx: Ctx) {
     while (inflight.size) await Promise.all(inflight);
   }
 
+  /** Every string a model wrote passes through here before anything is stored or published: no secrets, bounded size. */
+  const scrub = <V>(value: V): V =>
+    (typeof value === 'string' ? redactSecrets(value, secrets).slice(0, MAX_FIELD)
+      : Array.isArray(value) ? value.slice(0, 100).map(scrub)
+      : value !== null && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, scrub(inner)]))
+      : value) as V;
+
   function log(run: Run, line: string): void {
-    const clean = redactSecrets(line);
-    const tail = tails.get(run.taskId) ?? [];
-    tail.push(clean);
-    if (tail.length > LOG_TAIL_LINES) tail.splice(0, tail.length - LOG_TAIL_LINES);
+    if (stopped) return;
+    const clean = redactSecrets(line, secrets);
+    const tail = tails.get(run.taskId) ?? { lines: [], savedAt: ctx.now() };
+    tail.lines.push(clean);
+    if (tail.lines.length > LOG_TAIL_LINES) tail.lines.splice(0, tail.lines.length - LOG_TAIL_LINES);
     tails.set(run.taskId, tail);
+    if (ctx.now() - tail.savedAt >= LOG_SAVE_MS) {
+      tail.savedAt = ctx.now();
+      store.setArtifact(run.taskId, { logTail: tail.lines });
+    }
     for (const listener of logListeners) {
       try {
         listener(run.taskId, run.id, [clean]);
@@ -114,25 +150,80 @@ export function createEngine(ctx: Ctx) {
     if (withBackoff) store.backoffs.set('task', task.id, ctx.now() + backoffMs(attempts, backoffBaseSeconds, backoffMaxSeconds));
   }
 
+  /** The head is a commit someone else pushed to the bot's branch: it is inspected, never built on. */
+  const foreignHead = (task: Task) => task.headSha !== null && store.note.get('foreign_head', task.id) === task.headSha;
+
   /** Sends work back to the implementer while the revision budget lasts, otherwise parks it for a human. */
   function revise(task: Task, reason: string, exhausted: string, input: TransitionInput = {}): void {
-    if (task.revision < ctx.policy(task.repoId).review.maxRevisions) store.transition(task.id, 'revising', { ...input, reason, patch: { ...input.patch, revision: task.revision + 1 } });
-    else store.transition(task.id, 'blocked', { ...input, reason: exhausted });
+    if (foreignHead(task)) return void store.transition(task.id, 'blocked', { ...input, reason: `${reason}. CraftOps did not make this commit, so it will not change it — needs a human` });
+    if (task.revision >= ctx.policy(task.repoId).review.maxRevisions) return void store.transition(task.id, 'blocked', { ...input, reason: exhausted });
+    // from a state with no edge to `revising` the task re-enters through the queue and the implementer finds the open problems there
+    store.transition(task.id, canTransition(task.state, 'revising') ? 'revising' : 'queued', { ...input, reason, patch: { ...input.patch, revision: task.revision + 1 } });
   }
 
-  const holdsLease = (run: Run) => {
-    const current = store.run(run.id);
-    return current?.status === 'running' && current.fencingToken === run.fencingToken;
+  /** Waits out a rate limit without spending an attempt. The hint is the limiter's own; policy bounds it. */
+  function slowDown(task: Task, who: string, hintMs: number, run: Run | null, kind: 'quota is used up' | 'is rate limited' = 'is rate limited'): number {
+    const { backoffBaseSeconds, backoffMaxSeconds } = ctx.policy(task.repoId).retries;
+    // consecutive limits back off further each time; a success resets the count
+    const strikes = Number(store.meta.get(`strikes:${who}`) ?? 0) + 1;
+    store.meta.set(`strikes:${who}`, String(strikes));
+    const until = ctx.now() + Math.min(Math.max(hintMs, backoffMs(strikes, backoffBaseSeconds, backoffMaxSeconds)), backoffMaxSeconds * 1000);
+    store.backoffs.set('task', task.id, until);
+    const reason = `${who} ${kind}; retrying after ${clock(until)}`;
+    store.event({ type: 'rate_limit.backoff', level: 'warn', repoId: task.repoId, taskId: task.id, runId: run?.id ?? null, message: `#${task.number}: ${reason}`, data: { who, retryAfterMs: hintMs, until } });
+    // only work with nothing to lose goes back through the queue; a later stage waits in place
+    if (run?.stage === 'planning' && canTransition(task.state, 'rate_limited')) store.transition(task.id, 'rate_limited', { reason, runId: run.id });
+    else store.updateTask(task.id, { stateReason: reason });
+    return until;
+  }
+
+  /** Nothing from a worktree whose `.git` entry was changed by the code that ran in it is trusted. */
+  function quarantine(task: Task, runId: string | null): void {
+    store.event({ type: 'security.worktree_tampered', level: 'error', repoId: task.repoId, taskId: task.id, runId, message: `#${task.number}: something that ran in the checkout changed its git metadata. The change was discarded, the task is parked and nothing from that run is published.` });
+    if (canTransition(task.state, 'blocked')) store.transition(task.id, 'blocked', { runId, reason: 'The agent changed git metadata in its checkout; the change was discarded — needs human review' });
+  }
+
+  /** A control-plane step (publishing, reading CI) failed outside a run. */
+  function stepFailed(taskId: string, what: string, error: unknown): void {
+    store.write(() => {
+      const task = store.task(taskId);
+      if (!task) return;
+      if (isTampered(error)) return quarantine(task, null);
+      const hint = retryHint(error);
+      if (hint !== null) return void slowDown(task, 'GitHub', hint, null);
+      store.event({ type: 'publication.failed', level: 'error', repoId: task.repoId, taskId, message: `${what} failed for #${task.number}: ${errorText(error)}` });
+      consumeAttempt(task, `${what} failed: ${errorText(error)}`, true);
+    });
+  }
+
+  /* ───── run endings and usage ───── */
+
+  const charge = (taskId: string, usage: Usage) => {
+    const task = store.task(taskId);
+    if (task && hasUsage(usage)) store.updateTask(taskId, { usage: addUsage(task.usage, usage) });
   };
 
-  /** A result arrived for a run that no longer holds its lease: nothing is applied, but spend is still accounted. */
+  /**
+   * The only way a run row leaves `running`: under its lease, and with its usage booked to the task in the same step,
+   * however it ended. The figure is the provider's final one or the last snapshot it streamed, whichever is larger.
+   */
+  function endRun(run: Run, patch: Partial<Run>, result: AgentRunResult | null = null): Run | null {
+    const seen = live.get(run.id)?.usage ?? store.run(run.id)?.usage ?? ZERO_USAGE;
+    const done = store.casRun(run, { endedAt: store.iso(), ...(result && { sessionRef: result.sessionRef }), ...patch, usage: combine(result?.usage ?? ZERO_USAGE, seen, Math.max) });
+    if (done) charge(done.taskId, done.usage);
+    return done;
+  }
+
+  /** A result arrived for a run that no longer holds its lease: nothing is applied, but what it spent beyond the booked figure is still accounted. */
   function discard(run: Run, result: AgentRunResult | null): void {
     store.write(() => {
       const current = store.run(run.id);
-      if (current && result && hasUsage(result.usage) && !hasUsage(current.usage)) {
-        store.saveRun({ ...current, usage: result.usage });
-        const task = store.task(run.taskId);
-        if (task) store.updateTask(task.id, { usage: addUsage(task.usage, result.usage) });
+      if (current && result) {
+        const extra = combine(result.usage, current.usage, (now, booked) => Math.max(0, now - booked));
+        if (hasUsage(extra)) {
+          store.saveRun({ ...current, usage: combine(result.usage, current.usage, Math.max) });
+          charge(run.taskId, extra);
+        }
       }
       if (!live.get(run.id)?.cancelled) {
         store.event({ type: 'run.discarded', level: 'warn', repoId: run.repoId, taskId: run.taskId, runId: run.id, message: `Late result from a superseded ${run.role} run was discarded`, data: { fencingToken: run.fencingToken } });
@@ -143,15 +234,14 @@ export function createEngine(ctx: Ctx) {
   /** Ends a run as succeeded and applies its results in one transaction, only while the run still holds its lease. */
   function complete(run: Run, patch: Partial<Run>, apply: (task: Task) => void, result: AgentRunResult | null = null): boolean {
     return store.write(() => {
-      const done = store.casRun(run, { status: 'succeeded', endedAt: store.iso(), ...outcome(result), ...patch });
+      const done = endRun(run, { status: 'succeeded', ...patch }, result);
       if (!done) {
         discard(run, result);
         return false;
       }
-      if (done.provider !== 'none' && store.meta.get(`strikes:${done.provider}`) !== null) store.meta.set(`strikes:${done.provider}`, '0');
-      const task = store.updateTask(run.taskId, { usage: addUsage(store.mustTask(run.taskId).usage, done.usage) });
+      if (done.provider !== 'none' && store.meta.get(`strikes:${capital(done.provider)}`) !== null) store.meta.set(`strikes:${capital(done.provider)}`, '0');
       store.event({ type: 'run.finished', repoId: run.repoId, taskId: run.taskId, runId: run.id, actor: { kind: 'agent', id: run.provider }, message: `${capital(run.role)} run finished`, data: { sha: done.sha, costUsd: done.usage.costUsd } });
-      apply(task);
+      apply(store.mustTask(run.taskId));
       return true;
     });
   }
@@ -159,31 +249,25 @@ export function createEngine(ctx: Ctx) {
   /** A mid-run write (not the final one): refused once the lease is gone. */
   function step<R>(run: Run, fn: () => R): R {
     return store.write(() => {
-      if (!holdsLease(run)) throw new Superseded();
+      const current = store.run(run.id);
+      if (current?.status !== 'running' || current.fencingToken !== run.fencingToken) throw new Superseded();
       return fn();
     });
   }
 
-  function failRun(run: Run, failureClass: FailureClass, detail: string, result: AgentRunResult | null): void {
+  function failRun(run: Run, failure: RunFailure): void {
+    const { failureClass, result, limiter } = failure;
+    const detail = errorText(failure);
     store.write(() => {
       const status = failureClass === 'timeout' ? 'timeout' : failureClass === 'cancelled' ? 'cancelled' : 'failed';
-      const done = store.casRun(run, { status, failureClass, failureDetail: detail, endedAt: store.iso(), ...outcome(result) });
-      if (!done) return discard(run, result);
-      const task = store.updateTask(run.taskId, { usage: addUsage(store.mustTask(run.taskId).usage, done.usage) });
+      if (!endRun(run, { status, failureClass, failureDetail: detail }, result)) return discard(run, result);
+      const task = store.mustTask(run.taskId);
       store.event({ type: 'run.failed', level: 'warn', repoId: run.repoId, taskId: run.taskId, runId: run.id, message: `${capital(run.role)} run failed (${failureClass}): ${detail}`, data: { failureClass } });
 
-      if (failureClass === 'rate_limit' || failureClass === 'quota') {
-        const { backoffBaseSeconds, backoffMaxSeconds } = ctx.policy(task.repoId).retries;
-        // consecutive limits on a provider back off further each time; a success resets the count
-        const strikes = Number(store.meta.get(`strikes:${run.provider}`) ?? 0) + 1;
-        store.meta.set(`strikes:${run.provider}`, String(strikes));
-        const until = ctx.now() + Math.max(result?.retryAfterMs ?? 0, backoffMs(strikes, backoffBaseSeconds, backoffMaxSeconds));
-        store.backoffs.set('provider', run.provider, until);
-        store.backoffs.set('task', task.id, until);
-        const reason = `${capital(run.provider)} ${failureClass === 'quota' ? 'quota is used up' : 'is rate limited'}; retrying after ${new Date(until).toISOString().slice(11, 16)} UTC`;
-        // only work with nothing to lose goes back through the queue; a later stage waits in place
-        if (run.stage === 'planning' && canTransition(task.state, 'rate_limited')) store.transition(task.id, 'rate_limited', { reason, runId: run.id });
-        else store.updateTask(task.id, { stateReason: reason });
+      if (failureClass === 'policy') quarantine(task, run.id);
+      else if (failureClass === 'rate_limit' || failureClass === 'quota') {
+        const until = slowDown(task, limiter?.who ?? capital(run.provider), limiter?.retryAfterMs ?? result?.retryAfterMs ?? 0, run, failureClass === 'quota' ? 'quota is used up' : 'is rate limited');
+        if (!limiter) store.backoffs.set('provider', run.provider, until);
       } else if (failureClass === 'auth' || failureClass === 'budget') {
         // retrying cannot help: a human has to fix the credentials or look at a run that hit its turn or cost limit
         const reason = failureClass === 'auth' ? `${capital(run.provider)} credentials rejected — check provider settings` : `The ${run.role} run stopped at its limit (${detail}) — needs human review`;
@@ -201,13 +285,25 @@ export function createEngine(ctx: Ctx) {
     const running = live.get(run.id);
     if (!running) return;
     running.cancelled ||= cancelled;
+    running.stoppedAt ??= ctx.now();
     running.controller.abort();
     const until = ctx.now() + WORKER_EXIT_GRACE_MS;
     if ((store.backoffs.all('task')[run.taskId] ?? 0) < until) store.backoffs.set('task', run.taskId, until);
   }
 
+  /**
+   * Runs that hold a slot: every `running` row, plus runs the control plane already ended whose worker has not exited yet.
+   * The row says "cancelled" at once; the slot is only free when the process is gone, or the grace period is over.
+   */
+  function occupied(): Run[] {
+    const running = store.runningRuns();
+    const ids = new Set(running.map((r) => r.id));
+    const stopping = [...live.values()].filter((l) => l.stoppedAt !== null && !ids.has(l.run.id) && ctx.now() - l.stoppedAt < WORKER_EXIT_GRACE_MS);
+    return [...running, ...stopping.map((l) => l.run)];
+  }
+
   function cancelRun(run: Run, detail: string): void {
-    store.casRun(run, { status: 'cancelled', failureClass: 'cancelled', failureDetail: detail, endedAt: store.iso() });
+    endRun(run, { status: 'cancelled', failureClass: 'cancelled', failureDetail: detail });
     stopWorker(run, true);
   }
   /** Ends matching running runs as cancelled. No attempt is consumed and the task stays where it is. */
@@ -220,7 +316,7 @@ export function createEngine(ctx: Ctx) {
       if (!all && ctx.now() - Date.parse(run.heartbeatAt) <= staleMs) continue;
       store.write(() => {
         const detail = all ? 'The service restarted while this run was in progress' : 'The worker stopped responding';
-        if (!store.casRun(run, { status: 'failed', failureClass: 'lease_lost', failureDetail: detail, endedAt: store.iso() })) return;
+        if (!endRun(run, { status: 'failed', failureClass: 'lease_lost', failureDetail: detail })) return;
         store.event({ type: 'run.lease_lost', level: 'warn', repoId: run.repoId, taskId: run.taskId, runId: run.id, message: `${capital(run.role)} run lost its lease: ${detail}`, data: { fencingToken: run.fencingToken } });
         const task = store.task(run.taskId);
         if (task) consumeAttempt(task, detail, false, run.id);
@@ -248,10 +344,10 @@ export function createEngine(ctx: Ctx) {
       const task = store.task(d.taskId);
       if (!task || busy.has(task.id) || ctx.paused()) return null;
       if (task.state !== d.stage && !(task.state === 'queued' && canTransition('queued', d.stage))) return null;
-      const running = store.runningRuns();
-      if (running.some((r) => r.taskId === task.id)) return null;
+      const holding = occupied();
+      if (holding.some((r) => r.taskId === task.id)) return null;
       const { concurrency } = ctx.policy(null);
-      const used = running.filter((r) => isAi(r.role) === isAi(d.role)).length;
+      const used = holding.filter((r) => isAi(r.role) === isAi(d.role)).length;
       if (used >= (isAi(d.role) ? concurrency.global : concurrency.validation)) return null;
       if (d.lockPaths.length && store.locks().some((l) => l.taskId !== task.id && l.repoId === task.repoId && scopesOverlap(d.lockPaths, l.paths))) return null;
 
@@ -270,9 +366,9 @@ export function createEngine(ctx: Ctx) {
   }
 
   function launch(run: Run, reasoningEffort: StartDecision['reasoningEffort']): void {
-    const entry: LiveRun = { run, controller: new AbortController(), cancelled: false, reasoningEffort, lastTouch: -Infinity };
+    const entry: LiveRun = { run, controller: new AbortController(), cancelled: false, stoppedAt: null, usage: null, reasoningEffort, lastTouch: -Infinity };
     live.set(run.id, entry);
-    tails.set(run.taskId, []);
+    tails.set(run.taskId, { lines: [], savedAt: ctx.now() });
     heartbeat ??= setInterval(beat, HEARTBEAT_MS);
     heartbeat.unref();
     const stage: StageContext = { run, signal: entry.controller.signal, log: (line) => log(run, line) };
@@ -280,9 +376,11 @@ export function createEngine(ctx: Ctx) {
       pipeline.stages[run.role](stage)
         .catch((error) => {
           if (stopped) return;
-          if (error instanceof Superseded) discard(run, null);
-          else if (error instanceof RunFailure) failRun(run, error.failureClass, errorText(error), error.result);
-          else failRun(run, 'provider_error', errorText(error), null);
+          if (error instanceof Superseded) return discard(run, null);
+          if (error instanceof RunFailure) return failRun(run, error);
+          const hint = retryHint(error);
+          // a port (GitHub, the workspace) failed, not the agent
+          failRun(run, new RunFailure(isTampered(error) ? 'policy' : hint === null ? 'provider_error' : 'rate_limit', errorText(error), null, hint === null ? null : { who: 'GitHub', retryAfterMs: hint }));
         })
         .finally(() => {
           live.delete(run.id);
@@ -292,12 +390,12 @@ export function createEngine(ctx: Ctx) {
           }
           const tail = tails.get(run.taskId);
           tails.delete(run.taskId);
-          if (tail?.length && !stopped) store.setArtifact(run.taskId, { logTail: tail });
+          if (tail?.lines.length && !stopped) store.setArtifact(run.taskId, { logTail: tail.lines });
         }),
     );
   }
 
-  /** Calls the provider adapter for a run and returns its schema-checked answer. */
+  /** Calls the provider adapter for a run and returns its schema-checked, scrubbed answer. */
   async function agent<R extends AiRole>(
     { run, signal, log: emit }: StageContext,
     role: R,
@@ -336,10 +434,13 @@ export function createEngine(ctx: Ctx) {
           onEvent(event) {
             if (stopped) return;
             if (event.type === 'log') emit(event.line);
-            else if (event.type === 'usage') touch({ usage: event.usage });
-            else {
+            else if (event.type === 'usage') {
+              // kept in memory on every event: the row is only written once a second
+              if (entry) entry.usage = event.usage;
+              touch({ usage: event.usage });
+            } else {
               emit(`[${event.name}] ${event.summary}`);
-              touch({ lastActivity: redactSecrets(`${event.name}: ${event.summary}`).slice(0, 200) });
+              touch({ lastActivity: redactSecrets(`${event.name}: ${event.summary}`, secrets).slice(0, 200) });
             }
           },
         },
@@ -357,21 +458,21 @@ export function createEngine(ctx: Ctx) {
       const issue = parsed.error.issues[0];
       throw new RunFailure('invalid_output', `The agent's answer did not match the expected format${issue ? ` (${issue.path.join('.') || 'answer'}: ${issue.message})` : ''}`, result);
     }
-    return { output: parsed.data as RoleOutput[R], result };
+    return { output: scrub(parsed.data as RoleOutput[R]), result };
   }
 
-  const pipeline = createPipeline(ctx, { agent, complete, step, revise, consumeAttempt, busy });
+  const pipeline = createPipeline(ctx, { agent, complete, step, revise, stepFailed, foreignHead, busy });
 
   /* ───── scheduler pass ───── */
 
   function schedulerInput(): SchedulerInput {
     const tasks = store.openTasks();
     const known = new Set(tasks.map((t) => t.id));
-    // finished tasks matter only as dependencies: a cancelled one must block, not vanish
-    const dependencies = [...new Set(tasks.flatMap((t) => t.dependsOn))].filter((id) => !known.has(id)).flatMap((id) => store.task(id) ?? []);
+    // finished tasks matter only as dependencies: a cancelled one must block, not vanish. One whose pull request was merged is done.
+    const dependencies = [...new Set(tasks.flatMap((t) => t.dependsOn))].filter((id) => !known.has(id)).flatMap((id) => store.task(id) ?? []).filter((t) => !mergedEarly(t));
     const repos = store.repos();
     return {
-      now: ctx.now(), paused: ctx.paused(), tasks: [...tasks, ...dependencies], repos, activeRuns: store.runningRuns(), locks: store.locks(),
+      now: ctx.now(), paused: ctx.paused(), tasks: [...tasks, ...dependencies], repos, activeRuns: occupied(), locks: store.locks(),
       policies: Object.fromEntries(repos.map((r) => [r.id, ctx.policy(r.id)])), globalPolicy: ctx.policy(null), spend: ctx.spend(),
       providerBackoffUntil: store.backoffs.all('provider'), taskNotBefore: store.backoffs.all('task'),
     };
@@ -383,17 +484,28 @@ export function createEngine(ctx: Ctx) {
     store.batch(() => {
       recover(false);
       store.backoffs.prune();
-      for (const d of planDispatch(schedulerInput())) {
+      const input = schedulerInput();
+      const inRun = new Set(input.activeRuns.map((r) => r.taskId));
+      // a commit that already has its review needs no agent, so neither a free slot nor budget: publish it (or read its CI) right away
+      const concluding = input.paused
+        ? []
+        : store.tasksInState('reviewing').filter(
+            (t) => pipeline.reviewDone(t) && !busy.has(t.id) && !inRun.has(t.id) && input.now >= (input.taskNotBefore[t.id] ?? 0) && t.attempts < ctx.policy(t.repoId).retries.maxAttempts && store.repo(t.repoId)?.enabled,
+          );
+      for (const task of concluding) {
+        input.taskNotBefore[task.id] = Infinity;
+        track(pipeline.conclude(task.id));
+      }
+      const concluded = new Set(concluding.map((t) => t.id));
+
+      for (const d of planDispatch(input)) {
         const task = store.task(d.taskId);
-        if (!task) continue;
+        if (!task || concluded.has(task.id)) continue;
         if (d.type === 'move') {
           if (canTransition(task.state, d.to)) store.transition(task.id, d.to, { reason: d.reason, data: d.blockedByTaskIds ? { blockedByTaskIds: d.blockedByTaskIds } : {} });
         } else if (d.type === 'explain') {
           store.updateTask(task.id, { stateReason: d.reason });
           explained.add(task.id);
-        } else if (pipeline.readyToPublish(task)) {
-          // the review already passed on this commit (crash or failed publish): go straight to the gate, spend no tokens
-          track(pipeline.publish(task.id));
         } else {
           const run = claim(d);
           if (run) started.push([run, d]);
@@ -404,8 +516,12 @@ export function createEngine(ctx: Ctx) {
   }
 
   return {
-    schedule, idle, recover, cancelRuns, revise, track,
-    publish: pipeline.publish,
+    schedule, idle, recover, cancelRuns, occupied,
+    settleCi: pipeline.settleCi,
+    /** Posts review comments whose intent was recorded before the process ended. */
+    replay(): void {
+      for (const pending of store.publications.pending('comment')) track(pipeline.postReviewComment(pending.taskId));
+    },
     /** Deletes a task's worktree, after the grace period when one of its workers was just stopped. */
     removeWorkspace(taskId: string): void {
       const remove = () =>
@@ -415,7 +531,7 @@ export function createEngine(ctx: Ctx) {
       if (![...live.values()].some((l) => l.run.taskId === taskId)) return track(remove());
       setTimeout(() => void remove(), WORKER_EXIT_GRACE_MS).unref();
     },
-    liveTail: (taskId: string) => tails.get(taskId),
+    liveTail: (taskId: string) => tails.get(taskId)?.lines,
     onLog(listener: (taskId: string, runId: string, lines: string[]) => void): () => void {
       logListeners.add(listener);
       return () => void logListeners.delete(listener);

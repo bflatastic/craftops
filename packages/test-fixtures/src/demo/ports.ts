@@ -158,7 +158,7 @@ export function createDemoPorts({ speed = 1, seed = buildDemoSeed(Date.now()), n
   }
   const adapter = (provider: 'claude' | 'codex') => {
     const run = (req: AgentRunRequest) => step(provider, req);
-    return createFakeAdapter(provider, { triage: run, implement: run, review: run });
+    return createFakeAdapter(provider, { triage: run, implement: run, review: run }, workspace);
   };
 
   /* ───── simulated workspaces ───── */
