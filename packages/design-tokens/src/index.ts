@@ -154,7 +154,7 @@ export const STATE_META: Record<TaskState, StateMeta> = {
 };
 
 export const STATE_GROUPS: Array<{ id: StateMeta['group']; label: string }> = [
-  { id: 'attention', label: 'Needs attention' },
+  { id: 'attention', label: 'Blocked or failed' },
   { id: 'active', label: 'In progress' },
   { id: 'review', label: 'In review' },
   { id: 'waiting', label: 'Waiting' },
