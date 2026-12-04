@@ -64,6 +64,10 @@ export function createCore(opts: CoreOptions): Core {
     spend: () => usageSummary(store, policy(null), now()),
   };
   const engine = createEngine(ctx);
+  // a finished task's worktree is no longer needed; the branch on GitHub, if any, is left alone
+  store.feed.subscribe(({ changes }) => {
+    for (const change of changes) if (change.entity === 'task' && isTerminal(change.data.state)) engine.removeWorkspace(change.data.id);
+  });
   const reconciler = createReconciler(ctx, engine);
 
   const serverStatus = (): ServerStatus => {
@@ -170,8 +174,6 @@ export function createCore(opts: CoreOptions): Core {
         const task = store.task(id);
         return task ? act(task, action, actor) : 'Task not found';
       });
-      // the worktree of a cancelled task is no longer needed; the branch on GitHub, if any, is left alone
-      if (error === null && action.action === 'cancel') engine.removeWorkspace(id);
       return { taskId: id, ok: error === null, error };
     } catch (error) {
       return { taskId: id, ok: false, error: errorText(error) };

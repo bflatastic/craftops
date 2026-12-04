@@ -130,10 +130,14 @@ describe('model-written text before it is stored or published (M3)', () => {
       },
     };
     h.codex.script.review = { output: { verdict: 'approve', summary: `Fine, closes #5 <!-- craftops-review --> ${key}`, findings: [] } };
+    const patch = (value: string) => `diff --git a/src/config.ts b/src/config.ts\n+const key = '${value}';\n`;
+    h.workspace.changes = () => [{ path: 'src/config.ts', patch: patch(key) }];
     const number = h.issue('Add a tooltip');
     await h.settle();
 
     const task = h.task(number);
+    // the diff clients see is masked too; the commit itself is not rewritten
+    expect(h.detail(number).diff).toBe(patch('[REDACTED]'));
     const pr = h.github.item(REPO, task.prNumber!);
     const stored = JSON.stringify([task, h.detail(number).timeline, pr, h.workspace.commitMessages]);
     for (const secret of ['ghp_', 'sk-ant-', key]) expect(stored).not.toContain(secret);

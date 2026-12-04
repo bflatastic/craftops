@@ -84,9 +84,8 @@ The control plane is deterministic code; models never decide what is published. 
 ## Known limitations
 
 - The implement role's shell filter is text matching, not a sandbox. The git-dir hardening and mirror-config check are what stop its effects; use container isolation for untrusted repositories.
-- Stored diffs are not redacted, and publication is not refused when a diff matches a secret pattern.
+- The diff shown in the apps masks credentials, but the commit is not rewritten and publication is not refused when a diff matches a secret pattern.
 - A cancelled run's slot is released after 8 seconds even if its process is still exiting.
-- Worktrees are removed on cancel only; completed and closed tasks leave theirs on disk.
 - A repository whose validation leaves untracked, non-ignored files is parked by the clean-tree check.
 - Mutual scope-wait detection is pairwise.
 - Codex `maxTurns` is not enforced (the SDK has no option); its cost cap is checked at turn end and one turn can overshoot.

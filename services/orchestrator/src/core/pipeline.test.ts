@@ -66,6 +66,9 @@ describe('issue → draft PR pipeline', () => {
     h.github.merge(REPO, task.prNumber!);
     await h.settle();
     expect(h.task(number)).toMatchObject({ state: 'completed', stateReason: `Pull request #${task.prNumber} was merged` });
+    await h.core.idle();
+    // a finished task leaves no worktree behind
+    expect(h.workspace.removed).toEqual([task.id]);
 
     // the port has no merge operation, and the core never called anything beyond its narrow surface
     const allowed: Array<keyof GitHubPort> = ['botLogin', 'listRepos', 'listWorkItems', 'getWorkItem', 'getChecks', 'getPullRequestDiff', 'isBranchProtected', 'gitAccess', 'findOpenPrByHead', 'createDraftPr', 'upsertComment'];

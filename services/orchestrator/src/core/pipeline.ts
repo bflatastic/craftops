@@ -18,6 +18,8 @@ export interface Runtime {
   revise(task: Task, reason: string, exhausted: string, input?: TransitionInput): void;
   stepFailed(taskId: string, what: string, error: unknown): void;
   foreignHead(task: Task): boolean;
+  /** masks credentials in text that is stored whole, such as the diff shown to clients */
+  redact(text: string): string;
   busy: Set<string>;
 }
 
@@ -244,7 +246,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     }
 
     rt.complete(run, { sha: head }, (current) => {
-      store.setArtifact(task.id, { diff: diff.patch, changedFiles: diff.files });
+      store.setArtifact(task.id, { diff: rt.redact(diff.patch), changedFiles: diff.files });
       const paths = diff.files.map((f) => f.path);
       const patch: TaskPatch = { headSha: head, baseSha: ws.baseSha, ...(output && { plan: `${output.summary}\n\n${output.plan}`.trim() }) };
       const restricted = paths.filter((p) => matchesAny(p, policy.paths.restricted));

@@ -461,7 +461,7 @@ export function createEngine(ctx: Ctx) {
     return { output: scrub(parsed.data as RoleOutput[R]), result };
   }
 
-  const pipeline = createPipeline(ctx, { agent, complete, step, revise, stepFailed, foreignHead, busy });
+  const pipeline = createPipeline(ctx, { agent, complete, step, revise, stepFailed, foreignHead, busy, redact: (text) => redactSecrets(text, secrets) });
 
   /* ───── scheduler pass ───── */
 
