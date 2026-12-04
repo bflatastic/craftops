@@ -13,6 +13,7 @@ import {
   type PairResponse,
   type PairingCode,
   type PolicyDocument,
+  type PolicyIssue,
   type PolicyValidation,
   type PolicyVersion,
   type Repo,
@@ -30,6 +31,8 @@ export class ApiRequestError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** per-field problems, sent with a 422 from PUT /policy */
+    readonly issues: PolicyIssue[] = [],
   ) {
     super(message);
     this.name = 'ApiRequestError';
@@ -127,10 +130,10 @@ export function createClient(opts: ClientOptions) {
       throw new ApiRequestError(0, 'network', err instanceof Error ? err.message : 'Network request failed');
     }
     if (res.status === 204) return undefined as T;
-    const json = (await res.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null;
+    const json = (await res.json().catch(() => null)) as { error?: { code?: string; message?: string }; issues?: PolicyIssue[] } | null;
     if (!res.ok) {
       if (res.status === 401 && token) opts.onUnauthorized?.();
-      throw new ApiRequestError(res.status, json?.error?.code ?? 'error', json?.error?.message ?? `Request failed (${res.status})`);
+      throw new ApiRequestError(res.status, json?.error?.code ?? 'error', json?.error?.message ?? `Request failed (${res.status})`, json?.issues);
     }
     return json as T;
   }

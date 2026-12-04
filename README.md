@@ -1,0 +1,134 @@
+# CraftOps
+
+A self-hosted engineering operations service. It discovers eligible GitHub issues and pull requests, schedules AI coding and review agents (two at a time by default), validates and independently reviews their work, and opens **draft** pull requests. A human reviews and merges. Always.
+
+- **Service-owned.** Jobs run in the orchestrator. Close the desktop app or turn off your phone — work continues.
+- **Deterministic control plane.** Scheduling, limits, locks, budgets and publication are code and SQLite. Models are used only for triage, implementation and review.
+- **Safe by construction.** No merge operation exists. Bot branches only. Evidence is bound to the commit it was produced on. See [docs/security.md](docs/security.md).
+- **Clients.** A Tauri desktop app (Windows, macOS, Linux) and a native Expo companion for iOS.
+
+![Overview](docs/screenshots/overview-dark-paused.jpg)
+
+## Quick start — demo, no credentials
+
+Requires Node 24+ and pnpm 9.
+
+```sh
+pnpm install
+pnpm demo            # orchestrator in demo mode on http://127.0.0.1:7420
+pnpm dev:desktop     # second terminal: desktop UI at http://localhost:1420
+```
+
+Open http://localhost:1420, choose **Try the demo → Connect to the demo**. Demo mode runs the real scheduler, state machine and publication gate on seeded fictional data with simulated agents. Nothing is sent to GitHub and no tokens are spent. Controls (pause, resume, cancel, retry, reprioritize, policy edits) act on real server state.
+
+For the native desktop window instead of a browser tab (needs Rust — see [docs/desktop-build.md](docs/desktop-build.md)):
+
+```sh
+pnpm --filter @craftops/desktop tauri dev
+```
+
+Mobile: see [docs/mobile-ios.md](docs/mobile-ios.md).
+
+## How it works
+
+```
+discovered → triaged → queued → planning → implementing → validating → reviewing → draft PR → waiting for CI → ready for merge review → completed
+                                                              ▲              │                                        (after a human merges)
+                                                              └── revising ◀─┘  (at most 2 loops by default)
+```
+
+1. **Discover.** Webhooks plus periodic reconciliation list issues and PRs in repositories you enabled. Issues need a trusted label applied by a maintainer.
+2. **Schedule.** A pure function decides what may start: slot limits, scope locks (overlapping work waits), dependencies, budgets, provider backoff. Every waiting task says why.
+3. **Implement.** Claude works in an isolated git worktree on a `craftops/…` branch.
+4. **Validate.** Your lint / typecheck / test / build commands run before any review tokens are spent.
+5. **Review.** A different provider (Codex) reviews the actual diff and the check evidence — not the implementer's summary.
+6. **Publish.** If the gate passes, the service pushes the bot branch and opens a draft PR. Otherwise the task is parked with the reasons.
+7. **You merge.** CraftOps observes the merge and marks the task completed.
+
+Community pull requests are reviewed read-only: their code is not executed on the host, their branches are never written to, and feedback distinguishes blocking issues from suggestions. A new push invalidates the stored review.
+
+Details: [docs/architecture.md](docs/architecture.md).
+
+## Going live
+
+Live mode never starts by accident. It needs all of:
+
+1. `CRAFTOPS_MODE=live`
+2. A dedicated GitHub App — [docs/github-app.md](docs/github-app.md)
+3. At least one provider API key — [docs/providers.md](docs/providers.md)
+
+```sh
+cp infra/env.example .env.local      # fill in; never commit it
+# export the variables, then:
+pnpm --filter @craftops/orchestrator start      # first start prints a one-time admin pairing code
+# later, for more devices (server must have run once):
+pnpm --filter @craftops/orchestrator start pair-code --role operator
+```
+
+Then, in the app: pair → work through the setup checklist → enable a repository (it starts **read-only**) → review the preview of eligible tasks → set budgets and validation commands in **Rules** → switch the repository to **draft PR** mode when ready → **Start automation**. Automation starts paused; nothing runs until you say so.
+
+An example repository override for FigCraft is in [infra/examples/figcraft.policy.yaml](infra/examples/figcraft.policy.yaml). Adding PhotoCraft, VectorCraft or MaterialCraft later is the same flow: install the GitHub App on the repository, sync, enable. No code changes.
+
+Local service install, remote Linux/VPS deployment, Tailscale, TLS, backup/restore and updates: [docs/deployment.md](docs/deployment.md).
+
+## Operating it
+
+| | |
+|---|---|
+| **Global pause** | Top bar on desktop, Overview on mobile. Stops running agents; tasks keep their place. |
+| **Why is this waiting?** | Every waiting, blocked or failed task shows its cause in lists and in detail. |
+| **Budgets** | Per task, daily and monthly caps in Rules. Enforced by the scheduler: at the cap, no new AI run starts. |
+| **Rules** | Global policy plus per-repository overrides (typed YAML), validated server-side, versioned and audited. |
+| **Audit** | Activity shows every transition, policy change, pairing and external mutation. |
+| **Devices** | Settings → Devices: pairing codes with a role (viewer / operator / admin), revoke any device. |
+
+## Repository layout
+
+```
+apps/desktop            Tauri v2 + React + Base UI + Tailwind
+apps/mobile             Expo / React Native (iOS first, Android-compatible)
+services/orchestrator   control plane: core (state, scheduler loop, pipeline) + http (API, auth, realtime)
+services/worker         git worktrees, isolated validation, secret redaction
+packages/contracts      Zod schemas, state machine, API + port interfaces
+packages/scheduler      pure dispatch planning
+packages/policy         policy YAML, eligibility, publication gate
+packages/github         GitHub App integration
+packages/agent-adapters Claude Agent SDK + Codex SDK adapters
+packages/api-client     typed client + realtime store shared by both apps
+packages/design-tokens  colors, type, spacing, state → label/icon mapping
+packages/test-fixtures  fake ports and demo seed
+design-system/craftops  master design system, page overrides, QA checklist
+infra/                  env example, systemd unit, launchd agent, Windows task, worker image, example policy
+docs/                   architecture, security, deployment, GitHub App, providers, desktop + iOS builds, report
+```
+
+## Development
+
+```sh
+pnpm test         # all unit and integration tests (no network, no credentials)
+pnpm typecheck    # every package
+pnpm lint         # oxlint
+pnpm check        # all three
+```
+
+Tests use fake ports, temporary SQLite files and real temporary git repositories. They never touch GitHub or a provider. Conventions: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+GitHub Actions workflows are intentionally not included yet; the planned build matrix is described in [docs/desktop-build.md](docs/desktop-build.md).
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| "The server cannot be reached" in the app | The orchestrator is not running or the URL is wrong. Run `pnpm demo`, or check `GET /api/v1/health`. |
+| Demo code rejected | `DEMO-DEMO` works only against a demo-mode server bound to loopback, from the same machine. For a phone, use a pairing code. |
+| Server refuses to start: "non-loopback bind without TLS" | Set `CRAFTOPS_TLS_CERT`/`CRAFTOPS_TLS_KEY`, or for a Tailscale address set `CRAFTOPS_TRUSTED_PRIVATE_NETWORK=1`. |
+| Live mode refuses to start | The message lists what is missing (GitHub App variables, provider key). |
+| Task is "Blocked" | Read its cause. Fix the underlying issue, then **Retry**. Common: restricted path touched, revision limit reached, credentials rejected. |
+| Task waits on scope | Another task is changing the same files; it starts when that one leaves the pipeline. Cancel one if two wait on each other. |
+| PR stuck in "Waiting for CI" | A required check has not reported. CraftOps never marks a PR ready on missing evidence. |
+| Agents idle, queue not empty | Automation paused, budget cap reached, or provider backoff — the top bar and each task say which. |
+| Unauthorized after it worked | The device was revoked or its token expired (90 days). Pair again. |
+
+## Status
+
+What is verified, what is not, and known limitations: [docs/REPORT.md](docs/REPORT.md).
