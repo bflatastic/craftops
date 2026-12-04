@@ -1,0 +1,357 @@
+import { PRIORITY_LABELS, TASK_STATES, type Task } from '@craftops/contracts';
+import { STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Bookmark, ExternalLink as ExternalIcon, PanelRight, SquareKanban, Table2, Trash2, X } from 'lucide-react';
+import { createContext, memo, use, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useSearch } from 'wouter';
+import { PREF, readPref, usePref, writePref } from '../app/prefs';
+import { navigate, taskPath } from '../app/router';
+import { SnapshotGate } from '../app/Shell';
+import { useGate, useRepoNames, useRepos, useRuns, useTasks } from '../app/store';
+import { formatAge, useNow } from '../lib/format';
+import { DEFAULT_DIR, DEFAULT_VIEW, filterTasks, groupOf, parseView, serializeView, sortTasks, toggleSelection, type SortKey, type TaskView } from '../lib/tasks';
+import { Button, Checkbox, cn, ContextMenu, EmptyState, IconButton, Money, openLink, Popover, ROW_SELECTED, SearchInput, Select, StateIcon, StatusBadge, TextField, VirtualList, VirtualTable, type Column, type MenuItemDef, type SelectOption } from '../ui';
+import { ActionOutcomeLine, TaskActionButtons, taskMenuItems, useTaskActions } from './taskActions';
+import { TaskDetail } from './TaskDetail';
+
+const EMPTY_SET: ReadonlySet<string> = new Set();
+const NO_SAVED: ReadonlyArray<{ name: string; search: string }> = [];
+
+/* ───────────── cells ───────────── */
+
+const RepoName = memo(function RepoName({ repoId }: { repoId: string }) {
+  return <span className="truncate">{useRepoNames().get(repoId) ?? repoId}</span>;
+});
+
+/** The agent working on the task right now, if any. */
+const AgentCell = memo(function AgentCell({ taskId }: { taskId: string }) {
+  const runs = useRuns();
+  const run = useMemo(() => runs.find((r) => r.taskId === taskId && r.status === 'running'), [runs, taskId]);
+  return run ? <span className="truncate">{`${run.role} · ${run.model ?? run.provider}`}</span> : <span className="text-faint">—</span>;
+});
+
+const Age = memo(function Age({ iso }: { iso: string }) {
+  return <span>{formatAge(iso, useNow())}</span>;
+});
+
+/** Header checkbox state travels by context so toggling selection never rebuilds the columns. */
+const SelectAllContext = createContext<{ all: boolean; some: boolean; toggle: () => void }>({ all: false, some: false, toggle: () => {} });
+function SelectAll() {
+  const { all, some, toggle } = use(SelectAllContext);
+  return <Checkbox hideLabel label="Select all visible tasks" checked={all} indeterminate={some && !all} onChange={toggle} />;
+}
+
+const makeColumns = (toggle: (id: string, shift: boolean) => void): ReadonlyArray<Column<Task>> => [
+  {
+    id: 'select',
+    header: <SelectAll />,
+    className: 'w-4 shrink-0',
+    cell: (t, selected) => (
+      // the wrapper reads shift for range selection; the checkbox itself only displays the state.
+      // Full row height, so a near miss selects instead of opening the task.
+      <span
+        className="flex h-8 items-center"
+        onClick={(e) => {
+          e.stopPropagation();
+          toggle(t.id, e.shiftKey);
+        }}
+      >
+        <Checkbox hideLabel label={`Select #${t.number}`} checked={selected} onChange={() => {}} tabIndex={-1} />
+      </span>
+    ),
+  },
+  { id: 'status', header: 'Status', className: 'w-44 shrink-0 @max-3xl:w-36', cell: (t) => <StatusBadge state={t.state} /> },
+  {
+    id: 'title',
+    header: 'Task',
+    className: 'flex-[3]',
+    cell: (t) => (
+      <>
+        <span className="shrink-0 text-muted">#{t.number}</span>
+        <span className="truncate">{t.title}</span>
+      </>
+    ),
+  },
+  { id: 'repo', header: 'Repository', className: 'w-36 shrink-0 text-muted @max-5xl:hidden', cell: (t) => <RepoName repoId={t.repoId} /> },
+  { id: 'priority', header: 'Priority', className: 'w-16 shrink-0 text-muted @max-2xl:hidden', cell: (t) => PRIORITY_LABELS[t.priority] },
+  { id: 'agent', header: 'Agent', className: 'w-40 shrink-0 text-muted @max-6xl:hidden', cell: (t) => <AgentCell taskId={t.id} /> },
+  {
+    id: 'cause',
+    header: 'Cause',
+    className: 'flex-[2] text-muted',
+    // always visible: a waiting, blocked or failed row says why right here
+    cell: (t) => (t.stateReason ? <span className={cn('truncate', groupOf(t.state) === 'attention' && 'text-warning')} title={t.stateReason}>{t.stateReason}</span> : <span className="text-faint">—</span>),
+  },
+  { id: 'age', header: 'Age', className: 'w-12 shrink-0 justify-end text-muted @max-3xl:hidden', cell: (t) => <Age iso={t.createdAt} /> },
+  { id: 'cost', header: 'Cost', className: 'w-16 shrink-0 justify-end @max-3xl:hidden', cell: (t) => <Money value={t.usage.costUsd} estimated={t.usage.estimated} /> },
+];
+
+/* ───────────── toolbar ───────────── */
+
+const STATUS_OPTIONS: ReadonlyArray<SelectOption> = [{ value: '', label: 'All' }, ...STATE_GROUPS.map((g) => ({ value: `g:${g.id}`, label: `Group: ${g.label}` })), ...TASK_STATES.map((s) => ({ value: s, label: STATE_META[s].label }))];
+const KIND_OPTIONS: ReadonlyArray<SelectOption<TaskView['kind']>> = [
+  { value: '', label: 'All' },
+  { value: 'issue', label: 'Issue' },
+  { value: 'pr_review', label: 'PR review' },
+];
+const PRIORITY_OPTIONS: ReadonlyArray<SelectOption> = [{ value: '', label: 'All' }, ...PRIORITY_LABELS.map((label, i) => ({ value: String(i), label }))];
+const SORT_OPTIONS: ReadonlyArray<SelectOption<SortKey>> = [
+  { value: 'priority', label: 'Priority' },
+  { value: 'age', label: 'Age' },
+  { value: 'updated', label: 'Updated' },
+  { value: 'cost', label: 'Cost' },
+];
+
+function SavedViews({ current, onRestore }: { current: string; onRestore: (search: string) => void }) {
+  const [saved, setSaved] = usePref(PREF.savedViews, NO_SAVED);
+  const [name, setName] = useState('');
+  const trimmed = name.trim();
+  return (
+    <Popover
+      align="end"
+      className="flex w-72 flex-col gap-3"
+      trigger={
+        <IconButton label="Saved views">
+          <Bookmark size={15} aria-hidden />
+        </IconButton>
+      }
+    >
+      {saved.length === 0 ? (
+        <p className="text-muted">No saved views yet. Save the current filters to return to them in one click.</p>
+      ) : (
+        <ul aria-label="Saved views" className="-mx-1 flex max-h-56 flex-col overflow-y-auto">
+          {saved.map((v) => (
+            <li key={v.name} className="flex items-center gap-1">
+              <button type="button" onClick={() => onRestore(v.search)} aria-current={v.search === current || undefined} className={cn('focus-inset h-7 min-w-0 flex-1 truncate rounded-sm px-2 text-left hover:bg-raised', v.search === current && 'bg-active')}>
+                {v.name}
+              </button>
+              <IconButton label={`Delete saved view ${v.name}`} onClick={() => setSaved(saved.filter((s) => s.name !== v.name))}>
+                <Trash2 size={14} aria-hidden />
+              </IconButton>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form
+        className="flex items-end gap-2 border-t border-line pt-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!trimmed) return;
+          // saving under an existing name replaces it
+          setSaved([...saved.filter((s) => s.name !== trimmed), { name: trimmed, search: current }]);
+          setName('');
+        }}
+      >
+        <TextField label="Save current view as" value={name} onChange={setName} className="flex-1" />
+        <Button type="submit" disabled={!trimmed}>
+          Save
+        </Button>
+      </form>
+    </Popover>
+  );
+}
+
+function Toolbar({ view, search, setView, restore, shown, total }: { view: TaskView; search: string; setView: (patch: Partial<TaskView>) => void; restore: (search: string) => void; shown: number; total: number }) {
+  const repos = useRepos();
+  const repoNames = useRepoNames();
+  const repoOptions = useMemo<SelectOption[]>(() => [{ value: '', label: 'All' }, ...repos.map((r) => ({ value: r.id, label: repoNames.get(r.id) ?? r.id }))], [repos, repoNames]);
+  const filtered = serializeView({ ...view, view: 'table', sort: DEFAULT_VIEW.sort, dir: DEFAULT_VIEW.dir }) !== '';
+  return (
+    <div className="flex shrink-0 flex-wrap items-start gap-2 border-b border-line px-4 py-2">
+      {/* two groups: filters, then view controls — the second wraps as a unit on narrow windows */}
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+      <SearchInput label="Search tasks" value={view.q} onChange={(q) => setView({ q })} className="w-48!" />
+      <Select inline label="Repo" value={view.repo} onChange={(repo) => setView({ repo })} options={repoOptions} className="max-w-48" />
+      <Select inline label="Status" value={view.status} onChange={(status) => setView({ status })} options={STATUS_OPTIONS} className="max-w-56" />
+      <Select inline label="Kind" value={view.kind} onChange={(kind) => setView({ kind })} options={KIND_OPTIONS} />
+      <Select inline label="Priority" value={view.priority} onChange={(priority) => setView({ priority })} options={PRIORITY_OPTIONS} />
+      <Checkbox label="Has blocker" checked={view.blocker} onChange={(blocker) => setView({ blocker })} />
+      {filtered && (
+        <Button variant="ghost" icon={<X size={14} aria-hidden />} onClick={() => setView({ ...DEFAULT_VIEW, view: view.view, sort: view.sort, dir: view.dir })}>
+          Clear
+        </Button>
+      )}
+      </div>
+      <div className="ml-auto flex shrink-0 items-center gap-2">
+      <span aria-live="polite" className="whitespace-nowrap text-muted">
+        {shown === total ? `${total} tasks` : `${shown} of ${total} tasks`}
+      </span>
+      <Select inline label="Sort" value={view.sort} onChange={(sort) => setView({ sort, dir: DEFAULT_DIR[sort] })} options={SORT_OPTIONS} />
+      <IconButton label={view.dir === 'asc' ? 'Ascending — switch to descending' : 'Descending — switch to ascending'} onClick={() => setView({ dir: view.dir === 'asc' ? 'desc' : 'asc' })}>
+        {view.dir === 'asc' ? <ArrowUpNarrowWide size={15} aria-hidden /> : <ArrowDownWideNarrow size={15} aria-hidden />}
+      </IconButton>
+      <SavedViews current={search} onRestore={restore} />
+      <span role="group" aria-label="Layout" className="flex rounded-md border border-line">
+        <IconButton label="Table" aria-pressed={view.view === 'table'} onClick={() => setView({ view: 'table' })} className={cn('h-[26px]! rounded-r-none', view.view === 'table' && 'bg-active text-fg')}>
+          <Table2 size={15} aria-hidden />
+        </IconButton>
+        <IconButton label="Board" aria-pressed={view.view === 'board'} onClick={() => setView({ view: 'board' })} className={cn('h-[26px]! rounded-l-none', view.view === 'board' && 'bg-active text-fg')}>
+          <SquareKanban size={15} aria-hidden />
+        </IconButton>
+      </span>
+      </div>
+    </div>
+  );
+}
+
+/* ───────────── board ───────────── */
+
+const BoardCard = memo(function BoardCard({ task, open, onOpen }: { task: Task; open: boolean; onOpen: (task: Task) => void }) {
+  return (
+    <div onClick={() => onOpen(task)} className={cn('mx-2 flex h-[58px] cursor-pointer flex-col justify-center gap-0.5 rounded-md border border-line bg-surface px-2.5', open ? ROW_SELECTED : 'hover:border-line-strong')}>
+      <div className="flex items-center gap-1.5">
+        <StateIcon state={task.state} />
+        <span className="shrink-0 text-muted">#{task.number}</span>
+        <span className="truncate">{task.title}</span>
+      </div>
+      <div className="truncate text-sm text-muted" title={task.stateReason ?? undefined}>
+        {STATE_META[task.state].label}
+        {task.stateReason && ` — ${task.stateReason}`}
+      </div>
+    </div>
+  );
+});
+
+function Board({ tasks, openId, onOpen }: { tasks: readonly Task[]; openId: string | null; onOpen: (task: Task) => void }) {
+  const columns = useMemo(() => STATE_GROUPS.map((g) => ({ ...g, tasks: tasks.filter((t) => groupOf(t.state) === g.id) })), [tasks]);
+  return (
+    <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto px-4 py-3">
+      {columns.map((col, i) => (
+        <section key={col.id} aria-label={col.label} className="flex w-72 shrink-0 flex-col rounded-lg bg-raised/50">
+          <h2 className="flex h-9 shrink-0 items-center gap-2 px-3 font-semibold">
+            {col.label} <span className="font-normal text-muted">{col.tasks.length}</span>
+          </h2>
+          {col.tasks.length ? (
+            <VirtualList items={col.tasks} getKey={(t) => t.id} rowHeight={64} label={col.label} scrollKey={`board-${col.id}`} primary={i === 0} onOpen={onOpen} renderRow={(t) => <BoardCard task={t} open={t.id === openId} onOpen={onOpen} />} />
+          ) : (
+            <p className="px-3 text-muted">Nothing here.</p>
+          )}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+/* ───────────── screen ───────────── */
+
+export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) {
+  const urlSearch = useSearch();
+  const tasks = useTasks();
+  const repoNames = useRepoNames();
+  const gate = useGate();
+  const actions = useTaskActions();
+
+  // the URL is the source of truth; a bare #/tasks restores the last used view
+  const search = urlSearch || (taskId ? '' : readPref(PREF.taskView, ''));
+  const view = useMemo(() => parseView(search), [search]);
+  useEffect(() => {
+    if (!urlSearch && search) navigate(`/tasks?${search}`, { replace: true });
+  }, [urlSearch, search]);
+
+  const go = useCallback((id: string | null, nextSearch: string, replace = false) => navigate(id ? taskPath(id, nextSearch) : `/tasks${nextSearch ? `?${nextSearch}` : ''}`, { replace }), []);
+  const restore = (nextSearch: string) => {
+    writePref(PREF.taskView, nextSearch);
+    go(taskId, nextSearch, true);
+  };
+  const setView = (patch: Partial<TaskView>) => restore(serializeView({ ...view, ...patch }));
+
+  const rows = useMemo(() => sortTasks(filterTasks(tasks, view, repoNames), view.sort, view.dir), [tasks, view, repoNames]);
+
+  /* selection: kept as ids, applied to what is visible */
+  const [selected, setSelected] = useState<ReadonlySet<string>>(EMPTY_SET);
+  const anchor = useRef<string | null>(null);
+  const order = useRef<string[]>([]);
+  order.current = useMemo(() => rows.map((t) => t.id), [rows]);
+  const toggle = useCallback((id: string, shift: boolean) => {
+    setSelected((prev) => toggleSelection(prev, order.current, id, anchor.current, shift));
+    anchor.current = id;
+  }, []);
+  const selectedTasks = useMemo(() => (selected.size ? rows.filter((t) => selected.has(t.id)) : []), [rows, selected]);
+  const selectAll = useMemo(
+    () => ({ all: rows.length > 0 && selectedTasks.length === rows.length, some: selectedTasks.length > 0, toggle: () => setSelected((prev) => (prev.size ? EMPTY_SET : new Set(order.current))) }),
+    [rows.length, selectedTasks.length],
+  );
+  const columns = useMemo(() => makeColumns(toggle), [toggle]);
+
+  const searchRef = useRef(search);
+  searchRef.current = search;
+  const open = useCallback((task: Task) => go(task.id, searchRef.current), [go]);
+  const onRowClick = useCallback((task: Task, _index: number, e: MouseEvent) => (e.shiftKey || e.ctrlKey || e.metaKey ? toggle(task.id, e.shiftKey) : open(task)), [open, toggle]);
+
+  /* context menu: one menu for the whole list, aimed at the row under the pointer (or the keyboard cursor) */
+  const [menuTaskId, setMenuTaskId] = useState<string | null>(null);
+  const menuTask = menuTaskId ? tasks.find((t) => t.id === menuTaskId) : undefined;
+  const menuItems: MenuItemDef[] = menuTask
+    ? [
+        { id: 'open', label: `Open #${menuTask.number}`, icon: <PanelRight size={14} aria-hidden />, onSelect: () => open(menuTask) },
+        { id: 'github', label: 'Open on GitHub', icon: <ExternalIcon size={14} aria-hidden />, onSelect: () => openLink(menuTask.prUrl ?? menuTask.url) },
+        'separator',
+        ...taskMenuItems(menuTask, actions, gate),
+      ]
+    : [];
+
+  const [expanded, setExpanded] = useState(false);
+  const showList = !taskId || !expanded;
+
+  return (
+    <div className="flex min-h-0 flex-1">
+      {showList && (
+        <div className={cn('@container flex min-w-0 flex-1 flex-col', taskId && 'max-[1279px]:hidden')}>
+          <Toolbar view={view} search={search} setView={setView} restore={restore} shown={rows.length} total={tasks.length} />
+          <SnapshotGate>
+            {rows.length === 0 ? (
+              tasks.length === 0 ? (
+                <EmptyState title="No tasks yet. Tasks appear when an enabled repository has eligible issues or pull requests." action={<Button onClick={() => navigate('/repositories')}>Go to Repositories</Button>} />
+              ) : (
+                <EmptyState title="No tasks match these filters." action={<Button onClick={() => setView({ ...DEFAULT_VIEW, view: view.view })}>Clear filters</Button>} />
+              )
+            ) : (
+              <ContextMenu items={menuItems} className="flex min-h-0 flex-1 flex-col">
+                <div
+                  className="flex min-h-0 flex-1 flex-col"
+                  onContextMenuCapture={(e) => {
+                    const target = e.target as HTMLElement;
+                    setMenuTaskId(target.closest<HTMLElement>('[data-row-key]')?.dataset.rowKey ?? target.closest<HTMLElement>('[data-active-key]')?.dataset.activeKey ?? null);
+                  }}
+                >
+                  {view.view === 'table' ? (
+                    <SelectAllContext value={selectAll}>
+                      <VirtualTable rows={rows} columns={columns} getKey={(t) => t.id} label="Tasks" scrollKey="tasks" primary selected={selected} openKey={taskId} onOpen={open} onToggle={(t, _i, shift) => toggle(t.id, shift)} onRowClick={onRowClick} />
+                    </SelectAllContext>
+                  ) : (
+                    <Board tasks={rows} openId={taskId} onOpen={open} />
+                  )}
+                </div>
+              </ContextMenu>
+            )}
+          </SnapshotGate>
+          {/* docked below the list: appearing above it would move the rows under the pointer mid-selection */}
+          {selectedTasks.length > 0 && (
+            <div role="toolbar" aria-label="Bulk actions" className="mt-auto flex shrink-0 flex-wrap items-center gap-2 border-t border-line bg-accent-subtle px-4 py-1.5">
+              <span className="font-medium">{selectedTasks.length} selected</span>
+              <TaskActionButtons tasks={selectedTasks} actions={actions} />
+              <Button variant="ghost" onClick={() => setSelected(EMPTY_SET)}>
+                Clear selection
+              </Button>
+            </div>
+          )}
+          {/* a full success is confirmed by the toast; failures stay here until dismissed */}
+          {!!actions.outcome?.failures.length && (
+            <div className="mt-auto flex shrink-0 items-start gap-2 border-t border-line px-4 py-1.5">
+              <ActionOutcomeLine outcome={actions.outcome} className="flex-1" />
+              <IconButton label="Dismiss result" onClick={actions.clearOutcome}>
+                <X size={14} aria-hidden />
+              </IconButton>
+            </div>
+          )}
+          {actions.dialog}
+        </div>
+      )}
+      {taskId && (
+        <aside aria-label="Task detail" className={cn('flex min-h-0 min-w-0 flex-col border-line', showList ? 'w-(--co-layout-detail-pane-width) shrink-0 border-l max-[1279px]:w-auto max-[1279px]:flex-1 max-[1279px]:border-l-0' : 'flex-1')}>
+          {/* keyed by id: a different task starts from a clean pane, never from the previous task's data */}
+          <TaskDetail key={taskId} id={taskId} expanded={expanded} onToggleExpand={() => setExpanded(!expanded)} onClose={() => go(null, search)} />
+        </aside>
+      )}
+    </div>
+  );
+});
