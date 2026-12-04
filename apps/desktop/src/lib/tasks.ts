@@ -65,12 +65,7 @@ export const groupOf = (state: TaskState): StateMeta['group'] => STATE_META[stat
 /** The one definition of "needs your attention": blocked, failed and ready for merge review. */
 export const needsYou = (task: Task) => (ATTENTION_STATES as readonly TaskState[]).includes(task.state);
 /** The badge label for a state id that arrives as data (events); an id this build does not know is shown as sent. */
-export const stateLabel = (id: string) => STATE_META[id as TaskState]?.label ?? id;
-/** The server words a transition with state ids ("#12 waiting_ci → ready_for_merge: reason"); show the labels instead. */
-export function eventMessage(event: { type: string; message: string; data: Record<string, unknown> }): string {
-  const { from, to } = event.data;
-  return event.type === 'task.transition' && typeof from === 'string' && typeof to === 'string' ? event.message.replace(`${from} → ${to}`, `${stateLabel(from)} → ${stateLabel(to)}`) : event.message;
-}
+export { eventMessage, stateLabel } from '@craftops/design-tokens';
 /** A task row untruncated — number, title and cause — for the line under a list. A pull request row passes its PR number. */
 export const fullText = (task: Task, number = task.number) => `#${number} ${task.title}${task.stateReason ? ` — ${task.stateReason}` : ''}`;
 /** Something other than a free slot is holding the task back. */

@@ -153,6 +153,13 @@ export const STATE_META: Record<TaskState, StateMeta> = {
   closed: { label: 'Closed', description: 'Closed on GitHub', tone: 'neutral', icon: 'archive', group: 'done' },
 };
 
+export const stateLabel = (id: string) => STATE_META[id as TaskState]?.label ?? id;
+/** The server words a transition with state ids ("#12 waiting_ci → ready_for_merge: reason"); show the labels people see everywhere else. */
+export function eventMessage(event: { type: string; message: string; data: Record<string, unknown> }): string {
+  const { from, to } = event.data;
+  return event.type === 'task.transition' && typeof from === 'string' && typeof to === 'string' ? event.message.replace(`${from} → ${to}`, `${stateLabel(from)} → ${stateLabel(to)}`) : event.message;
+}
+
 export const STATE_GROUPS: Array<{ id: StateMeta['group']; label: string }> = [
   { id: 'attention', label: 'Blocked or failed' },
   { id: 'active', label: 'In progress' },

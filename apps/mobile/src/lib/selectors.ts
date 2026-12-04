@@ -89,13 +89,7 @@ export function mergeEvents(live: ActivityEvent[], older: ActivityEvent[], level
     .sort((a, b) => b.seq - a.seq);
 }
 
-/** The server words a transition with state ids ("#12 waiting_ci → ready_for_merge"); show the labels people see everywhere else. */
-export function eventMessage(event: Pick<ActivityEvent, 'type' | 'message' | 'data'>): string {
-  const { from, to } = event.data;
-  if (event.type !== 'task.transition' || typeof from !== 'string' || typeof to !== 'string') return event.message;
-  const label = (id: string) => STATE_META[id as TaskState]?.label ?? id;
-  return event.message.replace(`${from} → ${to}`, `${label(from)} → ${label(to)}`);
-}
+export { eventMessage } from '@craftops/design-tokens';
 
 /**
  * What to say to a screen reader when the connection changes: once when it is lost, once when it is back.
