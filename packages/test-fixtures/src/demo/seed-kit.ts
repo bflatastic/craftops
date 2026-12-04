@@ -199,7 +199,7 @@ export function createKit(now: number) {
         return false;
       }
       Object.assign(run, { status: 'succeeded', sha: task.headSha });
-      say('run.finished', `${capital(run.role)} run finished`, { runId: run.id, actor: { kind: 'agent', id: run.provider }, data: { sha: run.sha, costUsd } });
+      say('run.finished', `${capital(run.role)} run finished`, { runId: run.id, actor: run.model ? { kind: 'agent', id: run.provider } : SYSTEM, data: { sha: run.sha, costUsd } });
       return true;
     };
     const check = (source: Check['source'], row: Pick<Check, 'name' | 'required' | 'status'> & Partial<Check>) =>

@@ -39,9 +39,9 @@ export function buildDemoSeed(now: number): DemoSeed {
     reads: ['src/export/png/index.ts', 'src/export/png/raster.test.ts', 'src/canvas/viewport.ts'],
   })
     .triage()
-    .implement(14, 1.38)
+    .implement(14, 1.96)
     .validate()
-    .review(6, 0.42, 'The export canvas is sized in device pixels and the context scale matches it. The existing raster tests run at both ratios.', [], {
+    .review(6, 0.55, 'The export canvas is sized in device pixels and the context scale matches it. The existing raster tests run at both ratios.', [], {
       notes: ['The on-screen renderer already multiplies by the pixel ratio; only the exporter built its own canvas without it', 'Math.round on both dimensions avoids a transparent seam at fractional sizes'],
     })
     .publish(101, ci('pending', ...CI))
@@ -76,9 +76,9 @@ export function buildDemoSeed(now: number): DemoSeed {
     reads: ['src/tools/pen/tool.ts', 'src/tools/pen/path.test.ts', 'src/canvas/geometry.ts'],
   })
     .triage()
-    .implement(17, 1.64)
+    .implement(17, 2.12)
     .validate()
-    .review(7, 0.48, 'Closing no longer appends the first anchor, and a path closed by clicking its start keeps one point there. Covered by the updated path tests.', [], {
+    .review(7, 0.61, 'Closing no longer appends the first anchor, and a path closed by clicking its start keeps one point there. Covered by the updated path tests.', [], {
       notes: ['The renderer draws the closing segment from the `closed` flag, so the repeated first anchor was never needed', 'samePoint compares with the tool tolerance, which matches how the click was hit-tested'],
     })
     .publish(118, ci('pending', ...CI))
@@ -265,6 +265,7 @@ export function buildDemoSeed(now: number): DemoSeed {
       '[Bash] $ pnpm vitest bench src/export — no benchmark files found',
       'PNG spends its time rasterising, SVG in string concatenation, PDF in font subsetting: three unrelated bottlenecks',
       'The issue names no format, no document and no target time',
+      '[Read] src/export/fixtures.ts — the sample document exports in under 200 ms in every format',
       'Optimising one exporter at random could leave the reported case exactly as slow',
       'A fix for all three would touch most of src/export/ with no way to tell when it is done',
       'Stopping here rather than guessing: this needs an answer from the reporter',
