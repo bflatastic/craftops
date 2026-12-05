@@ -6,6 +6,17 @@ import { withAndroidManifest, type ConfigPlugin } from 'expo/config-plugins';
 const SPLASH_LIGHT = '#FFFFFF';
 const SPLASH_DARK = '#0C0D0E';
 
+// The desktop app's typeface, linked into the native project as the family "Figtree" (src/lib/theme.ts).
+// One file per weight in the design tokens' `fontWeight`.
+// this file runs as CommonJS under Expo's config loader
+declare const require: { resolve(id: string): string };
+const font = (file: string) => require.resolve(`@expo-google-fonts/figtree/${file}`);
+const FIGTREE = [
+  { weight: 400, path: font('400Regular/Figtree_400Regular.ttf') },
+  { weight: 500, path: font('500Medium/Figtree_500Medium.ttf') },
+  { weight: 600, path: font('600SemiBold/Figtree_600SemiBold.ttf') },
+];
+
 // Private servers are usually reached over plain http on a LAN or Tailscale address; Android blocks that by default.
 const withCleartextTraffic: ConfigPlugin = (config) =>
   withAndroidManifest(config, (mod) => {
@@ -46,14 +57,16 @@ const config: ExpoConfig = {
     'expo-router',
     'expo-secure-store',
     'expo-sqlite',
-    'expo-font',
+    ['expo-font', { ios: { fonts: FIGTREE.map((face) => face.path) }, android: { fonts: [{ fontFamily: 'Figtree', fontDefinitions: FIGTREE }] } }],
     'expo-notifications',
+    // the camera only reads the pairing QR code: no microphone
+    ['expo-camera', { cameraPermission: 'CraftOps uses the camera to scan the pairing QR code shown by your CraftOps server.', microphonePermission: false, recordAudioAndroid: false }],
     ['expo-splash-screen', { image: './assets/icon-foreground.png', imageWidth: 120, backgroundColor: SPLASH_LIGHT, dark: { backgroundColor: SPLASH_DARK } }],
   ],
   experiments: { typedRoutes: true, reactCompiler: true },
   // `eas init` creates the project id. With a dynamic config it cannot write it for you: pass it as
   // EAS_PROJECT_ID, or replace this expression with the literal id (it is an identifier, not a secret).
-  extra: { eas: { projectId: process.env.EAS_PROJECT_ID } },
+  extra: { eas: { projectId: process.env.EAS_PROJECT_ID ?? 'b182b109-4b70-45e2-9378-665320da62a6' } },
 };
 
 export default withCleartextTraffic(config);

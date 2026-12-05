@@ -29,7 +29,8 @@ export default function WelcomeScreen() {
         </View>
         {/* primary actions sit in the lower half, in thumb reach */}
         <View style={styles.actions}>
-          <Button variant="primary" label="Connect to your server" onPress={() => router.push('/connect')} />
+          <Button variant="primary" label="Scan the pairing QR code" hint="Reads the QR code the CraftOps desktop app shows under Settings, Devices." onPress={() => router.push('/scan')} />
+          <Button label="Enter the server address" onPress={() => router.push('/connect')} />
           <Button label="Try the demo" hint="Connects to a computer running the CraftOps demo server." onPress={() => router.push({ pathname: '/connect', params: { demo: '1' } })} />
         </View>
       </ScrollView>

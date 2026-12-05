@@ -1,13 +1,14 @@
 import type { Device, DeviceRole, PairingCode } from '@craftops/contracts';
-import { memo, useEffect, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { encode } from 'uqr';
 import { version as appVersion } from '../../package.json';
 import { DEFAULT_NOTIFY, PREF, usePref, type NotifyPrefs } from '../app/prefs';
-import { useSession } from '../app/session';
+import { LOCAL_URL, useSession } from '../app/session';
 import { errorMessage, useAction, useConnection, useGate, useQuery, useServer } from '../app/store';
 import { setTheme, useTheme, type ThemeChoice } from '../app/theme';
 import { formatDateTime } from '../lib/format';
 import { platform } from '../platform';
-import { ActionError, Badge, Button, ConfirmDialog, DataState, DefList, EmptyState, Mono, Page, RelativeTime, Row, Rows, Section, Select, Switch } from '../ui';
+import { ActionError, Badge, Button, ConfirmDialog, DataState, DefList, EmptyState, Mono, Page, RelativeTime, Row, Rows, Section, Select, Switch, TextField } from '../ui';
 
 const DESKTOP_ONLY = 'Available in the desktop app';
 
@@ -107,6 +108,19 @@ const DeviceRow = memo(function DeviceRow({ device, gate, onRevoke }: { device: 
   );
 });
 
+/** Always dark on white, also in the dark theme: phone cameras read it that way. */
+const QrCode = memo(function QrCode({ value, label }: { value: string; label: string }) {
+  const { size, path } = useMemo(() => {
+    const { size, data } = encode(value, { border: 2 });
+    return { size, path: data.map((row, y) => row.map((dark, x) => (dark ? `M${x} ${y}h1v1h-1z` : '')).join('')).join('') };
+  }, [value]);
+  return (
+    <svg role="img" aria-label={label} viewBox={`0 0 ${size} ${size}`} shapeRendering="crispEdges" className="size-44 shrink-0 rounded-md bg-white">
+      <path d={path} fill="#000" />
+    </svg>
+  );
+});
+
 function DevicesSection() {
   const session = useSession();
   const { api } = session.client;
@@ -118,10 +132,15 @@ function DevicesSection() {
   const [role, setRole] = useState<DeviceRole>('operator');
   const [code, setCode] = useState<PairingCode | null>(null);
   const [revoking, setRevoking] = useState<Device | null>(null);
+  const [phoneAddress, setPhoneAddress] = usePref(PREF.phoneAddress, '');
+  const address = phoneAddress.trim();
 
   const createCode = async () => {
     const created = await action.run('code', () => api.createPairingCode(role));
-    if (created) setCode(created);
+    if (!created) return;
+    setCode(created);
+    // first time: a remote server is reached at its own address, the one on this computer through Tailscale
+    if (!address) setPhoneAddress((session.serverUrl === LOCAL_URL ? await platform.localServer.phoneAddress() : session.serverUrl) ?? '');
   };
 
   return (
@@ -143,11 +162,26 @@ function DevicesSection() {
         <ActionError error={action.error} />
       </div>
       {code && (
-        <div aria-live="polite" className="pt-3">
-          <span className="select-all font-mono text-xl font-semibold">{code.code}</span>
-          <p className="text-sm text-muted">
-            Pairs one device as {code.role}. Expires {formatDateTime(code.expiresAt)}. Enter it on the new device’s pairing screen.
-          </p>
+        <div className="flex flex-wrap items-start gap-4 pt-3">
+          {address && <QrCode value={`craftops://pair?url=${encodeURIComponent(address)}&code=${encodeURIComponent(code.code)}`} label="QR code that pairs a phone with this server" />}
+          <div className="flex min-w-64 flex-1 flex-col gap-3">
+            <div aria-live="polite">
+              <span className="select-all font-mono text-xl font-semibold">{code.code}</span>
+              <p className="text-sm text-muted">
+                Pairs one device as {code.role}. Expires {formatDateTime(code.expiresAt)}. {address ? 'Scan the QR code with the phone’s camera, or enter the code' : 'Enter it'} on the new device’s pairing screen.
+              </p>
+            </div>
+            <TextField
+              label="Address the phone reaches this server at"
+              description="Goes into the QR code. With Tailscale, run “tailscale serve --bg 7420” once and use the https address it prints."
+              placeholder="https://computer.example.ts.net"
+              value={phoneAddress}
+              onChange={setPhoneAddress}
+              mono
+              spellCheck={false}
+              className="max-w-md"
+            />
+          </div>
         </div>
       )}
       <ConfirmDialog

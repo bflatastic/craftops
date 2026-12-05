@@ -20,3 +20,22 @@ export function blockedByAts(origin: string): boolean {
   if (!host) return false;
   return !(host.startsWith('[') || IPV4.test(host) || host.endsWith('.local') || !host.includes('.'));
 }
+
+/**
+ * Reads the pairing link the desktop app shows as a QR code: `craftops://pair?url=<server>&code=<one-time code>`.
+ * null for anything else.
+ */
+export function parsePairingLink(text: string): { url: string; code: string } | null {
+  const query = /^craftops:\/\/pair\/?\?(.+)$/i.exec(text.trim())?.[1];
+  if (!query) return null;
+  try {
+    // by hand: React Native's URLSearchParams is incomplete
+    const params = new Map(query.split('&').map((pair): [string, string] => [decodeURIComponent(pair.split('=')[0]!), decodeURIComponent(pair.split('=')[1] ?? '')]));
+    const url = normalizeServerUrl(params.get('url') ?? '');
+    const code = params.get('code')?.trim();
+    return url && code ? { url, code } : null;
+  } catch {
+    // a malformed escape
+    return null;
+  }
+}
