@@ -19,7 +19,7 @@ describe('CI decides "ready" (H1, H2)', () => {
 
     // approved, but CI has said nothing yet
     await h.settle();
-    expect(task()).toMatchObject({ state: 'waiting_ci', reviewVerdict: 'approve', reviewedSha: sha, stateReason: `Waiting for CI: no checks reported yet for ${short(sha)}` });
+    expect(task()).toMatchObject({ state: 'waiting_ci', reviewVerdict: 'approve', reviewedSha: sha, stateReason: `Waiting for CI: no checks reported yet for ${short(sha)}. If this repository has no CI, turn off validation.requireCi in its rules` });
 
     h.github.setChecks(REPO, sha, [{ name: 'ci/test', status: 'failed' }, { name: 'ci/build', status: 'pending' }]);
     await h.settle();

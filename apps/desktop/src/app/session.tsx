@@ -1,16 +1,20 @@
 import { createClient, type CraftOpsClient } from '@craftops/api-client';
-import type { DeviceRole, PairResponse } from '@craftops/contracts';
+import { DEFAULT_PORT, type DeviceRole, type PairResponse } from '@craftops/contracts';
 import { createContext, use, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { platform } from '../platform';
 
 const TOKEN_KEY = 'device-token';
 const META_KEY = 'craftops.session';
+/** Where a CraftOps server on this computer listens. */
+export const LOCAL_URL = `http://127.0.0.1:${DEFAULT_PORT}`;
 
 interface SessionMeta {
   url: string;
   role: DeviceRole | null;
   /** live-mode onboarding checklist still to be completed */
   setupPending: boolean;
+  /** a live server on this computer: the desktop app starts it at launch when it is not running */
+  managed: boolean;
 }
 
 /** loading: reading the keychain · unpaired: no token · setup: paired, onboarding checklist · ready: the app */
@@ -46,11 +50,11 @@ const devicePlatform = () => (!platform.isTauri ? 'web' : platform.isMac ? 'maco
 function readMeta(): SessionMeta {
   try {
     const meta = JSON.parse(localStorage.getItem(META_KEY) ?? 'null') as Partial<SessionMeta> | null;
-    if (meta?.url) return { url: meta.url, role: meta.role ?? null, setupPending: !!meta.setupPending };
+    if (meta?.url) return { url: meta.url, role: meta.role ?? null, setupPending: !!meta.setupPending, managed: !!meta.managed };
   } catch {
     // corrupt entry: fall through to an unpaired session
   }
-  return { url: '', role: null, setupPending: false };
+  return { url: '', role: null, setupPending: false, managed: false };
 }
 
 export function SessionProvider({ children }: { children: ReactNode }) {
@@ -74,13 +78,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const client = useMemo(() => {
     platform.setServerUrl(meta.url || null);
     // an unpaired client never makes a request; the placeholder origin only keeps URL building valid
-    return createClient({ baseUrl: meta.url || 'http://127.0.0.1:7420', getToken: () => token.current, onUnauthorized: () => forgetRef.current() });
+    return createClient({ baseUrl: meta.url || LOCAL_URL, getToken: () => token.current, onUnauthorized: () => forgetRef.current() });
   }, [meta.url]);
 
   useEffect(() => {
     let live = true;
     platform.secrets.get(TOKEN_KEY).then(
-      (stored) => {
+      async (stored) => {
+        // up before the first request, so the app never opens on "server cannot be reached"; if it cannot start, that is what the app then says
+        if (stored && meta.managed) await platform.localServer.start().catch(() => {});
         if (!live) return;
         token.current = stored;
         setPaired(!!stored && !!meta.url);
@@ -111,7 +117,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         await platform.secrets.set(TOKEN_KEY, res.token);
         token.current = res.token;
         // nothing is enabled by pairing: a live server walks through the checklist first
-        setMeta({ url: url.replace(/\/+$/, ''), role: res.device.role, setupPending: res.server.mode === 'live' });
+        const live = res.server.mode === 'live';
+        setMeta({ url: url.replace(/\/+$/, ''), role: res.device.role, setupPending: live, managed: live && platform.isTauri && url === LOCAL_URL });
         setPaired(true);
         return res;
       },

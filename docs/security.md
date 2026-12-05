@@ -29,6 +29,7 @@ CraftOps is for ordinary, authorized software development and defensive code rev
 ## Clients and remote access
 
 - No unauthenticated API. Devices pair with a single-use code that expires in 10 minutes and receive a revocable token (stored hashed on the server, in the OS keychain / SecureStore on the client).
+- The desktop app can start a live server on its own computer (a child process, stopped when the app quits; its output goes to `server.log` in the data folder) and leaves a server someone else started alone.
 - The desktop app on the server's own computer pairs without a code: a live server writes a random key to `local-pairing.key` in its data folder (new on every start, removed on shutdown), and accepts it only from a loopback connection. Reading that folder already means being the user who runs the server, who could mint a code anyway.
 - Roles: `viewer` (read), `operator` (task controls, pause/resume), `admin` (policy, repositories, devices, backups). Checked server-side on every request.
 - The server refuses to bind a non-loopback address without TLS unless you declare the interface a trusted private network (Tailscale/WireGuard).
