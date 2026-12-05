@@ -1,5 +1,5 @@
 import { ApiRequestError } from '@craftops/api-client';
-import { HARD_RULE_ITEMS, getAt, humanize, isMap, parseDraft, policySections, setAt, structuredYaml, toDraft, type FieldDef, type PolicyDocument, type PolicyIssue } from '@craftops/contracts';
+import { HARD_RULE_ITEMS, RULE_FILE_LIMITS, getAt, humanize, isMap, newRuleFile, parseDraft, policySections, ruleFilesProblem, setAt, structuredYaml, toDraft, type FieldDef, type PolicyDocument, type PolicyIssue, type RuleFile } from '@craftops/contracts';
 import { space } from '@craftops/design-tokens';
 import { useNavigation, usePreventRemove } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
@@ -25,6 +25,7 @@ interface Loaded {
 
 const NONE: ReadonlySet<string> = new Set();
 const NO_ISSUES: readonly PolicyIssue[] = [];
+const NO_FILES: RuleFile[] = [];
 const GLOBAL: ChipOption<string> = { id: '', label: 'Global policy' };
 const NOT_SET = 'Not set';
 const LABEL_SUFFIX: Partial<Record<FieldDef['kind'], string>> = { lines: ' (one per line)', json: ' (JSON)' };
@@ -109,6 +110,24 @@ const Setting = memo(function Setting({ def, value, issue, disabled, onChange, o
   );
 });
 
+/* ───────────── one rule file of a repository ───────────── */
+
+type SetRuleFiles = (update: (files: RuleFile[]) => RuleFile[]) => void;
+
+/** Memoized: typing in one file leaves the others alone (an untouched file keeps its identity). */
+const RuleFileFields = memo(function RuleFileFields({ index, file, disabled, onChange }: { index: number; file: RuleFile; disabled: boolean; onChange: SetRuleFiles }) {
+  const c = useColors();
+  const edit = (patch: Partial<RuleFile>) => onChange((files) => files.map((f, i) => (i === index ? { ...f, ...patch } : f)));
+  return (
+    <View style={[styles.field, styles.file, { borderBottomColor: c.border }]}>
+      <Input label="Name" value={file.name} onChangeText={(name) => edit({ name })} editable={!disabled} maxLength={RULE_FILE_LIMITS.name} placeholder="For example: Testing" />
+      {/* grows with its text; the screen scrolls, not the field */}
+      <Input label="Rules" value={file.text} onChangeText={(text) => edit({ text })} editable={!disabled} maxLength={RULE_FILE_LIMITS.text} multiline scrollEnabled={false} style={styles.multiline} />
+      <Button label={`Remove ${file.name.trim() || 'this rule file'}`} disabled={disabled} onPress={() => onChange((files) => files.filter((_, i) => i !== index))} />
+    </View>
+  );
+});
+
 /* ───────────── which policy ───────────── */
 
 function PolicyPicker({ repoId, dirty, onPick }: { repoId: string; dirty: boolean; onPick: (repoId: string) => void }) {
@@ -145,6 +164,8 @@ export default function RulesScreen() {
   const [attempt, setAttempt] = useState(0);
   /** the policy as edited here; undefined until a setting is touched */
   const [edited, setEdited] = useState<unknown>(undefined);
+  /** the repository's rule files as edited here; undefined until one is touched */
+  const [files, setFiles] = useState<RuleFile[] | undefined>(undefined);
   const [invalid, setInvalid] = useState(NONE);
   const [issues, setIssues] = useState(NO_ISSUES);
   const [saving, setSaving] = useState(false);
@@ -169,13 +190,17 @@ export default function RulesScreen() {
 
   // while another policy loads, the previous one must not be shown under the new name
   const current = loaded?.repoId === repoId ? loaded : null;
-  const dirty = edited !== undefined;
+  const dirty = edited !== undefined || files !== undefined;
+  const savedFiles = current?.doc.ruleFiles ?? NO_FILES;
+  const ruleFiles = files ?? savedFiles;
+  const filesProblem = files ? ruleFilesProblem(files) : null;
   const effective = dirty ? edited : current?.doc.effective;
   // which settings exist only changes when the server's document does, not while one is typed in
   const sections = useMemo(() => policySections(current?.doc.effective), [current]);
 
   const startOver = () => {
     setEdited(undefined);
+    setFiles(undefined);
     setInvalid(NONE);
     setIssues(NO_ISSUES);
     setSaveError(null);
@@ -191,6 +216,7 @@ export default function RulesScreen() {
   // stable, so typing in one setting re-renders that setting only
   const saved = current?.doc.effective;
   const change = useCallback((path: string[], value: unknown) => setEdited((prev: unknown) => setAt(isMap(prev) ? prev : isMap(saved) ? saved : {}, path, value)), [saved]);
+  const changeFiles = useCallback<SetRuleFiles>((update) => setFiles((prev) => update(prev ?? savedFiles)), [savedFiles]);
   const setValidity = useCallback(
     (id: string, valid: boolean) =>
       setInvalid((prev) => {
@@ -213,7 +239,12 @@ export default function RulesScreen() {
     setSaving(true);
     setSaveError(null);
     try {
-      const doc = await getActive().client.api.updatePolicy({ repoId: repoId || null, yaml: structuredYaml(effective, current.globalEffective) });
+      const doc = await getActive().client.api.updatePolicy({
+        repoId: repoId || null,
+        // settings nobody touched keep the policy text as it was written, comments included
+        yaml: edited === undefined ? current.doc.yaml : structuredYaml(edited, current.globalEffective),
+        ruleFiles: repoId ? files : undefined,
+      });
       haptic.confirmed();
       announce(`Rules saved as version ${doc.version}.`);
       setLoaded({ ...current, doc });
@@ -264,6 +295,19 @@ export default function RulesScreen() {
           </View>
         ) : (
           <View key={`${repoId}:${fieldsKey}`}>
+            {repoId ? (
+              <>
+                <SectionHeader title="Rule files" detail={ruleFiles.length ? `${ruleFiles.length} of ${RULE_FILE_LIMITS.files}` : undefined} />
+                {ruleFiles.map((file, index) => (
+                  // by position: the fields are controlled, so nothing is kept per row
+                  <RuleFileFields key={index} index={index} file={file} disabled={!!block || saving} onChange={changeFiles} />
+                ))}
+                <View style={styles.block}>
+                  <Note quiet>Your own rules for this repository, in plain words. The agents that implement and review here read every file.</Note>
+                  <Button label="Add rule file" disabled={!!block || saving || ruleFiles.length >= RULE_FILE_LIMITS.files} onPress={() => changeFiles((prev) => [...prev, newRuleFile(prev)])} />
+                </View>
+              </>
+            ) : null}
             <SectionHeader title="Enforced in code — cannot be changed" detail={`Version ${current.doc.version}`} />
             {HARD_RULE_ITEMS.map(([label, value]) => (
               <Field key={label} label={label} value={value} />
@@ -285,14 +329,14 @@ export default function RulesScreen() {
             <Note tone="danger" icon="warning">
               {saveError}
             </Note>
-          ) : invalid.size ? (
+          ) : invalid.size || filesProblem ? (
             <Note quiet tone="warning" icon="warning">
-              Fix the marked fields first.
+              {invalid.size ? 'Fix the marked fields first.' : (filesProblem ?? '')}
             </Note>
           ) : null}
           <View style={styles.barButtons}>
             <Button label="Discard" disabled={saving} onPress={startOver} style={styles.fill} />
-            <Button variant="primary" label={saving ? 'Saving…' : 'Save rules'} pending={saving} disabled={invalid.size > 0} onPress={() => void save()} style={styles.fill} />
+            <Button variant="primary" label={saving ? 'Saving…' : 'Save rules'} pending={saving} disabled={invalid.size > 0 || !!filesProblem} onPress={() => void save()} style={styles.fill} />
           </View>
         </View>
       ) : null}
@@ -307,6 +351,7 @@ const styles = StyleSheet.create({
   block: { gap: space[5], paddingHorizontal: space[6], paddingVertical: space[5] },
   field: { paddingHorizontal: space[6], paddingVertical: space[5], borderBottomWidth: StyleSheet.hairlineWidth },
   multiline: { textAlignVertical: 'top' },
+  file: { gap: space[5] },
   bar: { gap: space[4], paddingHorizontal: space[6], paddingTop: space[5], borderTopWidth: StyleSheet.hairlineWidth },
   barButtons: { flexDirection: 'row', gap: space[5] },
 });

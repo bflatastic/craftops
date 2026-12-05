@@ -9,6 +9,7 @@ import type {
   GitHubEvent,
   GitHubPort,
   PolicyDocument,
+  PolicyUpdate,
   PolicyValidation,
   PolicyVersion,
   Provider,
@@ -95,7 +96,7 @@ export interface Core {
   policy(repoId: string | null): PolicyDocument;
   validatePolicy(repoId: string | null, yaml: string): PolicyValidation;
   /** Throws PolicyError (see ./index.ts) when invalid. */
-  updatePolicy(input: { repoId: string | null; yaml: string; workflowMd?: string; note?: string }, actor: Actor): PolicyDocument;
+  updatePolicy(input: PolicyUpdate & { repoId: string | null }, actor: Actor): PolicyDocument;
   policyHistory(repoId: string | null): PolicyVersion[];
 
   repos(): Repo[];

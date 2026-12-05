@@ -143,3 +143,29 @@ export type PolicyVersion = z.infer<typeof PolicyVersion>;
 
 export const PolicyIssue = z.object({ path: z.string(), message: z.string() });
 export type PolicyIssue = z.infer<typeof PolicyIssue>;
+
+/** every file goes into the agents' instructions on each run, so the total stays bounded */
+export const RULE_FILE_LIMITS = { files: 10, name: 80, text: 10_000 } as const;
+/** Instructions an admin writes in their own words for one repository. The agents that implement and review there read every file. */
+export const RuleFile = z.object({ name: z.string().max(RULE_FILE_LIMITS.name), text: z.string().max(RULE_FILE_LIMITS.text) });
+export type RuleFile = z.infer<typeof RuleFile>;
+export const RuleFiles = z.array(RuleFile).max(RULE_FILE_LIMITS.files);
+/** An empty rule file under a name no other file has, so adding one never blocks saving. */
+export function newRuleFile(files: readonly RuleFile[]): RuleFile {
+  const taken = new Set(files.map((file) => file.name.trim().toLowerCase()));
+  let n = files.length + 1;
+  while (taken.has(`rules ${n}`)) n += 1;
+  return { name: `Rules ${n}`, text: '' };
+}
+
+/** Why these rule files cannot be saved, or null. One check for the server and both editors. */
+export function ruleFilesProblem(files: readonly RuleFile[]): string | null {
+  const seen = new Set<string>();
+  for (const { name } of files) {
+    const key = name.trim().toLowerCase();
+    if (!key) return 'Every rule file needs a name.';
+    if (seen.has(key)) return `Two rule files are named "${name.trim()}". Give each its own name.`;
+    seen.add(key);
+  }
+  return null;
+}

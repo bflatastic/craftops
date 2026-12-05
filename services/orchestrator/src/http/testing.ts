@@ -97,7 +97,7 @@ export function createStubCore(): StubCore {
     },
     events: (): ActivityEvent[] => [],
     usage: () => ({ summary: stub.usageSummary, buckets: [], costPerReviewedPrUsd: null, successRate: null, revisionRate: null }),
-    policy: (repoId) => ({ repoId, version: 1, yaml: '', effective: { ...DEFAULT_POLICY, notifications: { ...DEFAULT_POLICY.notifications, ...stub.notifications } }, workflowMd: '' }),
+    policy: (repoId) => ({ repoId, version: 1, yaml: '', effective: { ...DEFAULT_POLICY, notifications: { ...DEFAULT_POLICY.notifications, ...stub.notifications } }, workflowMd: '', ruleFiles: [] }),
     validatePolicy: () => ({ ok: true, issues: [], effective: DEFAULT_POLICY }),
     updatePolicy(input) {
       if (input.yaml === 'invalid') throw new PolicyError([{ path: 'concurrency.global', message: 'must be at least 1' }]);

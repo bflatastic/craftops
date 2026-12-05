@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ActivityEvent, CHAT_LIMITS, ChangedFile, ChatMessage, Check, Finding, Priority, Repo, Run, Task } from './task';
-import { PolicyIssue, PolicyVersion } from './policy';
+import { PolicyIssue, PolicyVersion, RuleFiles } from './policy';
 
 export const DEFAULT_PORT = 7420;
 export const API_PREFIX = '/api/v1';
@@ -169,9 +169,12 @@ export const PolicyDocument = z.object({
   /** global merged with the repo override, fully defaulted (typed as Policy) */
   effective: z.unknown(),
   workflowMd: z.string(),
+  /** this repository's own rule files; always empty for the global policy */
+  ruleFiles: RuleFiles,
 });
 export type PolicyDocument = z.infer<typeof PolicyDocument>;
-export const PolicyUpdate = z.object({ repoId: z.string().nullable().default(null), yaml: z.string(), workflowMd: z.string().optional(), note: z.string().max(200).optional() });
+export const PolicyUpdate = z.object({ repoId: z.string().nullable().default(null), yaml: z.string(), workflowMd: z.string().optional(), ruleFiles: RuleFiles.optional(), note: z.string().max(200).optional() });
+export type PolicyUpdate = z.input<typeof PolicyUpdate>;
 export const PolicyValidation = z.object({ ok: z.boolean(), issues: z.array(PolicyIssue), effective: z.unknown().nullable() });
 export type PolicyValidation = z.infer<typeof PolicyValidation>;
 export const PolicyHistory = z.array(PolicyVersion);
