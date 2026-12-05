@@ -71,7 +71,7 @@ describe('issue → draft PR pipeline', () => {
     expect(h.workspace.removed).toEqual([task.id]);
 
     // merging by itself is off by default: the core never asked GitHub to merge, nor called anything beyond its narrow surface
-    const allowed: Array<keyof GitHubPort> = ['botLogin', 'listRepos', 'listWorkItems', 'getWorkItem', 'getChecks', 'getPullRequestDiff', 'getPullRequestDiscussion', 'isBranchProtected', 'gitAccess', 'findOpenPrByHead', 'createDraftPr', 'markReadyForReview', 'upsertComment'];
+    const allowed: Array<keyof GitHubPort> = ['botLogin', 'listRepos', 'listWorkItems', 'getWorkItem', 'getChecks', 'getPullRequestDiff', 'getPullRequestDiscussion', 'repliedBefore', 'isBranchProtected', 'gitAccess', 'findOpenPrByHead', 'createDraftPr', 'markReadyForReview', 'upsertComment'];
     expect([...new Set(h.github.calls.map((c) => c.method))].filter((m) => !allowed.includes(m))).toEqual([]);
     expect(h.github.calls.some((c) => /merge/i.test(c.method))).toBe(false);
     await h.core.stop();
@@ -493,6 +493,29 @@ describe('community pull requests', () => {
     expect(body.indexOf('Optional')).toBeLessThan(body.indexOf('Could tidy'));
     await h.settle();
     expect(h.github.publications()).toHaveLength(1);
+    await h.core.stop();
+  });
+
+  it('adds the first-contact line only for an author who was never answered, and keeps it on that pull request', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy('publishing:\n  postReviewComments: true\n  firstContactNote: "Chat with us: https://chat.example/x"\n');
+    h.github.markReplied('rin');
+    const fresh = h.github.addPr(REPO, { title: 'Fix ruler labels', author: 'mika' });
+    const known = h.github.addPr(REPO, { title: 'Fix zoom', author: 'rin' });
+    const app = h.github.addPr(REPO, { title: 'Bump deps', author: 'renovate[bot]' });
+    await h.settle();
+    const body = (number: number) => (h.github.publications().findLast((c) => c.method === 'upsertComment' && c.args[1] === number)!.args[2] as { body: string }).body;
+    expect(body(fresh.number)).toContain('\n\nChat with us: https://chat.example/x\n\n_Reviewed at');
+    expect(body(known.number)).not.toContain('Chat with us');
+    expect(body(app.number)).not.toContain('Chat with us');
+
+    // answered elsewhere since, and a new commit: the comment is rewritten and still carries the line
+    h.github.markReplied('mika');
+    h.github.movePrHead(REPO, fresh.number);
+    await h.settle();
+    expect(h.github.publications().filter((c) => c.method === 'upsertComment' && c.args[1] === fresh.number)).toHaveLength(2);
+    expect(body(fresh.number)).toContain('Chat with us');
     await h.core.stop();
   });
 

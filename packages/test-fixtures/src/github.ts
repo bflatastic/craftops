@@ -28,6 +28,8 @@ export interface FakeGitHub extends GitHubPort {
   /** adds a complete item as-is (demo data) */
   addItem(repo: Target, item: WorkItem, diff?: string | null): WorkItem;
   setDiff(repo: Target, number: number, diff: string): void;
+  /** the account has answered this person somewhere before */
+  markReplied(login: string): void;
   item(repo: Target, number: number): WorkItem;
   items(repo: Target): WorkItem[];
   update(repo: Target, number: number, patch: Partial<Omit<WorkItem, 'pr'>>): void;
@@ -70,6 +72,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
   const pushedAt = new Map<string, number>();
   const timeline = [...(seed.timeline ?? [])].sort((a, b) => a.atMs - b.atMs);
   const calls: FakeGitHub['calls'] = [];
+  const repliedTo = new Set<string>();
 
   const state = (target: Target): RepoState => {
     const found = repos.get(typeof target === 'string' ? target : repoSlug(target));
@@ -127,6 +130,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
     getPullRequestDiff: async (repo, number) =>
       state(repo).diffs.get(number) ?? `diff --git a/src/pr-${number}.ts b/src/pr-${number}.ts\n--- a/src/pr-${number}.ts\n+++ b/src/pr-${number}.ts\n@@ -1 +1,2 @@\n export {};\n+// change at ${get(repo, number).pr?.headSha}\n`,
     getPullRequestDiscussion: async (repo, number) => structuredClone(state(repo).discussions.get(number) ?? []),
+    repliedBefore: async (_repo, login) => repliedTo.has(login),
     isBranchProtected: async (repo, branch) => branch === state(repo).defaultBranch || state(repo).protectedBranches.has(branch),
     gitAccess: async (repo) => ({ url: state(repo).gitUrl, authHeader: null }),
     async findOpenPrByHead(repo, headBranch) {
@@ -182,6 +186,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
     addPr: (repo: Target, input: ItemInput) => add(repo, 'pull_request', input),
     addItem: (repo: Target, { kind, pr, ...rest }: WorkItem, diff?: string | null) => add(repo, kind, { ...rest, ...(pr && { pr }), ...(typeof diff === 'string' && { diff }) }),
     setDiff: (repo: Target, number: number, diff: string) => void state(repo).diffs.set(number, diff),
+    markReplied: (login: string) => void repliedTo.add(login),
     item: get,
     items: (repo: Target) => [...state(repo).items.values()],
     update(repo: Target, number: number, patch: Partial<Omit<WorkItem, 'pr'>>) {

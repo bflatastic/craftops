@@ -89,6 +89,8 @@ export interface GitHubPort {
   getPullRequestDiff(repo: RepoRef, number: number): Promise<string>;
   /** everything said on a pull request so far, oldest first */
   getPullRequestDiscussion(repo: RepoRef, number: number): Promise<DiscussionEntry[]>;
+  /** true when the account already commented on another issue or pull request of this owner that involves `login`; `except` is the pull request being answered now */
+  repliedBefore(repo: RepoRef, login: string, except: number): Promise<boolean>;
   isBranchProtected(repo: RepoRef, branch: string): Promise<boolean>;
   /** Clone/push URL plus a short-lived auth header. Only the control plane ever sees the header. */
   gitAccess(repo: RepoRef): Promise<{ url: string; authHeader: string | null }>;

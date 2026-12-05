@@ -271,6 +271,15 @@ function createPort(identity: Identity): GitHubPort {
       ].sort((a, b) => a.at.localeCompare(b.at));
     },
 
+    async repliedBefore(repo, login, except) {
+      const { gh } = await on(repo);
+      // an app comments as "app/slug" in a search, a person under their login
+      const self = (await port.botLogin()).replace(/^(.+)\[bot\]$/, 'app/$1');
+      const { data } = await gh.rest.search.issuesAndPullRequests({ q: `user:${repo.owner} involves:${login} commenter:${self}`, per_page: 2 });
+      const here = `/repos/${repoSlug(repo)}`.toLowerCase();
+      return data.items.some((found) => found.number !== except || !found.repository_url.toLowerCase().endsWith(here));
+    },
+
     async isBranchProtected(repo, branch) {
       const { gh, at } = await on(repo);
       // fail closed: a branch whose protection cannot be read is treated as protected

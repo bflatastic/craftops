@@ -92,7 +92,7 @@ export interface TransitionInput {
  * foreign_head: a commit on the bot's branch that CraftOps did not make; it is inspected read-only, never built on.
  * chat_taken: id of the newest operator message the task was already sent back to the implementer for.
  */
-export type TaskNote = 'item_closed' | 'covered_by' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken';
+export type TaskNote = 'item_closed' | 'covered_by' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact';
 
 export type Store = ReturnType<typeof createStore>;
 

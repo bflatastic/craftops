@@ -284,6 +284,19 @@ describe('reads', () => {
     ]);
   });
 
+  it('knows whether the account answered a person before, in another thread of the same owner', async () => {
+    const found = (number: number, slug = 'acme/widgets') => ({ number, repository_url: `https://api.github.com/repos/${slug}` });
+    const asked = async (items: unknown[], asUser = false) => {
+      const { github, calls } = setup({ 'GET /search/issues': { body: { total_count: items.length, incomplete_results: false, items } }, 'GET /user': { body: { login: 'me' } } }, {}, asUser);
+      return { replied: await github.repliedBefore(repo, 'mika', 9), q: calls.find((call) => call.route === 'GET /search/issues')!.url.searchParams.get('q') };
+    };
+    // the pull request being answered does not count: its own review comment would always be found
+    expect(await asked([found(9)], true)).toEqual({ replied: false, q: 'user:acme involves:mika commenter:me' });
+    expect((await asked([found(9), found(4)], true)).replied).toBe(true);
+    expect((await asked([found(9, 'acme/other')], true)).replied).toBe(true);
+    expect(await asked([])).toEqual({ replied: false, q: 'user:acme involves:mika commenter:app/craftops-test' });
+  });
+
   it('reports branch protection and fails closed when it cannot be read', async () => {
     const { github } = setup({
       [`GET ${R}/branches/main`]: { body: { name: 'main', protected: true } },
