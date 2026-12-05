@@ -40,7 +40,9 @@ export function checkPublication(req: PublicationRequest): GateResult {
     need(base !== null, 'There is no base branch to open the pull request against.');
     need(base === null || base !== branch, 'The branch and its base are the same.');
     for (const file of req.changedFiles) need(!matchesAny(file, policy.paths.restricted), `Change touches restricted path "${file}" — needs human review.`);
-    need(req.requiredChecksPassed, 'Required validation checks have not passed.');
+    // say which of the two it is: a check that failed, or rules under which no check can exist
+    const unvouched = !policy.validation.requireCi && policy.validation.commands.length === 0;
+    need(req.requiredChecksPassed, unvouched ? 'Nothing vouches for this change: the rules have no validation commands and do not require CI. Add validation commands in the rules.' : 'Required validation checks have not passed.');
     need(task.headSha !== null && task.validatedSha === task.headSha, 'Validation evidence is missing or was produced on an older commit.');
     if (policy.review.required || merge) {
       need(reviewed, STALE_REVIEW);

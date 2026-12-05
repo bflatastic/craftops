@@ -112,7 +112,7 @@ describe('publication gate at the moment of each call (M1)', () => {
     const number = h.issue('Add a tooltip');
     await h.settle();
 
-    expect(h.task(number)).toMatchObject({ state: 'blocked', stateReason: expect.stringContaining('Required validation checks have not passed') });
+    expect(h.task(number)).toMatchObject({ state: 'blocked', stateReason: expect.stringContaining('Nothing vouches for this change: the rules have no validation commands and do not require CI. Add validation commands in the rules.') });
     expect(h.workspace.pushes).toEqual([]);
     await h.core.stop();
   });
