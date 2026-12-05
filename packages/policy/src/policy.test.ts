@@ -79,7 +79,9 @@ describe('parsePolicyYaml', () => {
   it('has no setting that could switch a hard rule on', () => {
     // merging by itself is a rule that ships switched off, not a hard rule
     expect(DEFAULT_POLICY.publishing.autoMerge).toBe(false);
-    expect(HARD_RULES).toMatchObject({ pushToProtectedBranch: false, forcePush: false, writeToContributorBranch: false, workerCanPublish: false, expandRepositoryPermissions: false });
+    expect(HARD_RULES).toMatchObject({ pushToProtectedBranch: false, forcePush: false, workerCanPublish: false, expandRepositoryPermissions: false });
+    // writing to a contributor's branch and running their code here are rules too, and they also ship switched off
+    expect(DEFAULT_POLICY).toMatchObject({ publishing: { fixReviewedPrs: false }, validation: { runContributorCode: 'never' } });
     expect(issuesOf(parsePolicyYaml('autoMerge: true\nforcePush: true\n')).map((i) => i.path)).toEqual(['autoMerge', 'forcePush']);
   });
 });
@@ -145,7 +147,7 @@ describe('DEFAULT_WORKFLOW_MD', () => {
 
 describe('branches.botPrefix (L5)', () => {
   it('rejects any prefix other than the shipped one, in the global policy and in an override', () => {
-    const issue = { path: 'branches.botPrefix', message: 'Must stay "agent/": CraftOps only pushes branches under this prefix.' };
+    const issue = { path: 'branches.botPrefix', message: 'Must stay "agent/": CraftOps creates its branches under this prefix.' };
     expect(parsePolicyYaml('branches:\n  botPrefix: bot/\n')).toEqual({ ok: false, issues: [issue] });
     expect(parsePolicyYaml('branches:\n  botPrefix: ""\n')).toEqual({ ok: false, issues: [issue] });
     expect(resolvePolicy('', 'branches:\n  botPrefix: agent/x-\n')).toEqual({ ok: false, issues: [issue] });

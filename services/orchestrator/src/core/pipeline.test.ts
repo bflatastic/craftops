@@ -465,6 +465,13 @@ describe('community pull requests', () => {
     await h.settle();
     expect(h.task(b.number, 'pr_review').state).toBe('ready_for_merge');
     expect(h.workspace.validations).toEqual([expect.objectContaining({ runner: 'container', sha: b.pr!.headSha })]);
+
+    // "host" runs it on this computer, container or not
+    h.policy(`${VALIDATION}  runContributorCode: host\n`);
+    const c = h.pr('Third');
+    await h.settle();
+    expect(h.task(c.number, 'pr_review').state).toBe('ready_for_merge');
+    expect(h.workspace.validations.at(-1)).toMatchObject({ runner: 'host', sha: c.pr!.headSha });
     expect(h.workspace.pushes).toEqual([]);
     await h.core.stop();
   });
@@ -537,6 +544,238 @@ describe('community pull requests', () => {
     const skipped = h.core.events({ type: 'admission.skipped', limit: 50 });
     expect(skipped.map((e) => e.data.number).sort()).toEqual([1, 2, 3, 4]);
     expect(skipped.find((e) => e.data.number === 4)!.message).toContain('Pull request #5 already addresses this issue');
+    await h.core.stop();
+  });
+});
+
+describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () => {
+  const FIXING = `${VALIDATION}  runContributorCode: host\npublishing:\n  fixReviewedPrs: true\n  postReviewComments: true\n`;
+  const fixer = (over: Record<string, unknown> = {}) => ({ output: { summary: 'Handle the empty case', plan: '', commitType: 'fix', testsChanged: true, needsHuman: null, reply: null, ...over } });
+  const asks = { output: { ...changes('Off by one'), summary: 'Thanks @mika, one thing.' } };
+  const approves = { output: { verdict: 'approve', summary: 'Thanks @mika, this works now.', findings: [] } };
+  const transitions = (h: ReturnType<typeof harness>, number: number) => h.detail(number, 'pr_review').timeline.filter((e) => e.type === 'task.transition').map((e) => e.data.to);
+  const lastComment = (h: ReturnType<typeof harness>) => (h.github.publications().findLast((c) => c.method === 'upsertComment')!.args[2] as { body: string }).body;
+
+  it('fixes what the review found, has the fix reviewed, pushes it on top of their commit and says so; then fixes CI on its own commit', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy(FIXING);
+    h.codex.script.review = [asks, approves, approves];
+    h.claude.script.implement = fixer();
+    const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
+    const theirs = pr.pr!.headSha;
+    await h.settle();
+
+    const { task } = h.detail(pr.number, 'pr_review');
+    const fix = task.headSha!;
+    expect(fix).not.toBe(theirs);
+    expect(task).toMatchObject({ state: 'waiting_ci', revision: 1, validatedSha: fix, reviewedSha: fix, reviewVerdict: 'approve', baseRef: 'main', branch: 'fix-rulers' });
+    expect(transitions(h, pr.number)).toEqual(['triaged', 'queued', 'validating', 'reviewing', 'revising', 'validating', 'reviewing', 'draft_pr', 'waiting_ci']);
+    // their code ran here, as the rule says: their commit first, then the fix
+    expect(h.workspace.validations.map((v) => [v.runner, v.sha])).toEqual([['host', theirs], ['host', fix]]);
+    // the fixer worked in a checkout of their branch, on what must change and nothing else
+    expect(h.claude.calls).toHaveLength(1);
+    expect(h.claude.calls[0]).toMatchObject({ role: 'implement', readOnly: false, cwd: expect.stringContaining(task.id) });
+    expect(h.claude.calls[0]!.system).toContain('keep their commits and their approach');
+    expect(h.claude.calls[0]!.prompt).toContain("a checkout of this pull request's branch");
+    expect(h.claude.calls[0]!.prompt).toContain('Off by one');
+    // the second review judged the fix from the workspace, knowing whose commits they are
+    const second = h.codex.calls[1]!.prompt;
+    expect(second).toContain(`Commit under review: ${fix}`);
+    expect(second).toContain('src/fix-rulers/change-1.ts');
+    expect(second).toContain('do not describe these commits as theirs');
+    // one push, of the reviewed commit, onto exactly their commit; and one comment, after it
+    expect(h.workspace.pushes).toEqual([{ taskId: task.id, branch: 'fix-rulers', sha: fix, remoteUrl: expect.any(String), onto: theirs }]);
+    expect(h.github.item(REPO, pr.number).pr!.headSha).toBe(fix);
+    expect(h.github.publications().map((c) => c.method)).toEqual(['upsertComment']);
+    const subject = `fix: Handle the empty case (#${pr.number})`;
+    expect(lastComment(h)).toBe(`Thanks @mika, this works now.\n\n**What I pushed to your branch** (your commits are unchanged; mine go on top):\n\n- \`${fix.slice(0, 7)}\` ${subject}\n\n_Reviewed at \`${fix.slice(0, 7)}\`._`);
+    expect(h.eventTypes()).toContain('publication.pushed');
+
+    // CI fails on the commit it pushed: that is its own to fix, on top again
+    h.github.setChecks(REPO, fix, [{ name: 'ci/test', status: 'failed' }]);
+    h.clock.advance(1000);
+    await h.settle();
+    const again = h.task(pr.number, 'pr_review');
+    expect(again).toMatchObject({ state: 'waiting_ci', revision: 2, reviewedSha: again.headSha });
+    expect(h.claude.calls[1]!.prompt).toContain('Failed checks');
+    expect(h.workspace.pushes[1]).toMatchObject({ sha: again.headSha, onto: fix });
+    expect(lastComment(h)).toContain(`- \`${fix.slice(0, 7)}\` ${subject}\n- \`${again.headSha!.slice(0, 7)}\` ${subject}`);
+    // green: ready, and never more than it was asked to do
+    h.github.setChecks(REPO, again.headSha!, [{ name: 'ci/test' }]);
+    h.clock.advance(1000);
+    await h.settle();
+    expect(h.task(pr.number, 'pr_review').state).toBe('ready_for_merge');
+    expect(h.github.calls.some((c) => /merge/i.test(c.method))).toBe(false);
+    await h.core.stop();
+  });
+
+  it('merges the base branch in when the pull request conflicts with it, also when the review approved', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy(FIXING);
+    h.claude.script.implement = fixer({ summary: 'Bring the branch up to date' });
+    h.workspace.conflicts = ['src/rulers.ts'];
+    const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers', mergeable: false } });
+    const theirs = pr.pr!.headSha;
+    await h.settle();
+
+    const task = h.task(pr.number, 'pr_review');
+    expect(task).toMatchObject({ state: 'waiting_ci', revision: 1 });
+    expect(h.workspace.merges).toEqual([{ taskId: task.id, baseRef: 'main' }]);
+    expect(h.claude.calls[0]!.prompt).toMatch(/left with conflict markers[\s\S]*base branch: main\nsrc\/rulers\.ts/);
+    // the first review was told about the conflict; the review of the fix is not, and nobody is asked to rebase
+    expect(h.codex.calls[0]!.prompt).toContain('conflicts with its base branch "main"');
+    expect(h.codex.calls[1]!.prompt).not.toContain('conflicts with its base branch');
+    expect(h.workspace.pushes).toEqual([expect.objectContaining({ sha: task.headSha, onto: theirs })]);
+    expect(lastComment(h)).toContain('**What I pushed to your branch**');
+    expect(lastComment(h)).not.toContain('**Conflicts:**');
+    await h.core.stop();
+  });
+
+  it('leaves the pull request to its author when the fixes are used up, tells them what is open, and starts over on their next commit', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy(`${FIXING}review:\n  maxRevisions: 1\n`);
+    h.codex.script.review = asks;
+    h.claude.script.implement = fixer();
+    const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers', mergeable: false } });
+    const theirs = pr.pr!.headSha;
+    await h.settle();
+
+    // one fix, a review that still asks for changes, then their own commit is reviewed once more for the comment
+    expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'changes_requested', headSha: theirs, reviewedSha: theirs, revision: 1 });
+    expect(h.claude.calls).toHaveLength(1);
+    expect(h.codex.calls).toHaveLength(3);
+    expect(h.eventTypes()).toContain('task.fix_dropped');
+    expect(h.workspace.pushes).toEqual([]);
+    expect(h.github.item(REPO, pr.number).pr!.headSha).toBe(theirs);
+    expect(h.github.publications().map((c) => c.method)).toEqual(['upsertComment']);
+    const body = lastComment(h);
+    expect(body).toContain('**Before this can merge:**\n\n- **Off by one**');
+    expect(body).toContain('**Conflicts:** this branch conflicts with `main`. Could you rebase it');
+    expect(body).not.toContain('pushed');
+    expect(body).toContain(`_Reviewed at \`${theirs.slice(0, 7)}\`._`);
+    // it does not try again on the same commit
+    await h.settle();
+    expect(h.claude.calls).toHaveLength(1);
+
+    // the author pushes: a new commit, a fresh set of fixes
+    const next = h.github.movePrHead(REPO, pr.number);
+    h.github.setChecks(REPO, next, [{ name: 'ci/test' }]);
+    h.github.item(REPO, pr.number).pr!.mergeable = true;
+    h.codex.script.review = approves;
+    h.clock.advance(1000);
+    await h.settle();
+    expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'ready_for_merge', headSha: next, revision: 0 });
+    await h.core.stop();
+  });
+
+  it('goes back to the author when the fixer asks for a human', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy(FIXING);
+    h.codex.script.review = asks;
+    h.claude.script.implement = fixer({ needsHuman: 'Which spacing is wanted?' });
+    const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
+    await h.settle();
+
+    const { task, messages } = h.detail(pr.number, 'pr_review');
+    expect(task).toMatchObject({ state: 'changes_requested', headSha: pr.pr!.headSha });
+    expect(messages.map((m) => m.text)).toContain('Which spacing is wanted?');
+    expect(h.claude.calls).toHaveLength(1);
+    expect(h.workspace.pushes).toEqual([]);
+    expect(lastComment(h)).toContain('**Before this can merge:**');
+    await h.core.stop();
+  });
+
+  it('drops a fix in the making when the author pushes, and reviews their new commit from scratch', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy(FIXING);
+    const held = gate();
+    h.codex.script.review = [asks, { until: held.promise }, approves];
+    h.claude.script.implement = fixer();
+    const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
+    await h.pump(12);
+    // the fix is committed here and its review is running; GitHub still has their commit
+    const fixing = h.task(pr.number, 'pr_review');
+    expect(fixing).toMatchObject({ state: 'reviewing', revision: 1 });
+    expect(fixing.headSha).not.toBe(pr.pr!.headSha);
+
+    const next = h.github.movePrHead(REPO, pr.number);
+    h.github.setChecks(REPO, next, [{ name: 'ci/test' }]);
+    h.clock.advance(1000);
+    await h.pump();
+    held.open();
+    await h.settle();
+
+    expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'ready_for_merge', headSha: next, reviewedSha: next, revision: 0 });
+    expect(h.workspace.pushes).toEqual([]);
+    expect(h.github.item(REPO, pr.number).pr!.headSha).toBe(next);
+    expect(lastComment(h)).not.toContain('pushed');
+    await h.core.stop();
+  });
+
+  it('gives the fix up when the gate refuses the push', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy(FIXING);
+    h.codex.script.review = [asks, approves, asks];
+    h.claude.script.implement = fixer();
+    // the fix itself touches a restricted path: parked for a person, and never pushed when they let it continue
+    h.workspace.changes = () => ['.github/workflows/ci.yml'];
+    const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
+    await h.settle();
+    const parked = h.task(pr.number, 'pr_review');
+    expect(parked).toMatchObject({ state: 'blocked', stateReason: expect.stringContaining('restricted path .github/workflows/ci.yml') });
+    expect(h.core.taskAction(parked.id, { action: 'retry' }, USER).ok).toBe(true);
+    await h.settle();
+
+    expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'changes_requested', headSha: pr.pr!.headSha });
+    expect(h.workspace.pushes).toEqual([]);
+    expect(h.core.events({ type: 'publication.denied', limit: 5 }).map((e) => e.message)).toEqual([`Pushing the fix for #${pr.number} was denied by the gate`]);
+    await h.core.stop();
+  });
+
+  it('asks the author instead where it may not write: a fork without edits by maintainers, a protected branch, a read-only repository', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy(FIXING);
+    h.codex.script.review = asks;
+    const fork = h.pr('From a fork', { pr: { headRef: 'patch-1', isFork: true, headRepo: 'mika/app' } });
+    h.github.protectBranch(REPO, 'stable');
+    const guarded = h.pr('From a protected branch', { pr: { headRef: 'stable' } });
+    await h.settle();
+    for (const pr of [fork, guarded]) expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'changes_requested', revision: 0, headSha: pr.pr!.headSha });
+    expect(h.claude.calls).toEqual([]);
+    expect(h.workspace.pushes).toEqual([]);
+    // a branch it cannot write to is not even asked about
+    expect(h.github.calls.filter((c) => c.method === 'isBranchProtected').map((c) => c.args[1])).toEqual(['stable']);
+    expect(lastComment(h)).toContain('**Before this can merge:**');
+    await h.core.stop();
+  });
+
+  it('pushes to a fork that allows edits by maintainers when signed in as a person', async () => {
+    let time = Date.UTC(2026, 0, 15, 12);
+    const clock = { now: () => time, advance: (ms: number) => void (time += ms) };
+    const github = createFakeGitHub({ now: clock.now, repos: [{ owner: 'acme', name: 'app' }, { owner: 'mika', name: 'app' }], botLogin: 'ada', personal: true });
+    const h = harness({ world: { github, workspace: createFakeWorkspace(), clock } });
+    await h.enable();
+    h.policy(FIXING);
+    h.codex.script.review = [asks, approves];
+    h.claude.script.implement = fixer();
+    const pr = h.pr('Fix ruler labels', { pr: { headRef: 'patch-1', isFork: true, headRepo: 'mika/app', maintainerCanModify: true } });
+    // the fake follows a push only inside one repository: GitHub itself moves the pull request's head
+    h.workspace.onPush = (push) => void h.github.movePrHead(REPO, pr.number, push.sha);
+    const theirs = pr.pr!.headSha;
+    await h.settle();
+
+    const task = h.task(pr.number, 'pr_review');
+    expect(task).toMatchObject({ state: 'waiting_ci', revision: 1 });
+    // pushed to the fork, after asking about the branch there
+    expect(h.workspace.pushes).toEqual([{ taskId: task.id, branch: 'patch-1', sha: task.headSha, remoteUrl: 'https://github.invalid/mika/app.git', onto: theirs }]);
+    expect(h.github.calls.filter((c) => c.method === 'isBranchProtected').map((c) => c.args)).toContainEqual([{ owner: 'mika', name: 'app' }, 'patch-1']);
     await h.core.stop();
   });
 });

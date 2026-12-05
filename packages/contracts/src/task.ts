@@ -290,7 +290,7 @@ export const repoGrants = (mode: Repo['mode']): string[] => [
   'run AI agents and validation in isolated workspaces (this spends budget)',
   mode === 'draft_pr' ? 'push branches that carry the bot prefix and open DRAFT pull requests' : 'report its findings here — it does not push branches or open pull requests',
 ];
-export const REPO_LIMITS = 'It never pushes to protected branches and never writes to a contributor’s branch. A human merges, on GitHub, unless you let CraftOps merge pull requests in Rules.';
+export const REPO_LIMITS = 'It never pushes to protected branches and never force-pushes. It writes to a contributor’s branch only when you turn on fixing pull requests in Rules. A human merges, on GitHub, unless you let CraftOps merge pull requests in Rules.';
 
 /** Shown by both apps before a task is deleted. */
 export const DELETE_NOTE =

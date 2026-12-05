@@ -91,8 +91,11 @@ export interface TransitionInput {
  * covered_by: number of the maintainer PR this task was set aside for.
  * foreign_head: a commit on the bot's branch that CraftOps did not make; it is inspected read-only, never built on.
  * chat_taken: id of the newest operator message the task was already sent back to the implementer for.
+ * fix_base: someone else's pull request carries commits of ours that are not pushed yet; this is the commit on GitHub they sit on.
+ * fix_commits: JSON list of our commits on someone else's pull request since its author last pushed.
+ * fix_gave_up: the commit of someone else's pull request that CraftOps stopped trying to fix; it is left to its author.
  */
-export type TaskNote = 'item_closed' | 'covered_by' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact';
+export type TaskNote = 'item_closed' | 'covered_by' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact' | 'fix_base' | 'fix_commits' | 'fix_gave_up';
 
 export type Store = ReturnType<typeof createStore>;
 

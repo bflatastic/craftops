@@ -39,6 +39,8 @@ discovered → triaged → queued → planning → implementing → validating �
                                                               └─ revising ◀┘ (bounded, default 2)
 pr_review tasks:  queued → validating (read-only) → reviewing → waiting_ci → ready_for_merge | changes_requested
                   (waiting_ci only when the rules require CI; a failed required check keeps the task there, named)
+                  with publishing.fixReviewedPrs: reviewing → revising → validating → reviewing, then the fix is pushed on top of
+                  the author's commits (bounded by review.maxRevisions; given up → reviewed once more as it is, changes_requested)
 side states:      waiting_dependency · waiting_scope_lock · rate_limited · paused · blocked · failed · cancelled · superseded · closed
 ```
 

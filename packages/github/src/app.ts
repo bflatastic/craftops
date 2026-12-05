@@ -40,6 +40,7 @@ function toWorkItem(repo: RepoRef, issue: Issue, pull: Pull | null): WorkItem {
       baseRef: pull.base.ref,
       baseSha: pull.base.sha,
       isFork: pull.head.repo?.id !== pull.base.repo.id,
+      maintainerCanModify: pull.maintainer_can_modify ?? false,
       mergeable: pull.mergeable ?? null,
       linkedIssues: parseLinkedIssues(pull.body, repo),
       reviewRequested: (pull.requested_reviewers ?? []).map((reviewer) => reviewer.login),
