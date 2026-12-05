@@ -60,7 +60,7 @@ export function ciVerdict(ci: CiStatus[], at: string): { status: 'passed' | 'fai
   const relevant = deciding(ci);
   const names = (status: CiStatus['status']) => relevant.filter((c) => c.status === status).map((c) => c.name).join(', ');
   if (names('failed')) return { status: 'failed', detail: names('failed') };
-  const waiting = !relevant.length ? `no checks reported yet for ${at}. If this repository has no CI, turn off validation.requireCi in its rules` : names('pending') ? `${names('pending')} still running` : !names('passed') ? 'every check was skipped' : null;
+  const waiting = !relevant.length ? `no checks reported yet for ${at}. If this repository has no CI, turn off validation.requireCi in its rules and add validation commands there` : names('pending') ? `${names('pending')} still running` : !names('passed') ? 'every check was skipped' : null;
   return waiting === null ? { status: 'passed', detail: names('passed') } : { status: 'pending', detail: waiting };
 }
 
