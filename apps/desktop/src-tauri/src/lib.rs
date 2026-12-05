@@ -1,23 +1,12 @@
 //! Native shell for the CraftOps desktop client. Jobs run in the separate CraftOps service;
-//! this process only hosts the webview, the tray, and keychain access.
+//! this process only hosts the webview, the tray and keychain access, and starts that service
+//! on this computer when asked to.
 
 mod menu;
 mod secrets;
+mod server;
 
 use tauri::WindowEvent;
-
-/// The key a CraftOps server running on this computer leaves in its data folder (orchestrator `main.ts`), so pairing
-/// with it needs no typed code. `None` when no such server is running, or when it uses a non-default data folder.
-#[tauri::command]
-fn local_pairing_key(app: tauri::AppHandle) -> Option<String> {
-    let folder = if cfg!(any(windows, target_os = "macos")) {
-        "CraftOps"
-    } else {
-        "craftops"
-    };
-    let dir = tauri::Manager::path(&app).local_data_dir().ok()?;
-    std::fs::read_to_string(dir.join(folder).join("local-pairing.key")).ok()
-}
 
 /// Passed by the autostart entry so a login launch stays in the tray.
 const HIDDEN_ARG: &str = "--hidden";
@@ -48,13 +37,15 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(server::LocalServer::default())
         .enable_macos_default_menu(false)
         .invoke_handler(tauri::generate_handler![
             secrets::secret_get,
             secrets::secret_set,
             secrets::secret_delete,
             menu::set_tray_status,
-            local_pairing_key,
+            server::local_pairing_key,
+            server::start_local_server,
         ])
         .on_menu_event(menu::on_event)
         .on_window_event(|window, event| {
@@ -79,15 +70,15 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("failed to start CraftOps")
-        .run(|_app, _event| {
+        .run(|app, event| match event {
+            // The server this app started stops with it.
+            tauri::RunEvent::Exit => tauri::Manager::state::<server::LocalServer>(app).stop(),
             // Dock icon click while the window is hidden in the tray.
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen {
+            tauri::RunEvent::Reopen {
                 has_visible_windows: false,
                 ..
-            } = _event
-            {
-                menu::show_main(_app);
-            }
+            } => menu::show_main(app),
+            _ => {}
         });
 }

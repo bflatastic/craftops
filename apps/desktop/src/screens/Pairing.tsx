@@ -1,12 +1,11 @@
-import { DEFAULT_PORT, DEMO_PAIRING_CODE } from '@craftops/contracts';
+import { DEMO_PAIRING_CODE } from '@craftops/contracts';
 import { ArrowLeft, ChevronRight, CircleCheck, FlaskConical, Globe, Server } from 'lucide-react';
 import { memo, useState, type ReactNode } from 'react';
-import { probe, useSession } from '../app/session';
+import { LOCAL_URL, probe, useSession } from '../app/session';
 import { errorMessage } from '../app/store';
 import { platform } from '../platform';
 import { Button, Mono, TextField } from '../ui';
 
-const LOCAL_URL = `http://127.0.0.1:${DEFAULT_PORT}`;
 type Mode = 'demo' | 'local' | 'remote';
 type Health = Awaited<ReturnType<ReturnType<typeof probe>['health']>>;
 
@@ -183,15 +182,18 @@ function ServerStep({ remote }: { remote: boolean }) {
 export const Pairing = memo(function Pairing() {
   const { pair } = useSession();
   const [mode, setMode] = useState<Mode | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
   const choice = CHOICES.find((c) => c.mode === mode);
   const choose = async (next: Mode) => {
     if (next === 'local' && platform.isTauri) {
-      // a server on this computer leaves the desktop app a key: pair at once, and show the form only when there is none or it is refused
-      setBusy(true);
-      const key = await platform.localPairingKey();
+      // the desktop app runs the server itself and pairs with the key it leaves: the form is only for when that does not work
+      setStarting(true);
+      const failed = await platform.localServer.start().then(() => null, String);
+      const key = await platform.localServer.pairingKey();
       if (key && (await pair(LOCAL_URL, key).then(() => true, () => false))) return;
-      setBusy(false);
+      setStarting(false);
+      setStartError(failed);
     }
     setMode(next);
   };
@@ -206,11 +208,13 @@ export const Pairing = memo(function Pairing() {
           <ul aria-label="How do you want to connect?" className="divide-y divide-line border-y border-line">
             {CHOICES.map((c) => (
               <li key={c.mode}>
-                <button type="button" disabled={busy} onClick={() => void choose(c.mode)} className="focus-inset flex w-full items-center gap-3 px-1 py-3 text-left hover:bg-raised">
+                <button type="button" disabled={starting} aria-busy={starting && c.mode === 'local'} onClick={() => void choose(c.mode)} className="focus-inset flex w-full items-center gap-3 px-1 py-3 text-left hover:bg-raised">
                   <span className="shrink-0 text-muted">{c.icon}</span>
                   <span className="min-w-0 flex-1">
                     <span className="block font-medium">{c.title}</span>
-                    <span className="block text-muted">{c.detail}</span>
+                    <span className="block text-muted" aria-live="polite">
+                      {starting && c.mode === 'local' ? 'Starting the server on this computer…' : c.detail}
+                    </span>
                   </span>
                   <ChevronRight size={16} aria-hidden className="shrink-0 text-faint" />
                 </button>
@@ -225,6 +229,12 @@ export const Pairing = memo(function Pairing() {
               </Button>
               <h2 className="font-semibold">{choice.title}</h2>
             </div>
+            {choice.mode === 'local' && startError && (
+              <div role="alert" className="flex flex-col gap-1">
+                <p className="text-danger">The server could not be started on this computer.</p>
+                <pre className="rounded-md bg-raised px-3 py-2 font-mono text-sm whitespace-pre-wrap">{startError}</pre>
+              </div>
+            )}
             {/* keyed so switching between local and remote starts from a clean form */}
             {choice.mode === 'demo' ? <DemoStep /> : <ServerStep key={choice.mode} remote={choice.mode === 'remote'} />}
           </section>

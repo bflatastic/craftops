@@ -76,7 +76,7 @@ describe('untrusted text in prompts (M2)', () => {
 describe('CI verdict (H1, H2)', () => {
   const ci = (...checks: Array<[string, 'passed' | 'failed' | 'pending' | 'skipped', boolean?]>) => checks.map(([name, status, required = true]) => ({ name, status, required }));
   it('needs positive evidence: at least one deciding check passed, none failed, none pending', () => {
-    expect(ciVerdict([], 'abc1234')).toEqual({ status: 'pending', detail: 'no checks reported yet for abc1234' });
+    expect(ciVerdict([], 'abc1234')).toEqual({ status: 'pending', detail: 'no checks reported yet for abc1234. If this repository has no CI, turn off validation.requireCi in its rules' });
     expect(ciVerdict(ci(['build', 'passed'], ['test', 'pending']), 'x')).toEqual({ status: 'pending', detail: 'test still running' });
     expect(ciVerdict(ci(['build', 'pending'], ['test', 'failed']), 'x')).toEqual({ status: 'failed', detail: 'test' });
     expect(ciVerdict(ci(['build', 'skipped']), 'x')).toEqual({ status: 'pending', detail: 'every check was skipped' });

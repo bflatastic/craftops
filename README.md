@@ -56,8 +56,10 @@ Live mode never starts by accident: it needs `CRAFTOPS_MODE=live`. Beyond that i
 1. **GitHub**: the GitHub CLI sign-in (`gh auth login`). CraftOps then acts as you. A dedicated GitHub App is optional, for a shared server — [docs/github-app.md](docs/github-app.md)
 2. **Agents**: the Claude Code and Codex logins saved on the computer (`claude`, `codex login`). API keys are optional — [docs/providers.md](docs/providers.md)
 
+In the desktop app, choose **Local server**: the app starts the server on this computer, pairs with it and stops it again when you quit. (This works for an app built from this checkout; the server is not bundled into installers yet.) To run the server yourself instead, for example on another machine:
+
 ```sh
-CRAFTOPS_MODE=live pnpm --filter @craftops/orchestrator start      # the desktop app on this computer pairs by itself: choose "Local server"
+CRAFTOPS_MODE=live pnpm --filter @craftops/orchestrator start      # the desktop app on the same computer pairs by itself: choose "Local server"
 # PowerShell: $env:CRAFTOPS_MODE = 'live'; pnpm --filter @craftops/orchestrator start
 # other settings: infra/env.example
 # for other devices (a phone, another computer), a one-time code:
