@@ -3,8 +3,14 @@ import { z } from 'zod';
 import { ROLE_OUTPUT } from '@craftops/contracts';
 import type { Check, Finding, Repo, Task, WorkItem } from '@craftops/contracts';
 
-/** JSON Schema of a role's final answer. Strict (no extra properties, every property required), as the providers demand. */
-export const outputSchema = (role: keyof typeof ROLE_OUTPUT) => z.toJSONSchema(ROLE_OUTPUT[role]) as Record<string, unknown>;
+/**
+ * JSON Schema of a role's final answer. Strict (no extra properties, every property required), as the providers demand.
+ * Without the `$schema` dialect line: the Claude CLI refuses a schema naming a dialect it has not loaded, and fails the run.
+ */
+export function outputSchema(role: keyof typeof ROLE_OUTPUT): Record<string, unknown> {
+  const { $schema: _dialect, ...schema } = z.toJSONSchema(ROLE_OUTPUT[role]);
+  return schema;
+}
 
 /* The `system` text is the only trusted instruction an agent gets. Everything that originates on GitHub, in the
  * repository or in another agent's output is passed as data inside delimited blocks. */
