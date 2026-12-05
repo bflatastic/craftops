@@ -1,12 +1,12 @@
-import { canTransition } from '@craftops/contracts';
-import type { AgentRole, AgentRunRequest, AgentRunResult, Check, CiCheck, ImplementOutput, Policy, PublicationRequest, Repo, ReviewOutput, Run, Task, TriageOutput, ValidationResult } from '@craftops/contracts';
+import { canTransition, isTerminal } from '@craftops/contracts';
+import type { AgentRole, AgentRunRequest, AgentRunResult, Check, CiCheck, ImplementOutput, Policy, PublicationRequest, Repo, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
 import { branchNameFor, checkPublication, matchesAny, renderTemplate } from '@craftops/policy';
 import { scopesOverlap } from '@craftops/scheduler';
 import { RunFailure, errorText } from './engine';
 import type { Ctx, StageContext } from './engine';
 import { attachmentDir, attachmentPath } from './chat';
-import { SYSTEM_PROMPT, commitSubject, implementPrompt, publishable, reviewComment, reviewPrompt, triagePrompt, validationSummary } from './prompts';
-import type { OperatorMessage } from './prompts';
+import { SYSTEM_PROMPT, commitSubject, implementPrompt, publishable, reviewComment, reviewPrompt, thankable, triagePrompt, validationSummary } from './prompts';
+import type { OperatorMessage, PullRequestContext } from './prompts';
 import type { EventInput, TaskPatch, TransitionInput } from './store';
 
 type AiRole = AgentRunRequest['role'];
@@ -35,6 +35,9 @@ const short = (sha: string) => sha.slice(0, 7);
 const VERDICT_WORDS = { approve: 'Approved.', request_changes: 'Changes requested.', needs_human: 'This needs a person.' } as const;
 const firstLine = (text: string) => (text.split(/\r?\n/, 1)[0] ?? '').trim().slice(0, 72);
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+/** shortcut: only "#12" in the same repository is followed, read "owner/name#12" too once work spans repositories */
+const NUMBER_REFERENCE = /(?<![\w/])#(\d{1,7})\b/g;
+const MAX_REFERENCED = 6;
 
 const MERGED_EARLY = 'was merged before CraftOps had marked it ready';
 export const mergedEarlyReason = (prNumber: number) => `Pull request #${prNumber} ${MERGED_EARLY}`;
@@ -96,6 +99,12 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     if (!item) throw new RunFailure('provider_error', `#${task.number} was not found on GitHub`);
     return item;
   };
+  /** What was said on a pull request, what its description refers to, and the other open work: a review judges the change against all of it. */
+  async function pullRequestContext(task: Task, repo: Repo, item: WorkItem): Promise<PullRequestContext> {
+    const numbers = [...new Set([...(item.pr?.linkedIssues ?? []), ...[...item.body.matchAll(NUMBER_REFERENCE)].map((match) => Number(match[1]))])].filter((n) => n !== item.number).slice(0, MAX_REFERENCED);
+    const [self, discussion, referenced] = await Promise.all([github.botLogin(), github.getPullRequestDiscussion(repo, item.number), Promise.all(numbers.map((n) => github.getWorkItem(repo, n)))]);
+    return { author: thankable(item.author, self), self, discussion, referenced: referenced.filter((found) => found !== null), open: store.tasksIn(repo.id).filter((t) => t.id !== task.id && !isTerminal(t.state)) };
+  }
   /* ───── chat ───── */
 
   /** The operator's messages for a prompt, with the files attached to them. `runId` is the run that has to answer the ones it took. */
@@ -365,11 +374,12 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     // the reviewer sees the change itself and the check evidence, never the implementer's own account of it
     const diff = isPr ? await github.getPullRequestDiff(repo, task.number) : (await workspace.diff(ws.path, ws.baseSha)).patch;
     const item = await itemOf(task, repo);
+    const pr = isPr ? await pullRequestContext(task, repo, item) : undefined;
     const checks = store.checksOf(task.id).filter((c) => c.sha === head);
-    const { output, result } = await rt.agent(stage, 'review', { cwd: ws.path, readOnly: true, system: SYSTEM_PROMPT.review(ctx.ruleFiles(repo.id, task.kind)), prompt: reviewPrompt({ item, repo, sha: head, diff, checks, operator: operatorMessages(task.id) }), resumeSession: null, readDirs: readDirs(task.id) });
+    const { output, result } = await rt.agent(stage, 'review', { cwd: ws.path, readOnly: true, system: SYSTEM_PROMPT.review(ctx.ruleFiles(repo.id, task.kind)), prompt: reviewPrompt({ item, repo, sha: head, diff, checks, operator: operatorMessages(task.id), pr }), resumeSession: null, readDirs: readDirs(task.id) });
 
-    const pr = watchedPr(task);
-    const current = pr === null ? await workspace.headSha(ws.path) : ((await github.getWorkItem(repo, pr))?.pr?.headSha ?? null);
+    const watched = watchedPr(task);
+    const current = watched === null ? await workspace.headSha(ws.path) : ((await github.getWorkItem(repo, watched))?.pr?.headSha ?? null);
     if (current !== head) return requeue('The commit changed while it was being reviewed — reviewing the new one', result);
     const ci = others && policy.validation.requireCi ? cleanCi(await github.getChecks(repo, head, task.baseRef ?? undefined)) : [];
 
@@ -429,7 +439,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     }
     try {
       const findings = store.findingsOf(taskId).filter((f) => f.sha === head && f.status === 'open');
-      const { url } = await github.upsertComment(repo, task.number, { marker: REVIEW_MARKER, oldMarkers: OLD_REVIEW_MARKERS, body: reviewComment(head, reviewSummary(taskId, head) ?? '', findings) });
+      const { url } = await github.upsertComment(repo, task.number, { marker: REVIEW_MARKER, oldMarkers: OLD_REVIEW_MARKERS, body: reviewComment(head, reviewSummary(taskId, head) ?? '', findings, thankable(task.author, await github.botLogin())) });
       store.write(() => {
         store.publications.done(taskId, 'comment', head, null);
         store.event({ type: 'publication.comment', repoId: repo.id, taskId, message: `Review feedback posted on #${task.number}`, data: { sha: head, url } });

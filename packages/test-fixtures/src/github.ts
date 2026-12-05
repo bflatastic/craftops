@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { repoSlug } from '@craftops/contracts';
-import type { CiCheck, GitHubPort, RepoRef, WorkItem } from '@craftops/contracts';
+import type { CiCheck, DiscussionEntry, GitHubPort, RepoRef, WorkItem } from '@craftops/contracts';
 
 /** Deterministic 40-hex id that looks like a commit sha. */
 export const fakeSha = (seed: string): string => createHash('sha1').update(seed).digest('hex');
@@ -8,7 +8,7 @@ export const fakeSha = (seed: string): string => createHash('sha1').update(seed)
 export const hang = (): Promise<never> => new Promise<never>(() => {});
 
 type Target = RepoRef | string;
-export type ItemInput = Partial<Omit<WorkItem, 'pr' | 'kind'>> & { title: string; pr?: Partial<NonNullable<WorkItem['pr']>>; diff?: string };
+export type ItemInput = Partial<Omit<WorkItem, 'pr' | 'kind'>> & { title: string; pr?: Partial<NonNullable<WorkItem['pr']>>; diff?: string; discussion?: DiscussionEntry[] };
 
 export interface FakeGitHubSeed {
   botLogin?: string;
@@ -53,6 +53,7 @@ interface RepoState {
   gitUrl: string;
   items: Map<number, WorkItem>;
   diffs: Map<number, string>;
+  discussions: Map<number, DiscussionEntry[]>;
   checks: Map<string, CiCheck[]>;
   protectedBranches: Set<string>;
   heads: Map<string, string>;
@@ -85,7 +86,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
     const r = state(target);
     const slug = repoSlug(r.ref);
     const number = input.number ?? nextNumber(r);
-    const { pr, diff, ...rest } = input;
+    const { pr, diff, discussion, ...rest } = input;
     const item: WorkItem = {
       kind, number, body: '', url: `https://github.invalid/${slug}/${kind === 'issue' ? 'issues' : 'pull'}/${number}`, state: 'open', merged: false, draft: false,
       author: 'octo-contributor', authorAssociation: 'CONTRIBUTOR', labels: [], assignees: [], milestone: null, updatedAt: iso(),
@@ -98,6 +99,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
     r.items.set(number, item);
     if (item.pr) ciStarts(item.pr.headSha);
     if (diff !== undefined) r.diffs.set(number, diff);
+    if (discussion) r.discussions.set(number, discussion);
     return item;
   }
 
@@ -124,6 +126,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
     },
     getPullRequestDiff: async (repo, number) =>
       state(repo).diffs.get(number) ?? `diff --git a/src/pr-${number}.ts b/src/pr-${number}.ts\n--- a/src/pr-${number}.ts\n+++ b/src/pr-${number}.ts\n@@ -1 +1,2 @@\n export {};\n+// change at ${get(repo, number).pr?.headSha}\n`,
+    getPullRequestDiscussion: async (repo, number) => structuredClone(state(repo).discussions.get(number) ?? []),
     isBranchProtected: async (repo, branch) => branch === state(repo).defaultBranch || state(repo).protectedBranches.has(branch),
     gitAccess: async (repo) => ({ url: state(repo).gitUrl, authHeader: null }),
     async findOpenPrByHead(repo, headBranch) {
@@ -226,7 +229,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
 
   for (const { defaultBranch = 'main', gitUrl, issues = [], prs = [], ...ref } of seed.repos) {
     const slug = repoSlug(ref);
-    repos.set(slug, { ref, defaultBranch, gitUrl: gitUrl ?? `https://github.invalid/${slug}.git`, items: new Map(), diffs: new Map(), checks: new Map(), protectedBranches: new Set(), heads: new Map(), comments: new Map() });
+    repos.set(slug, { ref, defaultBranch, gitUrl: gitUrl ?? `https://github.invalid/${slug}.git`, items: new Map(), diffs: new Map(), discussions: new Map(), checks: new Map(), protectedBranches: new Set(), heads: new Map(), comments: new Map() });
     for (const issue of issues) add(slug, 'issue', issue);
     for (const pr of prs) add(slug, 'pull_request', pr);
   }

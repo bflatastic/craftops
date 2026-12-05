@@ -28,12 +28,13 @@ export const Policy = z.object({
     .object({
       workflows: z
         .object({
-          issues: z.boolean().default(true).describe('Work on issues: plan, implement and open a pull request for every issue that carries a trusted label.'),
+          issues: z.boolean().default(true).describe('Work on issues: plan, implement and open a pull request for every issue that is picked up.'),
           communityPrs: z.boolean().default(true).describe('Review pull requests that people open. With issues also on, CraftOps does both at the same time.'),
           myPrs: z.boolean().default(true).describe('When reviewing pull requests, also review the ones you opened yourself. Only matters when CraftOps is signed in to GitHub as you.'),
         })
         .prefault({}),
-      trustedLabels: z.array(z.string()).default(['agent']).describe('Issues are only picked up when they carry one of these labels. GitHub lets only people with triage access apply labels.'),
+      issuesNeedLabel: z.boolean().default(true).describe('Pick up an issue only when it carries a trusted label. Off = every open issue is picked up, whoever wrote it. On a public repository anyone can then give the agents work, so turn it off only where you watch what they open.'),
+      trustedLabels: z.array(z.string()).default(['agent']).describe('While issues need a label, they are only picked up when they carry one of these. GitHub lets only people with triage access apply labels.'),
       blockedLabels: z.array(z.string()).default(['wontfix', 'needs-discussion', 'security']).describe('Work carrying any of these labels is never picked up.'),
       prioritizeCommunityPrs: z.boolean().default(true).describe('Review contributor pull requests before starting new issue work of the same priority.'),
       priorityLabels: z.record(z.string(), z.number().int().min(0).max(3)).default({ 'priority: urgent': 0, 'priority: high': 1, 'priority: low': 3 }).describe('Label → priority (0 urgent … 3 low). Unlabelled work is Medium.'),

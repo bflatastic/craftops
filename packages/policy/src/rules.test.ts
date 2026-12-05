@@ -107,6 +107,13 @@ describe('checkEligibility', () => {
     expect(check(issue({ labels: ['bug'] }))).toEqual({ eligible: false, reason: 'Needs a trusted label (agent) applied by a maintainer' });
   });
 
+  it('picks up every open issue once the rules ask for no label, and still honours blocked labels', () => {
+    const open = Policy.parse({ eligibility: { issuesNeedLabel: false } });
+    expect(check(issue({ labels: ['bug'] }), repo(), open)).toEqual({ eligible: true, reason: 'Open issue (the rules ask for no label)' });
+    expect(check(issue({ labels: ['security'] }), repo(), open).eligible).toBe(false);
+    expect(check(issue({ labels: [] }), repo(), Policy.parse({ eligibility: { issuesNeedLabel: false, workflows: { issues: false } } })).eligible).toBe(false);
+  });
+
   it('refuses closed or merged items and disabled repositories', () => {
     expect(check(issue({ state: 'closed' }))).toEqual({ eligible: false, reason: 'Issue is closed' });
     expect(check(pullRequest({ state: 'closed', merged: true }))).toEqual({ eligible: false, reason: 'Pull request is merged' });

@@ -52,7 +52,7 @@ const login = (name: string) => name.replace(/\[bot\]$/i, '');
  * acts as that person: their hand-made pull requests are reviewed like anyone's, unless the policy says not to.
  */
 export function checkEligibility(item: WorkItem, repo: Repo, policy: Policy, botLogin?: string, selfLogin?: string): { eligible: boolean; reason: string } {
-  const { blockedLabels, trustedLabels, workflows } = policy.eligibility;
+  const { blockedLabels, issuesNeedLabel, trustedLabels, workflows } = policy.eligibility;
   const no = (reason: string) => ({ eligible: false, reason });
   const isPr = item.kind === 'pull_request';
   if (!repo.enabled) return no('Repository is disabled');
@@ -71,6 +71,7 @@ export function checkEligibility(item: WorkItem, repo: Repo, policy: Policy, bot
   }
 
   if (!workflows.issues) return no('Implementing issues is turned off');
+  if (!issuesNeedLabel) return { eligible: true, reason: 'Open issue (the rules ask for no label)' };
   const trusted = firstLabel(item.labels, trustedLabels);
   if (!trusted) return no(`Needs a trusted label (${trustedLabels.join(', ')}) applied by a maintainer`);
   return { eligible: true, reason: `Carries the trusted label "${trusted}"` };

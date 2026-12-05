@@ -37,16 +37,16 @@ discovered → triaged → queued → planning → implementing → validating �
                                                               └── revising ◀─┘  (at most 2 loops by default)
 ```
 
-1. **Discover.** Webhooks plus periodic reconciliation list issues and PRs in repositories you enabled. Issues need a trusted label applied by a maintainer. The first switches in Rules choose what it works on: issues, pull requests, or both, and whether your own pull requests are reviewed.
+1. **Discover.** Webhooks plus periodic reconciliation list issues and PRs in repositories you enabled. Issues need a trusted label applied by a maintainer, unless you turn that off in Rules (`eligibility.issuesNeedLabel`). The first switches in Rules choose what it works on: issues, pull requests, or both, and whether your own pull requests are reviewed.
 2. **Schedule.** A pure function decides what may start: slot limits, scope locks (overlapping work waits), dependencies, budgets, provider backoff. Every waiting task says why.
 3. **Implement.** Claude works in an isolated git worktree on a `agent/…` branch. Rule files you write in Rules in your own words, for every repository or for one, are read by the agents. Each file applies to all work, to issues, or to pull request reviews. A new server starts with three you can edit or delete: Issues, Bug fixes and Pull request reviews.
 4. **Validate.** Your lint / typecheck / test / build commands run before any review tokens are spent.
-5. **Review.** A different provider (Codex) reviews the actual diff and the check evidence — not the implementer's summary.
+5. **Review.** A different provider (Codex) reviews the actual diff and the check evidence — not the implementer's summary. It works in a checkout of the commit, so it reads the code around the change too.
 6. **Publish.** If the gate passes, the service pushes the bot branch and opens a draft PR. Otherwise the task is parked with the reasons.
 7. **Ready for review.** Once CI passed (when required), CraftOps takes the pull request out of draft.
 8. **You merge.** CraftOps observes the merge and marks the task completed. With `publishing.autoMerge` turned on, CraftOps merges its own pull request itself; with `publishing.autoMergeReviewedPrs`, also the pull requests it reviewed and approved.
 
-Community pull requests are reviewed read-only: their code is not executed on the host, their branches are never written to, and feedback distinguishes blocking issues from suggestions. A new push invalidates the stored review.
+Community pull requests are reviewed read-only: their code is not executed on the host, their branches are never written to, and feedback distinguishes blocking issues from suggestions. The reviewer is given what was already said on the pull request (comments, reviews, comments on lines), the issues and pull requests its description refers to, and the other open work, so it checks the change against the issue and does not repeat what was settled. With `publishing.postReviewComments` on, the review is posted as one comment written to the author. A new push invalidates the stored review.
 
 Details: [docs/architecture.md](docs/architecture.md).
 

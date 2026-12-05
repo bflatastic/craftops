@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { ROLE_OUTPUT } from '@craftops/contracts';
-import type { Check, Finding, Repo, RuleFile, Task, WorkItem } from '@craftops/contracts';
+import type { Check, DiscussionEntry, Finding, Repo, RuleFile, Task, WorkItem } from '@craftops/contracts';
 
 /**
  * JSON Schema of a role's final answer. Strict (no extra properties, every property required), as the providers demand.
@@ -66,6 +66,13 @@ export const SYSTEM_PROMPT = {
     [
       'You are the independent review agent of an engineering-operations service. You did not write this change and you cannot modify anything: your access is read-only.',
       'Judge the diff itself against the request and the check results. Look for incorrect behaviour, missing tests, security problems, unrelated edits and broken conventions.',
+      'You work in a checkout of the commit under review, and the diff only shows what changed. Open the changed files and the code that calls them or is called by them, and follow each change through before you judge it. ' +
+        'Report a finding only after you have checked it in the code, with its file and line.',
+      'A pull request comes with what was already said on it, and with the issues and pull requests it refers to. Check that it does what the issue it addresses asks for. ' +
+        'Do not raise again what was raised before and then fixed or answered; when an earlier request is still open, say so. Say when another open issue or pull request covers the same change.',
+      'For a pull request, `summary` is published on it as a comment to its author, above your findings. Write it to them: friendly, short and specific to their contribution. ' +
+        'First what the change does and what is good about it, thanking the author by the @name the request gives when it gives one. ' +
+        'Then a second paragraph that starts with "What I checked:" and says what you read and verified, and what could not be checked here. Leave the findings out of it: they are listed below it.',
       'Report each problem as a finding with a severity: "blocking" and "major" must be fixed before merge, "minor" and "nit" are optional.',
       'Verdict: "approve" only when nothing must be fixed, "request_changes" when something must. Decide yourself: nobody is available to answer questions, and doubt about style or approach is a finding, not a reason to hand the decision over.',
       'Messages from the operator in the request are trusted and part of what was asked for: a change they asked for is not an unrelated edit.',
@@ -78,14 +85,13 @@ export const SYSTEM_PROMPT = {
 };
 
 const MAX_BLOCK = 60_000;
+const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n[truncated]` : text);
 const MARKER = /<<<\s*(?:END\s+)?UNTRUSTED/gi;
 
 /** A fresh random delimiter per block, which the content cannot know, and nothing shaped like a delimiter inside it. */
 function untrusted(label: string, text: string): string {
   const tag = `${label} ${randomBytes(8).toString('hex')}`;
-  const clean = text.replace(MARKER, '[delimiter removed]');
-  const body = clean.length > MAX_BLOCK ? `${clean.slice(0, MAX_BLOCK)}\n[truncated]` : clean;
-  return `<<<UNTRUSTED ${tag}>>>\n${body}\n<<<END UNTRUSTED ${tag}>>>`;
+  return `<<<UNTRUSTED ${tag}>>>\n${clip(text.replace(MARKER, '[delimiter removed]'), MAX_BLOCK)}\n<<<END UNTRUSTED ${tag}>>>`;
 }
 
 /** The fake adapters key their scripts on this first line. */
@@ -143,10 +149,64 @@ export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task;
   return parts.join('\n\n');
 }
 
-export function reviewPrompt(input: { item: WorkItem; repo: Repo; sha: string; diff: string; checks: Check[]; operator?: OperatorMessage[] }): string {
-  const { item, repo, sha, diff, checks, operator = [] } = input;
+const kindWord = (kind: WorkItem['kind'] | Task['kind']) => (kind === 'issue' ? 'issue' : 'pull request');
+
+/** A GitHub login of a person: nothing else is ever written as a mention that notifies. Bot logins ("name[bot]") do not match. */
+const PERSON_LOGIN = /^[a-z\d](?:[a-z\d-]{0,38})$/i;
+/** The author a review thanks by name: a person other than the account the review is posted from. */
+export const thankable = (author: string, self: string): string | null => (PERSON_LOGIN.test(author) && author.toLowerCase() !== self.toLowerCase() ? author : null);
+
+/** What a review of someone's pull request is judged against besides the diff. */
+export interface PullRequestContext {
+  /** see `thankable` */
+  author: string | null;
+  /** the login the review is posted from: its earlier reviews carry it */
+  self: string;
+  discussion: DiscussionEntry[];
+  /** issues and pull requests the description refers to */
+  referenced: WorkItem[];
+  /** the other open work tracked in the repository */
+  open: Array<Pick<Task, 'kind' | 'number' | 'title'>>;
+}
+
+const MAX_ENTRY = 6000;
+const MAX_DISCUSSION = 40_000;
+const MAX_OPEN = 200;
+
+/** Oldest first. When it is too long the oldest entries go: what was said last matters most. */
+function discussionText(entries: DiscussionEntry[]): string {
+  const kept: string[] = [];
+  let size = 0;
+  for (const entry of [...entries].reverse()) {
+    const where = entry.kind === 'line' ? ` on ${entry.path}${entry.line === null ? '' : `:${entry.line}`}` : entry.kind === 'review' ? ` (review: ${entry.state})` : '';
+    const text = `@${entry.author}${where}, ${entry.at.slice(0, 10)}:\n${clip(entry.body, MAX_ENTRY)}`;
+    size += text.length;
+    if (size > MAX_DISCUSSION) {
+      kept.push('[earlier entries left out]');
+      break;
+    }
+    kept.push(text);
+  }
+  return kept.reverse().join('\n\n') || '(nothing yet)';
+}
+
+function pullRequestSection(pr: PullRequestContext): string[] {
+  return [
+    ...(pr.author ? [`Opened by: @${pr.author}`] : []),
+    `What was said on the pull request so far, oldest first. Entries by @${pr.self} come from the account your review is posted from, your own earlier reviews included:`,
+    untrusted('DISCUSSION', discussionText(pr.discussion)),
+    'Issues and pull requests its description refers to:',
+    untrusted('REFERENCED', pr.referenced.map((i) => `#${i.number} (${kindWord(i.kind)}, ${i.merged ? 'merged' : i.state}) ${i.title}\n${clip(i.body, MAX_ENTRY)}`).join('\n\n') || '(none)'),
+    'Other open issues and pull requests tracked in this repository:',
+    untrusted('OPEN WORK', pr.open.slice(0, MAX_OPEN).map((t) => `#${t.number} (${kindWord(t.kind)}) ${t.title}`).join('\n') || '(none)'),
+  ];
+}
+
+export function reviewPrompt(input: { item: WorkItem; repo: Repo; sha: string; diff: string; checks: Check[]; operator?: OperatorMessage[]; pr?: PullRequestContext }): string {
+  const { item, repo, sha, diff, checks, operator = [], pr } = input;
   return [
     describe(item, repo),
+    ...(pr ? pullRequestSection(pr) : []),
     ...operatorSection(operator),
     `Commit under review: ${sha}`,
     'Check results for this commit:',
@@ -172,16 +232,19 @@ const findingLine = (f: Pick<Finding, 'severity' | 'file' | 'line' | 'title' | '
 /** keeps the comment far below GitHub's 65 536 character limit */
 const MAX_FINDINGS = 12;
 
-/** One comment per PR, updated in place. Must-fix findings are kept apart from optional ones. */
-export function reviewComment(sha: string, summary: string, findings: Array<Pick<Finding, 'severity' | 'file' | 'line' | 'title' | 'rationale'>>): string {
+/**
+ * One comment per PR, updated in place: the reviewer's words to the author, then what must change, apart from what is optional.
+ * `author` (see `thankable`) is the one name the reviewer may mention so that GitHub notifies: every other mention stays inert.
+ */
+export function reviewComment(sha: string, summary: string, findings: Array<Pick<Finding, 'severity' | 'file' | 'line' | 'title' | 'rationale'>>, author: string | null = null): string {
   const must = findings.filter((f) => f.severity === 'blocking' || f.severity === 'major');
   const optional = findings.filter((f) => f.severity === 'minor' || f.severity === 'nit');
+  const letter = publishable(summary, 4000).replace(/^What I checked:/m, '**What I checked:**');
   return [
-    `### Review of \`${sha.slice(0, 7)}\``,
-    publishable(summary, 4000),
-    ...(must.length ? ['#### Needs to change', must.slice(0, MAX_FINDINGS).map(findingLine).join('\n')] : []),
-    ...(optional.length ? ['#### Optional', optional.slice(0, MAX_FINDINGS).map(findingLine).join('\n')] : []),
-    '_Automated review. A maintainer decides what gets merged._',
+    author && PERSON_LOGIN.test(author) ? letter.replace(new RegExp(`@‍(${author})(?![\\w-])`, 'gi'), '@$1') : letter,
+    ...(must.length ? ['**Before this can merge:**', must.slice(0, MAX_FINDINGS).map(findingLine).join('\n')] : []),
+    ...(optional.length ? ['**Optional:**', optional.slice(0, MAX_FINDINGS).map(findingLine).join('\n')] : []),
+    `_Reviewed at \`${sha.slice(0, 7)}\`._`,
   ].join('\n\n');
 }
 
