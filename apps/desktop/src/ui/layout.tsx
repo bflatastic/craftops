@@ -84,7 +84,7 @@ export function ExternalLink({ url, children, className }: { url: string; childr
         e.stopPropagation();
         void openLink(url);
       }}
-      className={cn('inline-flex min-w-0 items-center gap-1 rounded-sm text-accent hover:underline', className)}
+      className={cn('inline-flex min-w-0 items-center gap-1 rounded-sm text-accent-text hover:underline', className)}
     >
       <span className="truncate">{children}</span>
       <ExternalIcon size={12} aria-hidden className="shrink-0" />

@@ -10,8 +10,9 @@
   --co-text: #EDEDEF;
   --co-text-muted: #A0A1A8;
   --co-text-faint: #6F7078;
-  --co-accent: #7C85F3;
-  --co-on-accent: #0C0D0E;
+  --co-accent: #5E6AD2;
+  --co-on-accent: #FFFFFF;
+  --co-accent-text: #7C85F3;
   --co-accent-subtle: #1D1F3A;
   --co-focus-ring: #9BA2F7;
   --co-success: #4CC38A;
@@ -25,6 +26,9 @@
   --co-diff-add: #0F2A1D;
   --co-diff-remove: #331917;
   --co-overlay: rgba(0, 0, 0, 0.6);
+  --co-sheen: rgba(255, 255, 255, 0.025);
+  --co-edge: rgba(255, 255, 255, 0.045);
+  --co-glow: rgba(94, 106, 210, 0.16);
   --co-space-0: 0px;
   --co-space-1: 2px;
   --co-space-2: 4px;
@@ -53,7 +57,7 @@
   --co-layout-topbar-height: 44px;
   --co-layout-touch-target: 44px;
   --co-layout-detail-pane-width: 420px;
-  --co-font-sans: "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --co-font-sans: "Figtree Variable", Figtree, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --co-font-mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
   --co-motion-fast: 100ms;
   --co-motion-base: 160ms;
@@ -71,8 +75,9 @@
   --co-text: #1A1B1E;
   --co-text-muted: #5E5F68;
   --co-text-faint: #85868F;
-  --co-accent: #4651D8;
+  --co-accent: #5E6AD2;
   --co-on-accent: #FFFFFF;
+  --co-accent-text: #4651D8;
   --co-accent-subtle: #ECEEFD;
   --co-focus-ring: #4651D8;
   --co-success: #17794A;
@@ -86,6 +91,9 @@
   --co-diff-add: #E3F6EA;
   --co-diff-remove: #FDE9E7;
   --co-overlay: rgba(20, 20, 25, 0.35);
+  --co-sheen: rgba(255, 255, 255, 0);
+  --co-edge: rgba(255, 255, 255, 0);
+  --co-glow: rgba(94, 106, 210, 0.1);
 }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
@@ -99,8 +107,9 @@
     --co-text: #1A1B1E;
     --co-text-muted: #5E5F68;
     --co-text-faint: #85868F;
-    --co-accent: #4651D8;
+    --co-accent: #5E6AD2;
     --co-on-accent: #FFFFFF;
+    --co-accent-text: #4651D8;
     --co-accent-subtle: #ECEEFD;
     --co-focus-ring: #4651D8;
     --co-success: #17794A;
@@ -114,6 +123,9 @@
     --co-diff-add: #E3F6EA;
     --co-diff-remove: #FDE9E7;
     --co-overlay: rgba(20, 20, 25, 0.35);
+    --co-sheen: rgba(255, 255, 255, 0);
+    --co-edge: rgba(255, 255, 255, 0);
+    --co-glow: rgba(94, 106, 210, 0.1);
   }
 }
 @media (prefers-reduced-motion: reduce) {

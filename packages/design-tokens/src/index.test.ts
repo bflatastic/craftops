@@ -18,12 +18,12 @@ describe.each(Object.entries(themes))('%s theme', (_name, c: ThemeColors) => {
     for (const s of surfaces) for (const t of [c.text, c.textMuted]) expect(contrast(t, s), `${t} on ${s}`).toBeGreaterThanOrEqual(4.5);
   });
   it('status and accent colors meet AA as text on base surfaces and on their own tint', () => {
-    for (const [fg, tint] of [[c.accent, c.accentSubtle], [c.success, c.successSubtle], [c.warning, c.warningSubtle], [c.danger, c.dangerSubtle], [c.info, c.infoSubtle]] as const)
+    for (const [fg, tint] of [[c.accentText, c.accentSubtle], [c.success, c.successSubtle], [c.warning, c.warningSubtle], [c.danger, c.dangerSubtle], [c.info, c.infoSubtle]] as const)
       for (const s of [c.bg, c.surface, tint]) expect(contrast(fg, s), `${fg} on ${s}`).toBeGreaterThanOrEqual(4.5);
   });
   it('accent fill, focus ring and faint text meet 3:1 / 4.5:1 where required', () => {
     expect(contrast(c.onAccent, c.accent)).toBeGreaterThanOrEqual(4.5);
-    for (const s of surfaces) expect(contrast(c.focusRing, s)).toBeGreaterThanOrEqual(3);
+    for (const s of surfaces) for (const ui of [c.focusRing, c.accent]) expect(contrast(ui, s), `${ui} on ${s}`).toBeGreaterThanOrEqual(3);
     for (const s of [c.bg, c.surface]) expect(contrast(c.textFaint, s)).toBeGreaterThanOrEqual(3);
   });
 });

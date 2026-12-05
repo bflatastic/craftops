@@ -14,7 +14,7 @@ import { cn, Elapsed, EmptyState, Meter, Money, Mono, Page, RelativeTime, Row, R
 const ATTENTION_SHOWN = 8;
 const UPCOMING_SHOWN = 8;
 const ACTIVITY_SHOWN = 10;
-const LINK = 'rounded-sm text-accent hover:underline';
+const LINK = 'rounded-sm text-accent-text hover:underline';
 const TASK_LINK = 'flex min-w-0 flex-[3] items-center gap-1.5 rounded-sm hover:underline';
 
 /* ───────────── is it running? ───────────── */

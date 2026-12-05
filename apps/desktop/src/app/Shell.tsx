@@ -16,6 +16,7 @@ import { DEFAULT_NOTIFY, PREF, readPref, type NotifyPrefs } from './prefs';
 import { NAV, navForPath, navigate } from './router';
 import { useSession } from './session';
 import { useConnection, useHasSnapshot, useRealtime, useServer, useTask, useTasks, useUsageSummary } from './store';
+import { BELOW_TITLE_BAR } from './TitleBar';
 
 /** macOS has a native menu that emits these three through the `menu` event; Windows and Linux have no menu bar. */
 const MENU_SHORTCUTS: readonly Shortcut[] = [
@@ -75,13 +76,7 @@ const Sidebar = memo(function Sidebar({ path }: { path: string }) {
   }, [tasks]);
   const current = navForPath(path);
   return (
-    <nav aria-label="Main" className="flex w-(--co-layout-sidebar-width) shrink-0 flex-col gap-0.5 border-r border-line bg-surface p-2 max-[1100px]:w-12">
-      <div className="flex h-9 items-center gap-2 px-2 font-semibold max-[1100px]:justify-center max-[1100px]:px-0">
-        <span aria-hidden className="flex size-5 items-center justify-center rounded-sm bg-accent text-xs text-on-accent">
-          C
-        </span>
-        <span className="max-[1100px]:sr-only">CraftOps</span>
-      </div>
+    <nav aria-label="Main" className="lit flex w-(--co-layout-sidebar-width) shrink-0 flex-col gap-0.5 border-r border-line bg-surface p-2 max-[1100px]:w-12">
       {NAV.map((n) => {
         const active = n === current;
         // one meaning per badge: Tasks counts the attention group, Pull Requests counts what waits for a human merge review
@@ -93,7 +88,7 @@ const Sidebar = memo(function Sidebar({ path }: { path: string }) {
             href={n.path}
             title={count > 0 ? `${n.label} — ${count} ${countLabel}` : n.label}
             aria-current={active ? 'page' : undefined}
-            className={cn('focus-inset relative flex h-7 items-center gap-2 rounded-md px-2 max-[1100px]:justify-center max-[1100px]:px-0', active ? 'bg-active font-medium text-fg' : 'text-muted hover:bg-raised hover:text-fg')}
+            className={cn('focus-inset relative flex h-7 items-center gap-2 rounded-md px-2 max-[1100px]:justify-center max-[1100px]:px-0', active ? 'inset-shadow-edge bg-active font-medium text-fg' : 'text-muted hover:bg-raised hover:text-fg')}
           >
             <n.icon size={15} aria-hidden className="shrink-0" />
             <span className="flex-1 truncate max-[1100px]:sr-only">{n.label}</span>
@@ -273,7 +268,7 @@ function ShortcutSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (o
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 z-40 bg-overlay transition-opacity duration-100 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
-        <Dialog.Popup initialFocus={title} className={cn(FLOAT, 'fixed top-0 right-0 z-50 flex h-full w-80 max-w-full flex-col rounded-none')}>
+        <Dialog.Popup initialFocus={title} className={cn(FLOAT, BELOW_TITLE_BAR, 'fixed right-0 bottom-0 z-50 flex w-80 max-w-full flex-col rounded-none')}>
           <div className="flex h-11 shrink-0 items-center justify-between border-b border-line px-4">
             <Dialog.Title ref={title} tabIndex={-1} className="font-semibold outline-none">
               Keyboard shortcuts
@@ -374,26 +369,29 @@ export function Shell() {
         Skip to content
       </a>
       <Sidebar path={path} />
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="glow flex min-w-0 flex-1 flex-col">
         <TopBar title={nav.label} pause={pause} onOpenPalette={() => setPaletteOpen(true)} />
         <StatusStrips pause={pause} />
         <main id="main" tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
-          <Suspense fallback={<SkeletonRows rows={8} />}>
-            <Switch>
-              <Route path="/" component={Overview} />
-              <Route path="/tasks/:id?">{(params) => <Tasks taskId={params.id ?? null} />}</Route>
-              <Route path="/pull-requests" component={PullRequests} />
-              <Route path="/agents" component={Agents} />
-              <Route path="/repositories" component={Repositories} />
-              <Route path="/activity" component={Activity} />
-              <Route path="/usage" component={Usage} />
-              <Route path="/rules" component={Rules} />
-              <Route path="/settings" component={Settings} />
-              <Route>
-                <ErrorState error={`There is no page at ${path}.`} onRetry={() => navigate('/')} />
-              </Route>
-            </Switch>
-          </Suspense>
+          {/* keyed by screen: each one arrives with the enter motion; moving within a screen (list → detail) does not replay it */}
+          <div key={nav.id} className="flex min-h-0 flex-1 animate-in flex-col">
+            <Suspense fallback={<SkeletonRows rows={8} />}>
+              <Switch>
+                <Route path="/" component={Overview} />
+                <Route path="/tasks/:id?">{(params) => <Tasks taskId={params.id ?? null} />}</Route>
+                <Route path="/pull-requests" component={PullRequests} />
+                <Route path="/agents" component={Agents} />
+                <Route path="/repositories" component={Repositories} />
+                <Route path="/activity" component={Activity} />
+                <Route path="/usage" component={Usage} />
+                <Route path="/rules" component={Rules} />
+                <Route path="/settings" component={Settings} />
+                <Route>
+                  <ErrorState error={`There is no page at ${path}.`} onRetry={() => navigate('/')} />
+                </Route>
+              </Switch>
+            </Suspense>
+          </div>
         </main>
       </div>
       <Background />

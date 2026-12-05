@@ -220,7 +220,7 @@ function Toolbar({ view, search, setView, restore, shown, total, doneHidden }: {
 
 const BoardCard = memo(function BoardCard({ task, open, onOpen }: { task: Task; open: boolean; onOpen: (task: Task) => void }) {
   return (
-    <div onClick={() => onOpen(task)} className={cn('mx-2 flex h-[74px] cursor-pointer flex-col justify-center gap-0.5 rounded-md border border-line bg-surface px-2.5', open ? ROW_SELECTED : 'hover:border-line-strong')}>
+    <div onClick={() => onOpen(task)} className={cn('mx-2 flex h-[74px] cursor-pointer flex-col justify-center gap-0.5 rounded-md border border-line bg-surface px-2.5 transition-colors duration-100', open ? ROW_SELECTED : 'lit inset-shadow-edge hover:border-line-strong')}>
       <div className="flex items-center gap-1.5">
         <StateIcon state={task.state} />
         <span className="shrink-0 text-muted">#{task.number}</span>
@@ -385,7 +385,7 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
         </div>
       )}
       {taskId && (
-        <aside aria-label="Task detail" className={cn('flex min-h-0 min-w-0 flex-col border-line', showList ? 'w-(--co-layout-detail-pane-width) shrink-0 border-l max-[1279px]:w-auto max-[1279px]:flex-1 max-[1279px]:border-l-0' : 'flex-1')}>
+        <aside aria-label="Task detail" className={cn('flex min-h-0 min-w-0 animate-in flex-col border-line', showList ? 'w-(--co-layout-detail-pane-width) shrink-0 border-l max-[1279px]:w-auto max-[1279px]:flex-1 max-[1279px]:border-l-0' : 'flex-1')}>
           {/* keyed by id: a different task starts from a clean pane, never from the previous task's data */}
           <TaskDetail key={taskId} id={taskId} expanded={expanded} onToggleExpand={() => setExpanded(!expanded)} onClose={() => go(null, search)} />
         </aside>

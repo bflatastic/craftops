@@ -16,7 +16,7 @@ type TabId = 'summary' | 'timeline' | 'logs' | 'changes' | 'checks' | 'review';
 const LOG_CAP = 2000;
 
 const TaskLink = ({ id }: { id: string }) => (
-  <Link href={taskPath(id)} className="inline-flex min-w-0 max-w-full rounded-sm text-accent hover:underline">
+  <Link href={taskPath(id)} className="inline-flex min-w-0 max-w-full rounded-sm text-accent-text hover:underline">
     <TaskLabel taskId={id} />
   </Link>
 );
@@ -44,7 +44,7 @@ const Heading = ({ children }: { children: ReactNode }) => <h3 className="pt-4 p
 /* ───────────── Summary ───────────── */
 
 const RUN_STATUS = {
-  running: { label: 'Running', icon: CircleDashed, tone: 'text-accent' },
+  running: { label: 'Running', icon: CircleDashed, tone: 'text-accent-text' },
   succeeded: { label: 'Succeeded', icon: CircleCheck, tone: 'text-success' },
   failed: { label: 'Failed', icon: CircleX, tone: 'text-danger' },
   cancelled: { label: 'Cancelled', icon: CircleMinus, tone: 'text-muted' },

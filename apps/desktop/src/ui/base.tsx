@@ -33,7 +33,7 @@ export const cn = (...parts: Array<string | false | null | undefined>) => parts.
 
 export const TONE_TEXT: Record<Tone, string> = {
   neutral: 'text-muted',
-  accent: 'text-accent',
+  accent: 'text-accent-text',
   success: 'text-success',
   warning: 'text-warning',
   danger: 'text-danger',
@@ -49,7 +49,7 @@ export const TONE_BG: Record<Tone, string> = {
 };
 
 /** Shared surface for every floating layer (menus, popovers, tooltips, dialogs, palette). */
-export const FLOAT = 'float-in rounded-lg bg-surface text-fg shadow-float outline-none';
+export const FLOAT = 'float-in lit inset-shadow-edge rounded-lg bg-surface text-fg shadow-float outline-none';
 
 /* ───────────── Tooltip ───────────── */
 
@@ -89,7 +89,7 @@ export function Kbd({ keys }: { keys: string }) {
 /* ───────────── Button ───────────── */
 
 const VARIANT = {
-  primary: 'bg-accent text-on-accent hover:opacity-90',
+  primary: 'gloss bg-accent text-on-accent hover:opacity-90',
   secondary: 'border border-line bg-raised text-fg hover:border-line-strong hover:bg-active',
   ghost: 'text-muted hover:bg-raised hover:text-fg data-[popup-open]:bg-raised data-[popup-open]:text-fg',
   // hover stays on the danger tint: danger text on the active surface is just under 4.5:1 in the light theme
@@ -120,11 +120,11 @@ export function Button({ variant = 'secondary', size = 'sm', pending, disabledRe
       focusableWhenDisabled
       aria-busy={pending || undefined}
       className={cn(
-        'inline-flex shrink-0 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 font-medium transition-colors duration-100',
+        'inline-flex shrink-0 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 font-medium transition duration-100',
         size === 'md' ? 'h-8' : 'h-7',
         VARIANT[variant],
-        // important: the fill variants change opacity on hover, which must not brighten a disabled button
-        blocked && 'opacity-55!',
+        // important: the fill variants change opacity on hover, which must not brighten a disabled button; only a usable one gives under the press
+        blocked ? 'opacity-55!' : 'active:scale-[0.97]',
         className,
       )}
     >

@@ -11,11 +11,11 @@ export default function TabsLayout() {
 
   return (
     <NativeTabs
-      tintColor={c.accent}
+      tintColor={c.accentText}
       backgroundColor={c.bg}
       indicatorColor={c.accentSubtle}
-      iconColor={{ default: c.textMuted, selected: c.accent }}
-      labelStyle={{ default: { color: c.textMuted }, selected: { color: c.accent } }}
+      iconColor={{ default: c.textMuted, selected: c.accentText }}
+      labelStyle={{ default: { color: c.textMuted }, selected: { color: c.accentText } }}
     >
       <NativeTabs.Trigger name="(overview)">
         <NativeTabs.Trigger.Label>Overview</NativeTabs.Trigger.Label>

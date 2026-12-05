@@ -267,7 +267,7 @@ export default function TaskScreen() {
           <T color="accent" style={styles.fill}>
             {task.prUrl ? `Open pull request #${task.prNumber ?? task.number} on GitHub` : 'Open on GitHub'}
           </T>
-          <Icon name="external" color={c.accent} size={16} />
+          <Icon name="external" color={c.accentText} size={16} />
         </Row>
 
         <SectionHeader title="Priority" detail={pending === 'reprioritize' ? ACTION_PENDING.reprioritize : undefined} />

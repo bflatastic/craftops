@@ -1,6 +1,6 @@
 @import 'tailwindcss';
 @import '@craftops/design-tokens/tokens.css';
-@import '@fontsource-variable/inter';
+@import '@fontsource-variable/figtree';
 
 /* Only token-backed values exist as utilities: the default palette, type scale and shadows are removed. */
 @theme {
@@ -22,6 +22,7 @@
   --color-faint: var(--co-text-faint);
   --color-accent: var(--co-accent);
   --color-on-accent: var(--co-on-accent);
+  --color-accent-text: var(--co-accent-text);
   --color-accent-subtle: var(--co-accent-subtle);
   --color-ring: var(--co-focus-ring);
   --color-success: var(--co-success);
@@ -50,7 +51,10 @@
   --radius-full: var(--co-radius-full);
   /* the single shadow, for floating layers only */
   --shadow-float: 0 12px 32px -12px var(--co-overlay), 0 0 0 1px var(--co-border);
+  /* the 1px highlight on the top edge of a lit surface; composes with shadow-float */
+  --inset-shadow-edge: inset 0 1px 0 var(--co-edge);
   --animate-spin: spin 1.2s linear infinite;
+  --animate-in: enter var(--co-motion-base) var(--co-ease);
   --animate-pulse: pulse 1.6s ease-in-out infinite;
 }
 
@@ -68,6 +72,8 @@
     color: var(--co-text);
     font-family: var(--co-font-sans);
     font-size: var(--co-text-base);
+    /* Figtree runs lighter than a grotesque at small sizes */
+    font-weight: 450;
     line-height: 1.45;
     font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
@@ -75,7 +81,6 @@
     scrollbar-width: thin;
   }
   #root {
-    isolation: isolate;
     /* contain visually hidden absolutely positioned nodes (sr-only text, hidden form inputs): left to the body they
        grow the document, and focusing one scrolls the whole app out of place. clip also refuses programmatic scroll. */
     position: relative;
@@ -98,6 +103,22 @@
   :disabled {
     cursor: not-allowed;
   }
+  /* every control eases between its states; short enough that hover still feels immediate.
+     Never transform here: virtual list rows are placed with one and must not slide while scrolling. */
+  a,
+  button,
+  input,
+  textarea,
+  label,
+  [role='button'],
+  [role='tab'],
+  [role='menuitem'],
+  [role='switch'],
+  [role='checkbox'] {
+    transition-property: color, background-color, border-color, opacity, box-shadow;
+    transition-duration: var(--co-motion-fast);
+    transition-timing-function: var(--co-ease);
+  }
   ::selection {
     background: var(--co-accent-subtle);
   }
@@ -119,12 +140,41 @@
     outline-offset: -2px;
   }
 }
-/* open/close transition shared by every floating layer */
+/* open/close transition shared by every floating layer: it grows out of its anchor (Base UI sets --transform-origin) */
 @utility float-in {
+  transform-origin: var(--transform-origin, center);
   transition: opacity var(--co-motion-fast) var(--co-ease), transform var(--co-motion-fast) var(--co-ease);
   &[data-starting-style],
   &[data-ending-style] {
     opacity: 0;
-    transform: scale(0.98);
+    transform: scale(0.96);
+  }
+}
+/* raised surfaces catch a little light from above; pair with inset-shadow-edge for the top highlight */
+@utility lit {
+  background-image: linear-gradient(180deg, var(--co-sheen), transparent 55%);
+}
+/* the same light on an accent fill, where it has to be stronger to read */
+@utility gloss {
+  background-image: linear-gradient(180deg, rgb(255 255 255 / 0.14), transparent 70%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16), 0 1px 2px rgb(0 0 0 / 0.2);
+}
+/* accent light falling on the content from the top. An overlay, so sticky headers and rows under it are lit alike. */
+@utility glow {
+  position: relative;
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    pointer-events: none;
+    background: radial-gradient(80% 55% at 50% -12%, var(--co-glow), transparent 72%);
+  }
+}
+/* a new screen or panel arrives: a short fade and a 4px rise */
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
   }
 }

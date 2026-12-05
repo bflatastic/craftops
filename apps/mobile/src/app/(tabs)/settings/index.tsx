@@ -114,7 +114,7 @@ function Notifications() {
           <T color="accent" style={styles.fill}>
             Open system settings
           </T>
-          <Icon name="external" color={c.accent} size={16} />
+          <Icon name="external" color={c.accentText} size={16} />
         </Row>
       ) : null}
       <Field label="Push to this device" value={registered && permission === 'granted' ? 'Registered with the server' : 'Not set up'} />
