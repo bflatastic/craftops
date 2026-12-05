@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { blockedByAts, normalizeServerUrl } from './server-url';
+import { blockedByAts, normalizeServerUrl, parsePairingLink } from './server-url';
 
 describe('normalizeServerUrl', () => {
   it('assumes http and the CraftOps port for a bare address', () => {
@@ -29,5 +29,18 @@ describe('blockedByAts', () => {
   it('flags plain http to any other host name, and never https', () => {
     expect(blockedByAts('http://ops.example.ts.net:7420')).toBe(true);
     expect(blockedByAts('https://ops.example.ts.net')).toBe(false);
+  });
+});
+
+describe('parsePairingLink', () => {
+  it('reads the server and the code from the desktop app\'s QR code', () => {
+    expect(parsePairingLink('craftops://pair?url=https%3A%2F%2Fpc.example.ts.net&code=ABCD-2345')).toEqual({ url: 'https://pc.example.ts.net', code: 'ABCD-2345' });
+    expect(parsePairingLink(' craftops://pair/?code=ABCD-2345&url=192.168.1.20 ')).toEqual({ url: 'http://192.168.1.20:7420', code: 'ABCD-2345' });
+  });
+
+  it('refuses everything else', () => {
+    for (const text of ['https://example.com/?url=a&code=b', 'craftops://pair', 'craftops://pair?url=https%3A%2F%2Fpc.example.ts.net', 'craftops://pair?url=not%20an%20address&code=ABCD', 'craftops://pair?url=%E0%A4%A&code=ABCD', 'craftops://tasks?url=a.local&code=ABCD']) {
+      expect(parsePairingLink(text)).toBeNull();
+    }
   });
 });

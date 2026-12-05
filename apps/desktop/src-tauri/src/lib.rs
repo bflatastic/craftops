@@ -46,6 +46,7 @@ pub fn run() {
             menu::set_tray_status,
             server::local_pairing_key,
             server::start_local_server,
+            server::phone_address,
         ])
         .on_menu_event(menu::on_event)
         .on_window_event(|window, event| {

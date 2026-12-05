@@ -2,7 +2,7 @@ import { NativeTabs } from 'expo-router/native-tabs';
 
 import { countNeedsYou } from '@/lib/selectors';
 import { useRealtime } from '@/lib/session';
-import { useColors } from '@/lib/theme';
+import { FONT, useColors } from '@/lib/theme';
 
 export default function TabsLayout() {
   const c = useColors();
@@ -15,7 +15,7 @@ export default function TabsLayout() {
       backgroundColor={c.bg}
       indicatorColor={c.accentSubtle}
       iconColor={{ default: c.textMuted, selected: c.accentText }}
-      labelStyle={{ default: { color: c.textMuted }, selected: { color: c.accentText } }}
+      labelStyle={{ default: { fontFamily: FONT, color: c.textMuted }, selected: { fontFamily: FONT, color: c.accentText } }}
     >
       <NativeTabs.Trigger name="(overview)">
         <NativeTabs.Trigger.Label>Overview</NativeTabs.Trigger.Label>

@@ -92,6 +92,30 @@ pub fn local_pairing_key(app: tauri::AppHandle) -> Option<String> {
     fs::read_to_string(data_dir(&app)?.join(KEY_FILE)).ok()
 }
 
+/// The https address `tailscale serve` publishes this server at: `Web["<host>:443"].Handlers[..].Proxy` ends in its port.
+fn served_at(status: &str) -> Option<String> {
+    let port = &ADDRESS[ADDRESS.rfind(':')?..];
+    let status: serde_json::Value = serde_json::from_str(status).ok()?;
+    status.get("Web")?.as_object()?.iter().find_map(|(host, site)| {
+        let here = site.get("Handlers")?.as_object()?.values().any(|handler| {
+            handler["Proxy"]
+                .as_str()
+                .is_some_and(|proxy| proxy.trim_end_matches('/').ends_with(port))
+        });
+        here.then(|| format!("https://{}", host.strip_suffix(":443").unwrap_or(host)))
+    })
+}
+
+/// The address a phone on the same Tailscale network reaches this computer's server at. `None` without Tailscale or
+/// when it does not publish the server.
+#[tauri::command(async)]
+pub fn phone_address() -> Option<String> {
+    let status = hidden(Command::new("tailscale").args(["serve", "status", "--json"]))
+        .output()
+        .ok()?;
+    served_at(&String::from_utf8_lossy(&status.stdout))
+}
+
 /// Starts a live-mode server on this computer unless one already answers, and returns once it is ready to pair.
 /// The error is the server's own reason, to show as it is.
 #[tauri::command(async)]
@@ -153,7 +177,7 @@ pub fn start_local_server(
 
 #[cfg(test)]
 mod tests {
-    use super::failure;
+    use super::{failure, served_at};
 
     #[test]
     fn failure_keeps_the_servers_own_words_and_drops_the_request_log() {
@@ -166,5 +190,15 @@ mod tests {
             failure("{\"level\":30}\n"),
             "The server stopped without saying why."
         );
+    }
+
+    #[test]
+    fn served_at_finds_the_tailscale_address_of_this_server() {
+        let status = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{
+            "pc.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}},
+            "pc.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7420"}}}}}"#;
+        assert_eq!(served_at(status).as_deref(), Some("https://pc.example.ts.net"));
+        assert_eq!(served_at("{}"), None);
+        assert_eq!(served_at(""), None);
     }
 }

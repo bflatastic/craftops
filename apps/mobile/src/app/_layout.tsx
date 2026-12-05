@@ -23,6 +23,7 @@ export default function RootLayout() {
         <Stack.Protected guard={!paired} redirectTo="/">
           <Stack.Screen name="welcome" options={{ headerShown: false }} />
           <Stack.Screen name="connect" options={{ title: 'Server' }} />
+          <Stack.Screen name="scan" options={{ title: 'Scan pairing code' }} />
           <Stack.Screen name="pair" options={{ title: 'Pair this device' }} />
         </Stack.Protected>
       </Stack>

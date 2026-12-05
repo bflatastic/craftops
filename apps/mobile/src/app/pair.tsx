@@ -8,8 +8,9 @@ import { ROLE_SUMMARY } from '@/lib/actions';
 import { defaultDeviceName, pairDevice } from '@/lib/pairing';
 
 export default function PairScreen() {
-  const { url } = useLocalSearchParams<{ url?: string }>();
-  const [code, setCode] = useState('');
+  // `code` comes with `url` from the desktop app's QR code (the in-app scanner, or a craftops://pair link)
+  const { url, code: scanned } = useLocalSearchParams<{ url?: string; code?: string }>();
+  const [code, setCode] = useState(scanned ?? '');
   const [name, setName] = useState(defaultDeviceName);
   const [pending, setPending] = useState(false);
   const [problem, setProblem] = useState<{ field: 'code' | 'name'; message: string } | null>(null);
@@ -32,14 +33,14 @@ export default function PairScreen() {
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
       <View style={styles.group}>
-        <T color="textMuted">Create a single-use code on the server:</T>
+        <T color="textMuted">{scanned ? 'The QR code filled in the pairing code. This phone will connect to:' : 'In the CraftOps desktop app, open Settings, Devices and create a pairing code. This phone will connect to:'}</T>
         <T variant="mono" selectable>
-          craftops pair-code --role operator
+          {url}
         </T>
       </View>
       <Input
         label="Pairing code"
-        helper="Letters and digits; the dash is optional."
+        helper="Letters and digits; the dash is optional. On a server without the desktop app: craftops pair-code --role operator"
         value={code}
         onChangeText={setCode}
         error={problem?.field === 'code' ? problem.message : null}
