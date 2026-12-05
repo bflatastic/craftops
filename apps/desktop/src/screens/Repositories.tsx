@@ -1,4 +1,4 @@
-import { PRIORITY_LABELS, REPO_LIMITS, REPO_MODE_LABELS, grantsMore, repoGrants, type Repo, type RepoPatch } from '@craftops/contracts';
+import { PRIORITY_LABELS, ENABLE_HOLD, REPO_LIMITS, REPO_MODE_LABELS, grantsMore, repoGrants, type Repo, type RepoPatch } from '@craftops/contracts';
 import { CircleAlert, CircleCheck, CircleHelp, CircleX, RefreshCw } from 'lucide-react';
 import { createContext, memo, use, useMemo, useState } from 'react';
 import { Link } from 'wouter';
@@ -18,7 +18,7 @@ const HEALTH = {
 } as const;
 
 /** Exactly what the service may do in each mode; shown before anything is enabled. */
-function Permission({ name, mode }: { name: string; mode: Repo['mode'] }) {
+function Permission({ name, mode, enabling }: { name: string; mode: Repo['mode']; enabling: boolean }) {
   return (
     <div className="flex flex-col gap-2">
       <p>
@@ -30,6 +30,7 @@ function Permission({ name, mode }: { name: string; mode: Repo['mode'] }) {
         ))}
       </ul>
       <p>{REPO_LIMITS}</p>
+      {enabling && <p>{ENABLE_HOLD}</p>}
     </div>
   );
 }
@@ -149,7 +150,7 @@ export function RepoList() {
           open
           onOpenChange={(open) => !open && setConfirm(null)}
           title={confirm.patch.enabled ? `Enable ${repoName(confirm.repo)}?` : `Allow draft pull requests in ${repoName(confirm.repo)}?`}
-          description={<Permission name={repoName(confirm.repo)} mode={confirm.patch.mode ?? confirm.repo.mode} />}
+          description={<Permission name={repoName(confirm.repo)} mode={confirm.patch.mode ?? confirm.repo.mode} enabling={confirm.patch.enabled === true} />}
           confirmLabel={confirm.patch.enabled ? 'Enable repository' : 'Allow draft PRs'}
           onConfirm={async () => {
             await api.patchRepo(confirm.repo.id, confirm.patch);

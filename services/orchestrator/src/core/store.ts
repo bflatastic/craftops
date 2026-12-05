@@ -392,6 +392,16 @@ export function createStore(db: Db, now: () => number) {
     events,
     task, mustTask, updateTask, transition,
     insertTask: (input: Omit<Task, 'version' | 'updatedAt'>): Task => write(() => saveTask({ ...input, version: 0, updatedAt: '' })),
+    /** The task and everything that points at it: runs (so its cost too), evidence, chat, events and notes. */
+    deleteTask: (id: string): void =>
+      write(() => {
+        for (const name of ['findings', 'checks', 'artifacts', 'publications', 'messages', 'locks', 'events', 'runs']) sql(`DELETE FROM ${name} WHERE task_id = ?`).run(id);
+        sql(`DELETE FROM backoffs WHERE kind = 'task' AND "key" = ?`).run(id);
+        // task notes are meta rows keyed "<note>:<task id>"
+        sql(`DELETE FROM meta WHERE "key" LIKE '%:' || ?`).run(id);
+        sql('DELETE FROM tasks WHERE id = ?').run(id);
+        changed({ entity: 'task_deleted', data: { id } });
+      }),
     tasks: (): Task[] => select(T.tasks, 'ORDER BY created_at, id'),
     recentlyFinishedTasks: (limit: number): Task[] => select(T.tasks, "WHERE state IN ('completed', 'cancelled', 'superseded', 'closed') ORDER BY updated_at DESC LIMIT ?", limit),
     openTasks: (): Task[] => select(T.tasks, "WHERE state NOT IN ('completed', 'cancelled', 'superseded', 'closed') ORDER BY created_at, id"),

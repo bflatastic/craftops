@@ -10,7 +10,7 @@ import { scopesOverlap } from '@craftops/scheduler';
 import { DEMO_POLICY_YAML, buildDemoSeed } from '@craftops/test-fixtures';
 import type { DemoSeed } from '@craftops/test-fixtures';
 import { migrate, openDb } from '../db';
-import { attachmentPath } from './chat';
+import { attachmentDir, attachmentPath } from './chat';
 import { createEngine, errorText } from './engine';
 import { mergedEarly } from './pipeline';
 import type { Ctx } from './engine';
@@ -95,7 +95,7 @@ export function createCore(opts: CoreOptions): Core {
   const serverChanged = () => store.changed({ entity: 'server', data: serverStatus() });
   // slot counts and spend move whenever a run starts or ends
   store.feed.derived = (changes): Change[] =>
-    changes.some((c) => c.entity === 'run') ? [{ entity: 'server', data: serverStatus() }, { entity: 'usage', data: usageSummary(store, policy(null), now()) }] : [];
+    changes.some((c) => c.entity === 'run' || c.entity === 'task_deleted') ? [{ entity: 'server', data: serverStatus() }, { entity: 'usage', data: usageSummary(store, policy(null), now()) }] : [];
 
   /* ───── first start ───── */
   function loadDemoSeed(seed: DemoSeed): void {
@@ -182,6 +182,14 @@ export function createCore(opts: CoreOptions): Core {
         // An issue that never got a scope is triaged first: the scheduler sends it there from the queue.
         store.backoffs.clear('task', task.id);
         store.transition(task.id, 'queued', { actor, reason: `Retry requested by ${actor.id}`, patch: { attempts: 0 } });
+        return null;
+      case 'delete':
+        // a worker that was stopped still reports back until it exits, and must find its task
+        if (engine.isBusy(task.id) || engine.hasWorker(task.id)) return 'An agent is working on this task or was just stopped. Cancel it, wait a moment, then delete it.';
+        store.deleteTask(task.id);
+        engine.removeWorkspace(task.id);
+        void rm(attachmentDir(attachmentsDir, task.id), { recursive: true, force: true }).catch(() => {});
+        store.event({ type: 'task.deleted', level: 'warn', repoId: task.repoId, actor, message: `#${task.number} was deleted by ${actor.id}, with its history` });
         return null;
       case 'reprioritize':
         if (isTerminal(task.state)) return already;
@@ -405,9 +413,18 @@ export function createCore(opts: CoreOptions): Core {
         const { policyOverride, ...rest } = patch;
         // an override is policy: validated and versioned like any other policy change
         if (policyOverride !== undefined && (policyOverride ?? '') !== (repo.policyOverride ?? '')) updatePolicy({ repoId: id, yaml: policyOverride ?? '' }, actor);
-        const next = store.saveRepo({ ...store.repo(id)!, ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)) });
+        const enabling = !repo.enabled && patch.enabled === true;
+        // a newly enabled repository is listed in full: the marker of an earlier time would hide what was deleted or missed since
+        const next = store.saveRepo({ ...store.repo(id)!, ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)), ...(enabling && { lastSyncedAt: null }) });
         if (repo.enabled && !next.enabled) engine.cancelRuns('Repository was disabled', (run) => run.repoId === id);
         if (next.enabled) reconciler.markDirty(id);
+        // enabling is not starting: work is picked up and shown, and begins when a person resumes. Runs in flight elsewhere finish.
+        if (enabling && !paused()) {
+          store.meta.set('paused', '1');
+          store.meta.set('paused_reason', `${repoSlug(next)} was enabled: nothing starts until you resume`);
+          store.event({ type: 'server.paused', level: 'warn', actor, message: `Automation paused: ${repoSlug(next)} was enabled, and nothing starts until someone resumes`, data: { reason: 'repository_enabled' } });
+          serverChanged();
+        }
         store.event({ type: 'repo.updated', repoId: id, actor, message: `${repoSlug(next)} settings changed`, data: { enabled: next.enabled, mode: next.mode, priority: next.priority } });
         return next;
       });

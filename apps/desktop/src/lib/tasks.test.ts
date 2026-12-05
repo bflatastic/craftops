@@ -80,14 +80,16 @@ describe('sortTasks', () => {
 describe('legal actions', () => {
   const [queued, active, failed, paused, done] = tasks as [(typeof tasks)[0], (typeof tasks)[0], (typeof tasks)[0], (typeof tasks)[0], (typeof tasks)[0]];
   it('follows the state machine for a single task', () => {
-    expect(legalActions([queued])).toEqual(['pause', 'cancel', 'reprioritize']);
-    expect(legalActions([failed])).toEqual(['pause', 'cancel', 'retry', 'reprioritize']);
-    expect(legalActions([paused])).toEqual(['resume', 'cancel', 'reprioritize']);
-    expect(legalActions([done])).toEqual([]);
+    expect(legalActions([queued])).toEqual(['pause', 'cancel', 'reprioritize', 'delete']);
+    expect(legalActions([failed])).toEqual(['pause', 'cancel', 'retry', 'reprioritize', 'delete']);
+    expect(legalActions([paused])).toEqual(['resume', 'cancel', 'reprioritize', 'delete']);
+    // a finished task can only be deleted; one an agent is working on has to be cancelled first
+    expect(legalActions([done])).toEqual(['delete']);
+    expect(isLegal(active, 'delete')).toBe(false);
     expect(isLegal(active, 'retry')).toBe(false);
   });
   it('offers a bulk action when it is legal for at least one selected task and targets only those', () => {
-    expect(legalActions([queued, paused, done])).toEqual(['pause', 'resume', 'cancel', 'reprioritize']);
+    expect(legalActions([queued, paused, done])).toEqual(['pause', 'resume', 'cancel', 'reprioritize', 'delete']);
     expect(ids(legalTargets([queued, paused, done], 'pause'))).toBe('a');
     expect(ids(legalTargets([queued, failed, done], 'retry'))).toBe('c');
     expect(legalActions([])).toEqual([]);

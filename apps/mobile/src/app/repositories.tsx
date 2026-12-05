@@ -1,4 +1,4 @@
-import { PRIORITY_LABELS, REPO_LIMITS, REPO_MODE_LABELS, grantsMore, repoGrants, type Repo, type RepoPatch } from '@craftops/contracts';
+import { PRIORITY_LABELS, ENABLE_HOLD, REPO_LIMITS, REPO_MODE_LABELS, grantsMore, repoGrants, type Repo, type RepoPatch } from '@craftops/contracts';
 import { space } from '@craftops/design-tokens';
 import { Stack } from 'expo-router';
 import { useDeferredValue, useMemo, useState } from 'react';
@@ -56,7 +56,7 @@ export default function RepositoriesScreen() {
       const grants = repoGrants(mode)
         .map((grant) => `• ${grant}`)
         .join('\n');
-      const agreed = await confirm(patch.enabled ? `Enable ${name}?` : `Allow draft pull requests in ${name}?`, `In ${REPO_MODE_LABELS[mode]} mode CraftOps may:\n${grants}\n\n${REPO_LIMITS}`, patch.enabled ? 'Enable' : 'Allow draft PRs', 'Not now');
+      const agreed = await confirm(patch.enabled ? `Enable ${name}?` : `Allow draft pull requests in ${name}?`, `In ${REPO_MODE_LABELS[mode]} mode CraftOps may:\n${grants}\n\n${REPO_LIMITS}${patch.enabled ? `\n\n${ENABLE_HOLD}` : ''}`, patch.enabled ? 'Enable' : 'Allow draft PRs', 'Not now');
       if (!agreed) return;
     }
     await run(

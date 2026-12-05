@@ -1,20 +1,22 @@
-import { ROLE_RANK, isTerminal, type DeviceRole, type TaskAction, type TaskState } from '@craftops/contracts';
+import { ROLE_RANK, isActive, isTerminal, type DeviceRole, type TaskAction, type TaskState } from '@craftops/contracts';
 
 export type ActionId = TaskAction['action'];
 
-export const ACTION_LABELS: Record<ActionId, string> = { pause: 'Pause', resume: 'Resume', retry: 'Retry', reprioritize: 'Change priority', cancel: 'Cancel task' };
+export const ACTION_LABELS: Record<ActionId, string> = { pause: 'Pause', resume: 'Resume', retry: 'Retry', reprioritize: 'Change priority', cancel: 'Cancel task', delete: 'Delete task' };
 /** Shown from the tap until the server's own update arrives. */
-export const ACTION_PENDING: Record<ActionId, string> = { pause: 'Pausing…', resume: 'Resuming…', retry: 'Retrying…', reprioritize: 'Saving…', cancel: 'Cancelling…' };
+export const ACTION_PENDING: Record<ActionId, string> = { pause: 'Pausing…', resume: 'Resuming…', retry: 'Retrying…', reprioritize: 'Saving…', cancel: 'Cancelling…', delete: 'Deleting…' };
 
 /**
  * Actions the task state machine allows from `state`, most useful first.
  * Advisory only: the server decides, and answers ok=false with its reason for anything it refuses.
  */
-export function legalActions(state: TaskState): ActionId[] {
-  if (isTerminal(state)) return [];
+export function legalActions(state: TaskState, role: DeviceRole = 'admin'): ActionId[] {
+  // deleting is an admin's call, and an agent at work has to be stopped first: cancel, then delete
+  const remove: ActionId[] = ROLE_RANK[role] >= ROLE_RANK.admin && !isActive(state) ? ['delete'] : [];
+  if (isTerminal(state)) return remove;
   // blocked and failed are the two states whose only way forward is back to the queue
   const retry: ActionId[] = state === 'failed' || state === 'blocked' ? ['retry'] : [];
-  return [...retry, state === 'paused' ? 'resume' : 'pause', 'reprioritize', 'cancel'];
+  return [...retry, state === 'paused' ? 'resume' : 'pause', 'reprioritize', 'cancel', ...remove];
 }
 
 /** Why this device cannot use controls right now, in plain language; null when it can. `needs` is the role the controls ask for. */
@@ -28,5 +30,5 @@ export function controlBlock(role: DeviceRole, live: boolean, needs: 'operator' 
 export const ROLE_SUMMARY: Record<DeviceRole, string> = {
   viewer: 'Can read everything. Cannot pause, resume or change tasks.',
   operator: 'Can pause and resume automation, and pause, resume, retry, cancel and reprioritize tasks.',
-  admin: 'Can do everything an operator can, and change repositories and rules. Devices are managed from the desktop app.',
+  admin: 'Can do everything an operator can, delete tasks, and change repositories and rules. Devices are managed from the desktop app.',
 };

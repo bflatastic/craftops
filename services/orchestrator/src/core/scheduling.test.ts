@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { AgentRunRequest, TriageOutput } from '@craftops/contracts';
+import type { AgentRunRequest, Change, TriageOutput } from '@craftops/contracts';
 import { defaultOutput, workItemNumberOf } from '@craftops/test-fixtures';
 import type { FakeStep } from '@craftops/test-fixtures';
 import { REPO, USER, gate, harness, sleep } from './testing';
@@ -457,6 +457,69 @@ describe('operator controls', () => {
     expect(h.core.taskAction('missing', { action: 'pause' }, USER)).toEqual({ taskId: 'missing', ok: false, error: 'Task not found' });
     // every action is on the audit trail with its actor
     expect(h.detail(number).timeline.filter((e) => e.actor.kind === 'user').map((e) => (e.type === 'task.transition' ? e.data.to : e.type))).toEqual(['paused', 'queued', 'task.reprioritized', 'cancelled']);
+    await h.core.stop();
+  });
+
+  it('deletes a task with its history, refuses while an agent may still report, and takes the item on again only when it changes', async () => {
+    const h = harness();
+    await h.enable();
+    h.claude.script.implement = [{ until: gate().promise }];
+    const number = h.issue('Work');
+    await h.pump(8);
+    const id = h.task(number).id;
+    const remove = () => h.core.taskAction(id, { action: 'delete' }, USER);
+    const refused = { taskId: id, ok: false, error: 'An agent is working on this task or was just stopped. Cancel it, wait a moment, then delete it.' };
+    expect(remove()).toEqual(refused);
+    h.core.taskAction(id, { action: 'cancel' }, USER);
+    expect(remove()).toEqual(refused);
+    await h.core.idle();
+    // past the overlap in which a sync lists the item again
+    h.clock.advance(3 * 60_000);
+    await h.settle();
+    expect(h.core.snapshot().runs.some((run) => run.taskId === id)).toBe(true);
+
+    const changes: Change[] = [];
+    h.core.onChange((batch) => changes.push(...batch.changes));
+    expect(remove()).toEqual({ taskId: id, ok: true, error: null });
+    expect(changes).toContainEqual({ entity: 'task_deleted', data: { id } });
+    expect(h.tasks()).toEqual([]);
+    expect(h.core.taskDetail(id)).toBeNull();
+    expect(h.core.snapshot().runs).toEqual([]);
+    expect(h.core.events({ taskId: id, limit: 50 })).toEqual([]);
+    expect(h.core.events({ type: 'task.deleted', limit: 5 })).toMatchObject([{ actor: USER, level: 'warn', taskId: null }]);
+    expect(remove()).toEqual({ taskId: id, ok: false, error: 'Task not found' });
+
+    await h.settle();
+    expect(h.tasks()).toEqual([]);
+    h.github.update(REPO, number, { title: 'Work, again' });
+    await h.pump(4);
+    expect(h.tasks().map((task) => [task.number, task.id === id])).toEqual([[number, false]]);
+    await h.core.stop();
+  });
+
+  it('pauses automation when a repository is enabled: tasks are listed, and nothing starts until a person resumes', async () => {
+    const h = harness();
+    const [repo] = await h.core.syncRepos(USER);
+    h.issue('One');
+    expect(h.core.patchRepo(repo!.id, { enabled: true, mode: 'draft_pr' }, USER)).toMatchObject({ enabled: true, lastSyncedAt: null });
+    expect(h.core.snapshot().server).toMatchObject({ paused: true, pausedReason: 'acme/app was enabled: nothing starts until you resume' });
+    expect(h.core.events({ type: 'server.paused', limit: 5 })).toMatchObject([{ actor: USER, data: { reason: 'repository_enabled' } }]);
+    await h.settle();
+    expect(h.tasks().map((task) => task.state)).toEqual(['discovered']);
+    expect(h.claude.calls).toEqual([]);
+
+    // a change that does not switch the repository on leaves a running server running
+    h.core.setPaused(false, null, USER);
+    h.core.patchRepo(repo!.id, { mode: 'read_only' }, USER);
+    expect(h.core.snapshot().server.paused).toBe(false);
+    await h.settle();
+    expect(h.claude.calls.length).toBeGreaterThan(0);
+
+    // a pause that was already there keeps its own reason
+    h.core.patchRepo(repo!.id, { enabled: false }, USER);
+    h.core.setPaused(true, 'Deploy freeze', USER);
+    h.core.patchRepo(repo!.id, { enabled: true }, USER);
+    expect(h.core.snapshot().server.pausedReason).toBe('Deploy freeze');
     await h.core.stop();
   });
 

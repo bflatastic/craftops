@@ -1,10 +1,17 @@
+import { resumeSummary } from '@craftops/contracts';
 import { useState } from 'react';
-import { toast } from '../ui';
+import { ConfirmDialog, toast } from '../ui';
 import { useSession } from './session';
-import { errorMessage, useGate, useServer } from './store';
+import { errorMessage, useGate, useRepos, useServer, useTasks } from './store';
+
+/** Asked before automation starts. Mounted only while open, so the shell does not re-render with every task change. */
+function ResumeDialog({ onClose, onConfirm }: { onClose: () => void; onConfirm: () => Promise<void> }) {
+  const summary = resumeSummary(useTasks(), useRepos());
+  return <ConfirmDialog open onOpenChange={(open) => !open && onClose()} title="Start working?" description={summary} confirmLabel="Resume automation" onConfirm={onConfirm} />;
+}
 
 /**
- * Global automation pause. Never optimistic: `paused` is what the server last confirmed, `pending` is true while the
+ * Global automation pause. Pausing is one click; resuming starts unattended work, so it asks first. Never optimistic: `paused` is what the server last confirmed, `pending` is true while the
  * request is in flight, and the value only flips from the server's answer (or its realtime change).
  */
 export function usePause() {
@@ -20,8 +27,9 @@ export function usePause() {
   if (confirmed !== null && confirmed === snapshotPaused) setConfirmed(null);
   const paused = confirmed ?? snapshotPaused;
 
-  const toggle = async () => {
-    if (pending || gate || !server) return;
+  const [asking, setAsking] = useState(false);
+
+  const send = async () => {
     setPending(paused ? 'resume' : 'pause');
     setError(null);
     try {
@@ -37,7 +45,15 @@ export function usePause() {
     }
   };
 
-  return { paused, pending, error, gate, toggle, reason: server?.pausedReason ?? null, ready: !!server };
+  const toggle = () => {
+    if (pending || gate || !server) return;
+    if (paused) setAsking(true);
+    else void send();
+  };
+
+  /** render once, in the shell */
+  const dialog = asking ? <ResumeDialog onClose={() => setAsking(false)} onConfirm={send} /> : null;
+  return { paused, pending, error, gate, toggle, dialog, reason: server?.pausedReason ?? null, ready: !!server };
 }
 
 export type PauseState = ReturnType<typeof usePause>;

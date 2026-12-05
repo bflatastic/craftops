@@ -43,6 +43,8 @@ describe('end to end with real git', () => {
 
       const [repo] = await core.syncRepos(USER);
       core.patchRepo(repo!.id, { enabled: true, mode: 'draft_pr' }, USER);
+      // enabling pauses automation; a person starts it
+      core.setPaused(false, null, USER);
       core.updatePolicy({ repoId: null, yaml: 'validation:\n  commands:\n    - { name: smoke, run: \'node -e "process.exit(0)"\' }\n' }, USER);
       github.addIssue('acme/app', { title: 'Say hello', labels: ['agent'] });
       for (let i = 0; i < 20 && core.snapshot().tasks[0]?.state !== 'waiting_ci'; i++) {

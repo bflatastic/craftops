@@ -112,7 +112,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
     personal: seed.personal,
     botLogin: async () => bot,
     listRepos: async () => [...repos.values()].map((r) => ({ ...r.ref, defaultBranch: r.defaultBranch })),
-    listWorkItems: async (repo, since) => structuredClone([...state(repo).items.values()].filter((i) => i.state === 'open' || (since !== undefined && i.updatedAt > since))),
+    listWorkItems: async (repo, since) => structuredClone([...state(repo).items.values()].filter((i) => (since === undefined ? i.state === 'open' : i.updatedAt > since))),
     getWorkItem: async (repo, number) => structuredClone(state(repo).items.get(number) ?? null),
     async getChecks(repo, sha) {
       const explicit = state(repo).checks.get(sha);

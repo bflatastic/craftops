@@ -221,6 +221,17 @@ describe('devices and roles', () => {
     }
   });
 
+  it('lets only an admin delete tasks, one at a time or in bulk', async () => {
+    const { call, errorCode, pairAs } = setup();
+    const operator = await pairAs('operator');
+    const admin = await pairAs('admin');
+    for (const [path, body] of [[ROUTES.taskActions('t1'), { action: 'delete' }], [ROUTES.tasksBulk, { taskIds: ['t1'], action: { action: 'delete' } }]] as const) {
+      const refused = await call(operator.token, 'POST', path, body);
+      expect([refused.statusCode, errorCode(refused)], path).toEqual([403, 'forbidden']);
+      expect((await call(admin.token, 'POST', path, body)).statusCode, path).toBe(200);
+    }
+  });
+
   it('passes authorized actions to the core with the device as actor', async () => {
     const { call, core, pairAs } = setup();
     const operator = await pairAs('operator');

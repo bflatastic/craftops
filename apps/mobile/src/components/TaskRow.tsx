@@ -6,6 +6,7 @@ import { Alert, Platform, StyleSheet, View } from 'react-native';
 
 import { ACTION_LABELS, ACTION_PENDING, legalActions, type ActionId } from '@/lib/actions';
 import { confirmTaskAction, openExternal, performTaskAction } from '@/lib/perform';
+import { getActive } from '@/lib/session';
 
 import { ActionSheet, Row, StatusBadge, T, type Choice } from './ui';
 
@@ -35,10 +36,10 @@ export const TaskRow = memo(function TaskRow({ task, repo, block }: { task: Task
 
   // One list for the iOS context menu, the sheet elsewhere, and the screen-reader actions.
   // Priority has four choices, so it is changed from the task screen rather than a menu item.
-  const actions = block || pending ? [] : legalActions(task.state).filter((action): action is RowAction => action !== 'reprioritize');
+  const actions = block || pending ? [] : legalActions(task.state, getActive().session.device.role).filter((action): action is RowAction => action !== 'reprioritize');
   const choices: Choice[] = [
     { id: 'github', label: 'Open on GitHub', onPress: () => openExternal(task.prUrl ?? task.url) },
-    ...actions.map((action) => ({ id: action, label: ACTION_LABELS[action], destructive: action === 'cancel', onPress: () => void run(action) })),
+    ...actions.map((action) => ({ id: action, label: ACTION_LABELS[action], destructive: action === 'cancel' || action === 'delete', onPress: () => void run(action) })),
   ];
   const progress = pending ? ACTION_PENDING[pending] : null;
 
