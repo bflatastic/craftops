@@ -120,7 +120,7 @@ describe('checkPublication: merge', () => {
   it('allows merging its own validated and approved pull request once the rules switch it on', () => expect(checkPublication(merge())).toEqual({ allowed: true, reasons: [] }));
   it('denies a merge while the option is off (the default)', () => expectDenied(merge({ policy: DEFAULT_POLICY }), /turned off in the rules/));
   it('denies a merge on a read-only repository', () => expectDenied(merge({ repo: repo({ mode: 'read_only' }) }), /read-only/));
-  it('never merges a contributor pull request', () => expectDenied(merge({ task: prReview({ branch: BRANCH, validatedSha: SHA }) }), /never merges a contributor's pull request \(hard rule\)/));
+  it('does not merge someone else’s pull request on the switch for its own', () => expectDenied(merge({ task: prReview() }), /other people’s pull requests by itself is turned off/));
   it('denies a merge of a commit that was not validated', () => expectDenied(merge({ task: task({ validatedSha: 'older' }) }), /older commit/));
   it('denies a merge of a change the review did not approve', () => expectDenied(merge({ task: task({ reviewVerdict: 'request_changes' }) }), /has not approved/));
   it('needs an approving review of that commit even when drafts do not need one', () => {
@@ -128,6 +128,27 @@ describe('checkPublication: merge', () => {
     const unreviewed = task({ reviewedSha: null, reviewVerdict: null });
     expect(checkPublication(request({ policy: noReview, task: unreviewed })).allowed).toBe(true);
     expect(checkPublication(merge({ policy: noReview, task: unreviewed })).reasons).toEqual(['The review is missing or was made on an older commit.', 'The review has not approved this change.']);
+  });
+});
+
+describe('checkPublication: merging a reviewed pull request', () => {
+  const merging = Policy.parse({ publishing: { autoMergeReviewedPrs: true } });
+  const theirs = (over: Partial<PublicationRequest> = {}) => request({ operation: 'merge', policy: merging, task: prReview(), ...over });
+
+  it('allows it once its own switch is on, the review approved that commit and CI passed', () => expect(checkPublication(theirs())).toEqual({ allowed: true, reasons: [] }));
+  it('is off by default', () => expectDenied(theirs({ policy: DEFAULT_POLICY }), /publishing\.autoMergeReviewedPrs/));
+  it('accepts a fork branch named like the base, and a branch that is not its own', () => expect(checkPublication(theirs({ task: prReview({ branch: 'main' }) })).allowed).toBe(true));
+  it('denies it on a read-only repository', () => expectDenied(theirs({ repo: repo({ mode: 'read_only' }) }), /read-only/));
+  it('denies a change the review did not approve', () => expectDenied(theirs({ task: prReview({ reviewVerdict: 'request_changes' }) }), /has not approved/));
+  it('denies a commit the review has not seen', () => expectDenied(theirs({ task: prReview({ headSha: 'newer' }) }), /older commit/));
+  it('denies a change to a restricted path', () => expectDenied(theirs({ changedFiles: ['.github/workflows/ci.yml'] }), /restricted path/));
+  it('denies it while required CI has not passed', () => expectDenied(theirs({ requiredChecksPassed: false }), /checks have not passed/));
+  it('lets the review alone decide where the rules do not require CI', () => {
+    const noCi = Policy.parse({ publishing: { autoMergeReviewedPrs: true }, validation: { requireCi: false } });
+    expect(checkPublication(theirs({ policy: noCi, requiredChecksPassed: false })).allowed).toBe(true);
+  });
+  it('still never writes to that branch', () => {
+    for (const operation of ['push_branch', 'create_draft_pr'] as const) expect(checkPublication(theirs({ operation })).reasons).toEqual(["This task reviews a contributor's pull request: CraftOps never writes to a contributor's branch (hard rule)."]);
   });
 });
 

@@ -112,7 +112,13 @@ export const Policy = z.object({
       autoMerge: z
         .boolean()
         .default(false)
-        .describe('Merge CraftOps’s own pull request by itself once the independent review approved that exact commit and the required checks passed. Off = a human merges. A contributor’s pull request is never merged.'),
+        .describe('Merge CraftOps’s own pull request by itself once the independent review approved that exact commit and the required checks passed. Off = a human merges. Other people’s pull requests have their own switch.'),
+      autoMergeReviewedPrs: z
+        .boolean()
+        .default(false)
+        .describe(
+          'Merge a pull request it reviewed (someone else’s) by itself once the review approved that exact commit and, where CI is required, its checks passed. Off = a maintainer merges. Where CI is not required the review alone decides, so leave this off for repositories that take pull requests from strangers. A change to a restricted path is always left to a human.',
+        ),
       postReviewComments: z.boolean().default(false).describe('Post review feedback on contributor PRs as a single comment. Off = feedback stays in CraftOps.'),
     })
     .prefault({}),

@@ -129,7 +129,7 @@ export const DEFAULT_POLICY_YAML: string = (() => {
     ' CraftOps global policy. Every setting is optional; the values below are the defaults.',
     ' A repository can override any of them with its own policy, merged over this one.',
     ' Hard rules are not settings: CraftOps never force-pushes, never pushes to a protected branch,',
-    " and never writes to a contributor's branch or merges a contributor's pull request.",
+    " and never writes to a contributor's branch.",
   ].join('\n');
   if (isMap(doc.contents)) annotate(doc.contents, [], new Map(describePolicy().map((field) => [field.path, field.description])));
   return doc.toString({ lineWidth: 0 });

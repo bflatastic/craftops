@@ -290,13 +290,13 @@ export const repoGrants = (mode: Repo['mode']): string[] => [
   'run AI agents and validation in isolated workspaces (this spends budget)',
   mode === 'draft_pr' ? 'push branches that carry the bot prefix and open DRAFT pull requests' : 'report its findings here — it does not push branches or open pull requests',
 ];
-export const REPO_LIMITS = 'It never pushes to protected branches and never writes to a contributor’s branch. A human merges, on GitHub, unless you let CraftOps merge its own pull requests in Rules.';
+export const REPO_LIMITS = 'It never pushes to protected branches and never writes to a contributor’s branch. A human merges, on GitHub, unless you let CraftOps merge pull requests in Rules.';
 
-/** Shown with the grants when a repository is enabled: enabling pauses automation, and resuming is the start. */
 /** Shown by both apps before a task is deleted. */
 export const DELETE_NOTE =
   'Deleting removes the runs, findings, chat and cost from this app. Nothing on GitHub is changed. An issue or pull request that is still open comes back as a new task when it next changes, or when its repository is enabled again.';
 
+/** Shown with the grants when a repository is enabled: enabling pauses automation, and resuming is the start. */
 export const ENABLE_HOLD = 'Nothing starts yet. Automation is paused when you enable a repository, and work begins when you resume it.';
 
 const counted = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

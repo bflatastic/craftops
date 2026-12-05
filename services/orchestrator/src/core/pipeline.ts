@@ -536,6 +536,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   }
 
   /** GitHub answered no and will again (permissions, branch rules, a conflict, something gone): asking every pass only repeats it. */
+  /** Every path a unified diff touches, the old and the new name of each file. */
+  const pathsIn = (diff: string): string[] => [...new Set([...diff.matchAll(/^diff --git "?a\/(.+?)"? "?b\/(.+?)"?$/gm)].flatMap((match) => [match[1]!, match[2]!]))];
   const refusedByGitHub = (error: unknown): boolean => {
     const { status = 0, name } = error as { status?: number; name?: string };
     return name === 'GraphqlResponseError' || (status >= 400 && status < 500 && status !== 408 && status !== 429);
@@ -579,31 +581,41 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   }
 
   /**
-   * Merges the bot's own pull request when the rules ask for it (`publishing.autoMerge`), at exactly the commit that is
-   * ready: GitHub refuses if the head moved. The gate decides first. A refusal by the gate or by GitHub (branch rules,
-   * a conflict) is reported once per commit and the pull request is left for a human; anything else is tried again.
+   * Merges a pull request when the rules ask for it (`publishing.autoMerge` for the bot's own, `autoMergeReviewedPrs`
+   * for one it reviewed), at exactly the commit that is ready: GitHub refuses if the head moved. The gate decides first.
+   * A refusal by the gate or by GitHub (branch rules, a conflict) is reported once per commit and the pull request is
+   * left for a human; anything else is tried again.
    */
   async function autoMerge(taskId: string): Promise<void> {
     const task = store.mustTask(taskId);
-    const { headSha: head, prNumber } = task;
+    const head = task.headSha;
+    const own = task.kind === 'issue';
+    const prNumber = own ? task.prNumber : task.number;
     const repo = repoOf(task);
     const policy = ctx.policy(repo.id);
-    if (task.state !== 'ready_for_merge' || task.kind !== 'issue' || prNumber === null || head === null || !policy.publishing.autoMerge) return;
-    if (ctx.paused() || rt.busy.has(taskId) || store.note.get('merge_refused', taskId) === head) return;
+    const ready = () => !ctx.paused() && store.task(taskId)?.state === 'ready_for_merge' && store.task(taskId)?.headSha === head;
+    if (!ready() || prNumber === null || head === null || !(own ? policy.publishing.autoMerge : policy.publishing.autoMergeReviewedPrs)) return;
+    if (rt.busy.has(taskId) || store.note.get('merge_refused', taskId) === head) return;
     const leaveToHuman = (why: string, data: Record<string, unknown>) =>
       store.write(() => {
         store.note.set('merge_refused', taskId, head);
         store.event({ type: 'publication.denied', level: 'warn', repoId: repo.id, taskId, message: `Pull request #${prNumber} was not merged: ${why}`, data: { ...data, sha: head, prNumber } });
         store.updateTask(taskId, { stateReason: `Not merged by CraftOps: ${why} Merge it yourself.` });
       });
-    const { reasons } = checkPublication(publicationRequest(task, repo, policy, 'merge', false));
-    if (reasons.length) return leaveToHuman(reasons.join(' '), { gate: 'denied', reasons });
-
     rt.busy.add(taskId);
     try {
+      // a reviewed pull request has no workspace here: the files it changes are read from GitHub
+      const theirFiles = own ? null : pathsIn(await github.getPullRequestDiff(repo, prNumber));
+      if (!ready()) return;
+      if (theirFiles?.length === 0) return leaveToHuman('GitHub did not say which files it changes.', { github: 'no_files' });
+      // gate on the state as it is now, immediately before the call
+      const request = publicationRequest(store.mustTask(taskId), repo, policy, 'merge', false);
+      const { reasons } = checkPublication(theirFiles ? { ...request, changedFiles: theirFiles } : request);
+      if (reasons.length) return leaveToHuman(reasons.join(' '), { gate: 'denied', reasons });
+
       await github.mergePullRequest(repo, prNumber, head);
       store.write(() => {
-        store.event({ type: 'publication.merged', repoId: repo.id, taskId, message: `Merged pull request #${prNumber} for #${task.number} at ${short(head)}`, data: { prNumber, sha: head } });
+        store.event({ type: 'publication.merged', repoId: repo.id, taskId, message: `Merged pull request #${prNumber}${own ? ` for #${task.number}` : ''} at ${short(head)}`, data: { prNumber, sha: head } });
         // a crash before this line is repaired by reconciliation, which sees the pull request as merged
         if (store.task(taskId)?.state === 'ready_for_merge') store.transition(taskId, 'completed', { reason: `Pull request #${prNumber} was merged by CraftOps`, data: { sha: head } });
       });
