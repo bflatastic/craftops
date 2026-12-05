@@ -1,7 +1,7 @@
-import { DEFAULT_POLICY } from '@craftops/contracts';
 import { describe, expect, it } from 'vitest';
 // test-only: the server's own YAML parser proves the output reads back as the same data
 import { parse } from 'yaml';
+import { DEFAULT_POLICY } from './policy';
 import { changedFrom, toYaml } from './yaml';
 
 describe('toYaml', () => {

@@ -17,9 +17,10 @@ export function legalActions(state: TaskState): ActionId[] {
   return [...retry, state === 'paused' ? 'resume' : 'pause', 'reprioritize', 'cancel'];
 }
 
-/** Why this device cannot use controls right now, in plain language; null when it can. */
-export function controlBlock(role: DeviceRole, live: boolean): string | null {
+/** Why this device cannot use controls right now, in plain language; null when it can. `needs` is the role the controls ask for. */
+export function controlBlock(role: DeviceRole, live: boolean, needs: 'operator' | 'admin' = 'operator'): string | null {
   if (ROLE_RANK[role] < ROLE_RANK.operator) return 'This device is paired as a viewer, so it can only read. Pair it again with an operator code to control tasks.';
+  if (ROLE_RANK[role] < ROLE_RANK[needs]) return 'This device is paired as an operator, so it can read these settings but not change them. Pair it again with an admin code: in the desktop app, Settings, Devices, pick the Admin role.';
   if (!live) return 'Offline — actions are unavailable until the server is reachable.';
   return null;
 }
@@ -27,5 +28,5 @@ export function controlBlock(role: DeviceRole, live: boolean): string | null {
 export const ROLE_SUMMARY: Record<DeviceRole, string> = {
   viewer: 'Can read everything. Cannot pause, resume or change tasks.',
   operator: 'Can pause and resume automation, and pause, resume, retry, cancel and reprioritize tasks.',
-  admin: 'Can do everything an operator can. Policy, repositories and devices are managed from the desktop app.',
+  admin: 'Can do everything an operator can, and change repositories and rules. Devices are managed from the desktop app.',
 };

@@ -1,7 +1,7 @@
 import type { TaskState } from '@craftops/contracts';
 import { STATE_META, fontWeight, layout, radius, space, type ThemeColors, type Tone } from '@craftops/design-tokens';
 import { useState, type ReactNode } from 'react';
-import { ActivityIndicator, FlatList, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, type PressableProps, type StyleProp, type TextInputProps, type TextProps, type ViewStyle } from 'react-native';
+import { ActivityIndicator, FlatList, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, TextInput, View, type PressableProps, type StyleProp, type TextInputProps, type TextProps, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAnnounce } from '@/lib/announce';
@@ -102,6 +102,42 @@ export function IconButton({ icon, label, onPress, disabled = false, pending = f
     <Pressable onPress={onPress} disabled={inactive} accessibilityRole="button" accessibilityLabel={label} accessibilityHint={hint} accessibilityState={{ disabled: inactive, busy: pending }} style={({ pressed }) => [styles.iconButton, inactive ? styles.inactive : pressed && styles.pressed]}>
       <View style={[styles.iconDisc, filled && { backgroundColor: c.accent }]}>{pending ? <ActivityIndicator size="small" color={foreground} /> : <Icon name={icon} color={foreground} />}</View>
     </Pressable>
+  );
+}
+
+/** A setting that is on or off. One element for screen readers: the whole row is the switch, and the control inside it is hidden from them. */
+export function SwitchRow({ label, description, value, onChange, disabled = false }: { label: string; description?: string; value: boolean; onChange: (on: boolean) => void; disabled?: boolean }) {
+  const c = useColors();
+  return (
+    <Row accessible style={styles.nowrap} onPress={disabled ? undefined : () => onChange(!value)} accessibilityRole="switch" accessibilityState={{ checked: value, disabled }} accessibilityLabel={label} accessibilityHint={description}>
+      <View style={styles.fill}>
+        <T>{label}</T>
+        {description ? (
+          <T variant="secondary" color="textMuted">
+            {description}
+          </T>
+        ) : null}
+      </View>
+      <Switch value={value} disabled={disabled} onValueChange={onChange} trackColor={{ true: c.accent }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" />
+    </Row>
+  );
+}
+
+/** A row that opens another screen. */
+export function NavRow({ label, description, onPress }: { label: string; description?: string; onPress: () => void }) {
+  const c = useColors();
+  return (
+    <Row style={styles.nowrap} onPress={onPress} accessibilityLabel={label} accessibilityHint={description}>
+      <View style={styles.fill}>
+        <T>{label}</T>
+        {description ? (
+          <T variant="secondary" color="textMuted">
+            {description}
+          </T>
+        ) : null}
+      </View>
+      <Icon name="chevron-right" color={c.textMuted} size={16} />
+    </Row>
   );
 }
 

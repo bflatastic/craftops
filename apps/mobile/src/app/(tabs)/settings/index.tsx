@@ -3,11 +3,12 @@ import { space } from '@craftops/design-tokens';
 import Constants from 'expo-constants';
 import * as Linking from 'expo-linking';
 import { useState } from 'react';
-import { ScrollView, StyleSheet, Switch, View, useColorScheme } from 'react-native';
+import { router } from 'expo-router';
+import { ScrollView, StyleSheet, View, useColorScheme } from 'react-native';
 
 import { Icon } from '@/components/Icon';
 import { StatusStrip } from '@/components/StatusStrip';
-import { Button, Field, Note, Row, SectionHeader, T } from '@/components/ui';
+import { Button, Field, NavRow, Note, Row, SectionHeader, SwitchRow, T } from '@/components/ui';
 import { ROLE_SUMMARY } from '@/lib/actions';
 import { announce } from '@/lib/announce';
 import { formatSyncTime } from '@/lib/format';
@@ -130,24 +131,7 @@ function Notifications() {
         </Note>
       </View>
       {(Object.keys(PUSH_KINDS) as PushKind[]).map((kind) => (
-        // one element for screen readers: the whole row is the switch, and the control inside it is hidden from them
-        <Row
-          key={kind}
-          style={styles.switchRow}
-          onPress={() => setNotifyPref(kind, !prefs[kind])}
-          accessibilityRole="switch"
-          accessibilityState={{ checked: prefs[kind] }}
-          accessibilityLabel={PUSH_KINDS[kind].label}
-          accessibilityHint={PUSH_KINDS[kind].description}
-        >
-          <View style={styles.fill}>
-            <T>{PUSH_KINDS[kind].label}</T>
-            <T variant="secondary" color="textMuted">
-              {PUSH_KINDS[kind].description}
-            </T>
-          </View>
-          <Switch value={prefs[kind]} onValueChange={(on) => setNotifyPref(kind, on)} trackColor={{ true: c.accent }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" />
-        </Row>
+        <SwitchRow key={kind} label={PUSH_KINDS[kind].label} description={PUSH_KINDS[kind].description} value={prefs[kind]} onChange={(on) => setNotifyPref(kind, on)} />
       ))}
       <View style={styles.block}>
         <Note>These switches are kept on this phone and decide what the app shows while it is open. What the server sends when the app is closed is set in the server's notification policy.</Note>
@@ -161,6 +145,9 @@ export default function SettingsScreen() {
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" stickyHeaderIndices={[0]} contentContainerStyle={styles.content}>
       <StatusStrip />
+      <SectionHeader title="Automation" />
+      <NavRow label="Repositories" description="Where CraftOps works, and what it may do there." onPress={() => router.push('/repositories')} />
+      <NavRow label="Rules" description="Limits, budgets and what gets picked up." onPress={() => router.push('/rules')} />
       <Server />
       <ThisDevice />
       <Notifications />
@@ -181,5 +168,4 @@ const styles = StyleSheet.create({
   value: { flexGrow: 1, textAlign: 'right' },
   wide: { flexBasis: '100%' },
   block: { gap: space[5], paddingHorizontal: space[6], paddingVertical: space[5] },
-  switchRow: { flexWrap: 'nowrap' },
 });

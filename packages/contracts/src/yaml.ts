@@ -1,6 +1,6 @@
 /**
- * Minimal YAML writer for the Rules editor (plain data only: maps, lists, strings, numbers, booleans, null).
- * There is deliberately no parser in the app: the server validates and returns the effective policy.
+ * Minimal YAML writer for the Rules editors of the apps (plain data only: maps, lists, strings, numbers, booleans, null).
+ * There is deliberately no parser in the apps: the server validates and returns the effective policy.
  */
 type Json = Record<string, unknown>;
 

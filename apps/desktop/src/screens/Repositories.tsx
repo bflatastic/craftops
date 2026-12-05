@@ -1,4 +1,4 @@
-import { PRIORITY_LABELS, type Repo, type RepoPatch } from '@craftops/contracts';
+import { PRIORITY_LABELS, REPO_LIMITS, REPO_MODE_LABELS, grantsMore, repoGrants, type Repo, type RepoPatch } from '@craftops/contracts';
 import { CircleAlert, CircleCheck, CircleHelp, CircleX, RefreshCw } from 'lucide-react';
 import { createContext, memo, use, useMemo, useState } from 'react';
 import { Link } from 'wouter';
@@ -7,10 +7,7 @@ import { useSession } from '../app/session';
 import { useAction, useGate, useRepos } from '../app/store';
 import { ActionError, Badge, Button, cn, ConfirmDialog, EmptyState, RelativeTime, Select, Switch, VirtualTable, type Column, type SelectOption } from '../ui';
 
-const MODE_OPTIONS: ReadonlyArray<SelectOption<Repo['mode']>> = [
-  { value: 'read_only', label: 'Read only' },
-  { value: 'draft_pr', label: 'Draft PRs' },
-];
+const MODE_OPTIONS: ReadonlyArray<SelectOption<Repo['mode']>> = (['read_only', 'draft_pr'] as const).map((value) => ({ value, label: REPO_MODE_LABELS[value] }));
 const PRIORITY_OPTIONS: ReadonlyArray<SelectOption> = PRIORITY_LABELS.map((label, i) => ({ value: String(i), label }));
 
 const HEALTH = {
@@ -25,14 +22,14 @@ function Permission({ name, mode }: { name: string; mode: Repo['mode'] }) {
   return (
     <div className="flex flex-col gap-2">
       <p>
-        In <strong className="font-semibold text-fg">{mode === 'draft_pr' ? 'Draft PRs' : 'Read only'}</strong> mode CraftOps may, in <strong className="font-semibold text-fg">{name}</strong>:
+        In <strong className="font-semibold text-fg">{REPO_MODE_LABELS[mode]}</strong> mode CraftOps may, in <strong className="font-semibold text-fg">{name}</strong>:
       </p>
       <ul className="list-disc pl-5">
-        <li>read issues, pull requests and code, and pick up eligible work</li>
-        <li>run AI agents and validation in isolated workspaces (this spends budget)</li>
-        {mode === 'draft_pr' ? <li>push branches that carry the bot prefix and open DRAFT pull requests</li> : <li>report its findings here — it does not push branches or open pull requests</li>}
+        {repoGrants(mode).map((grant) => (
+          <li key={grant}>{grant}</li>
+        ))}
       </ul>
-      <p>It never pushes to protected branches and never writes to a contributor’s branch. A human merges, on GitHub, unless you let CraftOps merge its own pull requests in Rules.</p>
+      <p>{REPO_LIMITS}</p>
     </div>
   );
 }
@@ -121,8 +118,7 @@ export function RepoList() {
       gate,
       pending: action.pending,
       patch: (repo, patch) => {
-        const grants = patch.enabled === true || (repo.enabled && patch.mode === 'draft_pr');
-        if (grants) setConfirm({ repo, patch });
+        if (grantsMore(repo, patch)) setConfirm({ repo, patch });
         else void send(repo, patch);
       },
     };
