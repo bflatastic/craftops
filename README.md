@@ -57,10 +57,10 @@ Live mode never starts by accident: it needs `CRAFTOPS_MODE=live`. Beyond that i
 2. **Agents**: the Claude Code and Codex logins saved on the computer (`claude`, `codex login`). API keys are optional — [docs/providers.md](docs/providers.md)
 
 ```sh
-CRAFTOPS_MODE=live pnpm --filter @craftops/orchestrator start      # first start prints a one-time admin pairing code
+CRAFTOPS_MODE=live pnpm --filter @craftops/orchestrator start      # the desktop app on this computer pairs by itself: choose "Local server"
 # PowerShell: $env:CRAFTOPS_MODE = 'live'; pnpm --filter @craftops/orchestrator start
 # other settings: infra/env.example
-# later, for more devices (server must have run once):
+# for other devices (a phone, another computer), a one-time code:
 pnpm --filter @craftops/orchestrator start pair-code --role operator
 ```
 

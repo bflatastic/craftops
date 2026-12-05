@@ -69,6 +69,9 @@ export const platform = {
     serverUrl = url;
   },
 
+  /** The key a CraftOps server on this computer leaves for the desktop app, so pairing needs no typed code. null in a browser, or when there is none. */
+  localPairingKey: (): Promise<string | null> => (isTauri ? invoke<string | null>('local_pairing_key').catch(() => null) : Promise.resolve(null)),
+
   secrets: {
     // browser dev fallback is sessionStorage: gone when the tab closes, never the keychain
     get: (key: string): Promise<string | null> => (isTauri ? invoke<string | null>('secret_get', { key }) : Promise.resolve(sessionStorage.getItem(key))),

@@ -60,6 +60,8 @@ const toDevice = (row: DeviceRow, currentId?: string): Device => ({
 export interface AuthOptions {
   /** accept DEMO_PAIRING_CODE: demo mode on a loopback bind only */
   demoCode?: boolean;
+  /** a secret that only the user running the server can read (main.ts leaves it in the data folder): pairs an admin, from this computer only, any number of times */
+  localKey?: string;
   now?: () => number;
 }
 
@@ -67,6 +69,7 @@ export interface AuthOptions {
 export function createAuth(db: Db, opts: AuthOptions = {}) {
   migrate(db, 'http', MIGRATIONS);
   const now = opts.now ?? Date.now;
+  const localKeyHash = opts.localKey ? hashCode(opts.localKey) : null;
 
   const insertCode = db.prepare('INSERT INTO pairing_codes (code_hash, role, expires_at) VALUES (?, ?, ?)');
   const purgeCodes = db.prepare('DELETE FROM pairing_codes WHERE expires_at <= ?');
@@ -94,12 +97,12 @@ export function createAuth(db: Db, opts: AuthOptions = {}) {
       return { code, role, expiresAt };
     },
 
-    /** Exchanges a pairing code for a device token. The raw token exists only in the return value. */
-    pair(input: PairRequest): { token: string; device: Device } | null {
+    /** Exchanges a pairing code for a device token. The raw token exists only in the return value. `local`: the request came from this computer. */
+    pair(input: PairRequest, local = false): { token: string; device: Device } | null {
       const at = now();
       const codeHash = hashCode(input.code);
       const role =
-        opts.demoCode && timingSafeEqual(codeHash, DEMO_CODE_HASH)
+        (opts.demoCode && timingSafeEqual(codeHash, DEMO_CODE_HASH)) || (local && localKeyHash !== null && timingSafeEqual(codeHash, localKeyHash))
           ? 'admin'
           : (claimCode.get(iso(at), codeHash.toString('hex'), iso(at)) as { role: DeviceRole } | undefined)?.role;
       if (!role) return null;

@@ -127,6 +127,18 @@ describe('public surface', () => {
 });
 
 describe('pairing', () => {
+  it('pairs the desktop app on the same computer with the local key, and nobody else', async () => {
+    const localKey = 'ab'.repeat(32);
+    const { app, pair, errorCode } = setup({ localKey });
+    for (const name of ['Desktop', 'Desktop again']) expect(PairResponse.parse((await pair(localKey, name)).json()).device).toMatchObject({ name, role: 'admin' });
+
+    const elsewhere = await app.inject({ method: 'POST', url: url(ROUTES.pair), remoteAddress: '10.0.0.5', payload: { code: localKey, deviceName: 'Laptop', platform: 'cli' } });
+    expect([elsewhere.statusCode, errorCode(elsewhere)]).toEqual([403, 'invalid_pairing_code']);
+    expect((await pair('cd'.repeat(32))).statusCode).toBe(403);
+    // a server that was given no key accepts none
+    expect((await setup().pair(localKey)).statusCode).toBe(403);
+  });
+
   it('exchanges a code for a token exactly once and stores only hashes', async () => {
     const { app, core, pair, call } = setup();
     const { code } = app.auth.createPairingCode('operator');
