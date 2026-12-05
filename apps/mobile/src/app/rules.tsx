@@ -1,5 +1,5 @@
 import { ApiRequestError } from '@craftops/api-client';
-import { HARD_RULE_ITEMS, RULE_FILE_LIMITS, getAt, humanize, isMap, newRuleFile, parseDraft, policySections, ruleFilesProblem, setAt, structuredYaml, toDraft, type FieldDef, type PolicyDocument, type PolicyIssue, type RuleFile } from '@craftops/contracts';
+import { HARD_RULE_ITEMS, RULE_FILE_LIMITS, getAt, humanize, isMap, newRuleFile, parseDraft, policySections, ruleFilesHelp, ruleFilesProblem, setAt, structuredYaml, toDraft, type FieldDef, type PolicyDocument, type PolicyIssue, type RuleFile } from '@craftops/contracts';
 import { space } from '@craftops/design-tokens';
 import { useNavigation, usePreventRemove } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
@@ -243,7 +243,7 @@ export default function RulesScreen() {
         repoId: repoId || null,
         // settings nobody touched keep the policy text as it was written, comments included
         yaml: edited === undefined ? current.doc.yaml : structuredYaml(edited, current.globalEffective),
-        ruleFiles: repoId ? files : undefined,
+        ruleFiles: files,
       });
       haptic.confirmed();
       announce(`Rules saved as version ${doc.version}.`);
@@ -295,19 +295,15 @@ export default function RulesScreen() {
           </View>
         ) : (
           <View key={`${repoId}:${fieldsKey}`}>
-            {repoId ? (
-              <>
-                <SectionHeader title="Rule files" detail={ruleFiles.length ? `${ruleFiles.length} of ${RULE_FILE_LIMITS.files}` : undefined} />
-                {ruleFiles.map((file, index) => (
-                  // by position: the fields are controlled, so nothing is kept per row
-                  <RuleFileFields key={index} index={index} file={file} disabled={!!block || saving} onChange={changeFiles} />
-                ))}
-                <View style={styles.block}>
-                  <Note quiet>Your own rules for this repository, in plain words. The agents that implement and review here read every file.</Note>
-                  <Button label="Add rule file" disabled={!!block || saving || ruleFiles.length >= RULE_FILE_LIMITS.files} onPress={() => changeFiles((prev) => [...prev, newRuleFile(prev)])} />
-                </View>
-              </>
-            ) : null}
+            <SectionHeader title="Rule files" detail={ruleFiles.length ? `${ruleFiles.length} of ${RULE_FILE_LIMITS.files}` : undefined} />
+            {ruleFiles.map((file, index) => (
+              // by position: the fields are controlled, so nothing is kept per row
+              <RuleFileFields key={index} index={index} file={file} disabled={!!block || saving} onChange={changeFiles} />
+            ))}
+            <View style={styles.block}>
+              <Note quiet>{ruleFilesHelp(!repoId)}</Note>
+              <Button label="Add rule file" disabled={!!block || saving || ruleFiles.length >= RULE_FILE_LIMITS.files} onPress={() => changeFiles((prev) => [...prev, newRuleFile(prev)])} />
+            </View>
             <SectionHeader title="Enforced in code — cannot be changed" detail={`Version ${current.doc.version}`} />
             {HARD_RULE_ITEMS.map(([label, value]) => (
               <Field key={label} label={label} value={value} />

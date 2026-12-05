@@ -96,15 +96,16 @@ describe('issue → draft PR pipeline', () => {
     await h.core.stop();
   });
 
-  it('hands a repository’s rule files to the agents that implement and review there', async () => {
+  it('hands the global rule files, then the repository’s, to the agents that implement and review there', async () => {
     const h = harness();
     const repo = await h.enable();
+    h.core.updatePolicy({ repoId: null, yaml: h.core.policy(null).yaml, ruleFiles: [{ name: 'Everywhere', text: 'No default exports.' }] }, USER);
     h.core.updatePolicy({ repoId: repo.id, yaml: '', ruleFiles: [{ name: 'Testing', text: 'Every change needs a vitest test.' }, { name: 'Not written yet', text: ' ' }] }, USER);
     h.issue('Rename a helper');
     await h.settle();
 
     const system = (role: string) => [...h.claude.calls, ...h.codex.calls].find((c) => c.role === role)!.system;
-    for (const role of ['implement', 'review']) expect(system(role)).toContain('## Testing\n\nEvery change needs a vitest test.');
+    for (const role of ['implement', 'review']) expect(system(role)).toContain('## Everywhere\n\nNo default exports.\n\n## Testing\n\nEvery change needs a vitest test.');
     expect(system('implement')).not.toContain('Not written yet');
     expect(system('triage')).not.toContain('Testing');
     await h.core.stop();

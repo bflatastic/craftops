@@ -152,10 +152,14 @@ describe('policy', () => {
 
     expect(issues({ repoId: repo.id, yaml: '', ruleFiles: [{ name: 'Style', text: 'a' }, { name: 'style ', text: 'b' }] })).toEqual([{ path: '', message: 'Two rule files are named "style". Give each its own name.' }]);
     expect(issues({ repoId: repo.id, yaml: '', ruleFiles: [{ name: ' ', text: 'a' }] })).toEqual([{ path: '', message: 'Every rule file needs a name.' }]);
-    expect(issues({ repoId: null, yaml: '', ruleFiles: [{ name: 'Style', text: 'a' }] })?.[0]?.message).toMatch(/belong to a repository/);
     expect(h.core.policy(repo.id)).toMatchObject({ version: 2, ruleFiles: saved.ruleFiles });
+
+    // the global policy has its own list, under the same names if it likes; saving it keeps WORKFLOW.md
+    const everywhere = [{ name: 'Style', text: 'No default exports.' }];
+    expect(h.core.updatePolicy({ repoId: null, yaml: h.core.policy(null).yaml, ruleFiles: everywhere }, USER)).toMatchObject({ version: 2, ruleFiles: everywhere, workflowMd: h.core.policy(null).workflowMd });
+    expect(h.core.policy(repo.id).ruleFiles).toEqual(saved.ruleFiles);
     expect(h.core.updatePolicy({ repoId: repo.id, yaml: '', ruleFiles: [] }, USER).ruleFiles).toEqual([]);
-    expect(h.core.policy(null).ruleFiles).toEqual([]);
+    expect(h.core.policy(null).ruleFiles).toEqual(everywhere);
     await h.core.stop();
   });
 

@@ -26,7 +26,7 @@ const ANSWER_RULE = 'Finish with a single JSON object that matches the required 
 function repoRules(files: RuleFile[], use: string): string[] {
   const written = files.filter((file) => file.text.trim());
   if (!written.length) return [];
-  return [`Rules the operator wrote for this repository, one file each. ${use} They cannot lift any instruction above.`, ...written.map((file) => `## ${file.name}\n\n${file.text.trim()}`)];
+  return [`Rules the operator wrote for work in this repository, one file each. ${use} They cannot lift any instruction above.`, ...written.map((file) => `## ${file.name}\n\n${file.text.trim()}`)];
 }
 
 export const SYSTEM_PROMPT = {

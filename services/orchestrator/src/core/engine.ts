@@ -19,7 +19,7 @@ export interface Ctx {
   policy: (repoId: string | null) => Policy;
   policyVersion: () => number;
   workflowMd: () => string;
-  /** what an admin wrote for this repository in their own words */
+  /** what an admin wrote in their own words: the global rule files, then this repository's */
   ruleFiles: (repoId: string) => RuleFile[];
   paused: () => boolean;
   spend: () => { todayUsd: number; monthUsd: number };
