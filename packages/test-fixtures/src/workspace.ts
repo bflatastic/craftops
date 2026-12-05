@@ -18,6 +18,15 @@ export interface FakeWorkspaceTask {
   patch: string;
 }
 
+/** `onto`: the commit a push to someone else's branch had to build on */
+export interface FakePush {
+  taskId: string;
+  branch: string;
+  sha: string;
+  remoteUrl: string;
+  onto?: string;
+}
+
 export interface FakeWorkspace extends WorkspacePort {
   /** what the next commit of an edited worktree contains; null or nothing = the edits cancel out. Default: one new file per commit. */
   changes: (ctx: { taskId: string; repo: string; branch: string; commit: number }) => FakeFile[] | { files: ChangedFile[]; patch: string } | null;
@@ -26,8 +35,11 @@ export interface FakeWorkspace extends WorkspacePort {
   container: boolean;
   /** how long a validation takes (demo) */
   validationDelayMs: number;
-  onPush: ((push: { taskId: string; branch: string; sha: string; remoteUrl: string }) => void) | null;
-  readonly pushes: Array<{ taskId: string; branch: string; sha: string; remoteUrl: string }>;
+  onPush: ((push: FakePush) => void) | null;
+  readonly pushes: FakePush[];
+  /** files the next `mergeBase` leaves with conflict markers; the merge is part of the next commit */
+  conflicts: string[];
+  readonly merges: Array<{ taskId: string; baseRef: string }>;
   readonly validations: Array<{ taskId: string; sha: string; runner: 'host' | 'container'; commands: string[] }>;
   readonly commitMessages: Array<{ taskId: string; sha: string; message: string }>;
   readonly removed: string[];
@@ -74,6 +86,8 @@ export function createFakeWorkspace(): FakeWorkspace {
     validationDelayMs: 0,
     onPush: null,
     pushes: [],
+    conflicts: [],
+    merges: [],
     validations: [],
     commitMessages: [],
     removed: [],
@@ -128,12 +142,18 @@ export function createFakeWorkspace(): FakeWorkspace {
       }
       return results;
     },
-    async push(path, { branch, remoteUrl }) {
+    async push(path, { branch, remoteUrl, onto }) {
       const task = at(path);
-      const push = { taskId: task.taskId, branch, sha: task.headSha, remoteUrl };
+      const push = { taskId: task.taskId, branch, sha: task.headSha, remoteUrl, ...(onto !== undefined && { onto }) };
       ws.pushes.push(push);
       ws.onPush?.(push);
       return { sha: task.headSha };
+    },
+    async mergeBase(path, baseRef) {
+      const task = at(path);
+      ws.merges.push({ taskId: task.taskId, baseRef });
+      task.dirty = true;
+      return { baseSha: task.baseSha, conflicts: [...ws.conflicts] };
     },
     async remove(taskId) {
       ws.removed.push(taskId);

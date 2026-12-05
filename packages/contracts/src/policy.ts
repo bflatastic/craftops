@@ -7,7 +7,6 @@ import { z } from 'zod';
 export const HARD_RULES = {
   pushToProtectedBranch: false,
   forcePush: false,
-  writeToContributorBranch: false,
   workerCanPublish: false,
   expandRepositoryPermissions: false,
   /** revision loops can be lowered by policy but never raised above this */
@@ -61,7 +60,7 @@ export const Policy = z.object({
   branches: z
     .object({
       protected: z.array(z.string()).default(['main', 'master', 'release/*']).describe('Branches the service can never push to. The repository default branch is always protected.'),
-      botPrefix: z.string().default('agent/').describe('Prefix for branches the service owns. It only ever pushes to branches with this prefix.'),
+      botPrefix: z.string().default('agent/').describe('Prefix for branches the service owns. Its own work is only ever pushed to branches with this prefix.'),
     })
     .prefault({}),
   paths: z
@@ -77,7 +76,12 @@ export const Policy = z.object({
         .default([])
         .describe('Commands run in the isolated workspace before any review tokens are spent. Empty = no local validation; publishing then depends on the repository’s required CI passing.'),
       requireCi: z.boolean().default(true).describe('Wait for the repository’s required CI checks before marking a PR ready for merge review.'),
-      runContributorCode: z.enum(['never', 'container_only']).default('never').describe('Whether validation may execute code from contributor PRs. "never" limits community PRs to read-only inspection.'),
+      runContributorCode: z
+        .enum(['never', 'container_only', 'host'])
+        .default('never')
+        .describe(
+          'Whether code from other people’s pull requests may be executed. "never" = their pull requests are only read. "container_only" = the validation commands run on them inside a container. "host" = the validation commands run directly on this computer, under your account, for every author: a pull request can then run anything here. Fixing pull requests needs "host".',
+        ),
     })
     .prefault({}),
   review: z
@@ -119,6 +123,12 @@ export const Policy = z.object({
         .default(false)
         .describe(
           'Merge a pull request it reviewed (someone else’s) by itself once the review approved that exact commit and, where CI is required, its checks passed. Off = a maintainer merges. Where CI is not required the review alone decides, so leave this off for repositories that take pull requests from strangers. A change to a restricted path is always left to a human.',
+        ),
+      fixReviewedPrs: z
+        .boolean()
+        .default(false)
+        .describe(
+          'Fix someone else’s pull request itself: what its review says must change, and conflicts with the base branch. The fix is reviewed like any change, then pushed as new commits on top of theirs, never as a force push. Only works with validation.runContributorCode set to "host", because building and checking the fix runs the pull request’s code on this computer. Off = the author is told what to change.',
         ),
       postReviewComments: z.boolean().default(false).describe('Post review feedback on contributor PRs as a single comment. Off = feedback stays in CraftOps.'),
       firstContactNote: z.string().default('').describe('A line added to the posted review of a pull request whose author you have never replied to before, for example an invitation to your community chat. Empty = nothing is added.'),

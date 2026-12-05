@@ -94,7 +94,7 @@ export function workItem(repo: Repo, number: number, title: string, init: ItemIn
       pr: pr
         ? {
             headRef: pr.headRef, headSha: fakeSha(`${repoSlug}#${number}:head`), headRepo: pr.fork ? `${init.author}/${repo.name}` : repoSlug, baseRef: repo.defaultBranch, baseSha: baseShaOf(repo),
-            isFork: pr.fork ?? false, mergeable: true, linkedIssues: pr.linkedIssues ?? [], reviewRequested: [],
+            isFork: pr.fork ?? false, maintainerCanModify: false, mergeable: true, linkedIssues: pr.linkedIssues ?? [], reviewRequested: [],
           }
         : null,
     },

@@ -39,6 +39,8 @@ export interface WorkItem {
     baseRef: string;
     baseSha: string;
     isFork: boolean;
+    /** the author of a fork's pull request lets maintainers of the base repository push to its branch */
+    maintainerCanModify: boolean;
     mergeable: boolean | null;
     linkedIssues: number[];
     reviewRequested: string[];
@@ -226,8 +228,13 @@ export interface WorkspacePort {
   headSha(path: string): Promise<string>;
   /** Runs commands in the isolated runner. `host` is only for trusted first-party code; contributor code requires `container`. */
   validate(path: string, commands: ValidationCommand[], opts: { runner: 'host' | 'container'; signal: AbortSignal; onLog(line: string): void }): Promise<ValidationResult[]>;
-  /** Control-plane only. Must refuse non fast-forward pushes; never force. */
-  push(path: string, input: { branch: string; remoteUrl: string; authHeader: string | null }): Promise<{ sha: string }>;
+  /**
+   * Control-plane only. Must refuse non fast-forward pushes; never force. Without `onto` only a bot branch is pushed.
+   * With `onto` the branch is someone else's: refused unless the push only adds commits on top of `onto`, and `onto` is still the branch's head on the remote.
+   */
+  push(path: string, input: { branch: string; remoteUrl: string; authHeader: string | null; onto?: string }): Promise<{ sha: string }>;
+  /** Merges the fetched `baseRef` into the checkout without committing. `conflicts`: the files left with conflict markers. `baseSha`: the base commit that was merged. */
+  mergeBase(path: string, baseRef: string): Promise<{ baseSha: string; conflicts: string[] }>;
   remove(taskId: string): Promise<void>;
   /** which isolation runners are usable on this host */
   capabilities(): Promise<{ container: boolean; detail: string }>;
@@ -282,6 +289,8 @@ export interface PublicationRequest {
   base: string | null;
   /** true when GitHub reports the target branch as protected */
   branchProtected: boolean;
+  /** for a push to the branch of someone else's pull request: whether it lives in a fork, and whether CraftOps is allowed to push to it */
+  theirBranch?: { fork: boolean; writable: boolean };
   task: Task;
   changedFiles: string[];
   /** required validation results for task.headSha */

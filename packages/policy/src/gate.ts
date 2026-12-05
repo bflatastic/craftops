@@ -4,9 +4,25 @@ import { isBotBranch, isProtectedBranch, matchesAny } from './rules';
 /**
  * The only decision point for anything that leaves the service. Fails closed: every rule must hold,
  * and an operation it does not know is denied. A merge needs everything a draft needs, the rules switched on, and
- * always an approving review of that exact commit. Someone else's pull request is never written to; it can be merged,
- * under its own rule, because GitHub does the merge at the reviewed commit.
+ * always an approving review of that exact commit. Someone else's pull request can be merged under its own rule, because
+ * GitHub does the merge at the reviewed commit. Its branch is written to only under `contributorBranchRefusals`, and then
+ * the commits need everything CraftOps's own work needs: validation and an approving review of that exact commit.
  */
+/**
+ * Why nothing may be pushed to the branch of someone else's pull request, whatever the commits are. Empty when a fix may go there.
+ * The protected names of the rules are this repository's: a fork's branch may carry one, so there GitHub's own protection decides.
+ */
+export function contributorBranchRefusals({ repo, policy, branch, branchProtected, theirBranch }: Pick<PublicationRequest, 'repo' | 'policy' | 'branch' | 'branchProtected' | 'theirBranch'>): string[] {
+  const refusals: Array<[boolean, string]> = [
+    [policy.publishing.fixReviewedPrs, 'Fixing other people’s pull requests is turned off in the rules (publishing.fixReviewedPrs).'],
+    [policy.validation.runContributorCode === 'host', 'A fix is built and checked by running the pull request’s code on this computer, which the rules do not allow (validation.runContributorCode is not "host").'],
+    [theirBranch?.writable === true, 'The pull request’s branch cannot be written to: it lives in a fork that does not allow edits by maintainers, or CraftOps is not signed in as a person.'],
+    [branch !== null, 'The pull request has no branch to push to.'],
+    [branch === null || (branchProtected === false && (theirBranch?.fork === true || !isProtectedBranch(branch, repo, policy))), `Branch "${branch}" is protected: CraftOps never pushes to a protected branch (hard rule).`],
+  ];
+  return refusals.filter(([ok]) => !ok).map(([, reason]) => reason);
+}
+
 export function checkPublication(req: PublicationRequest): GateResult {
   const { repo, policy, operation, branch, base, task } = req;
   const reasons: string[] = [];
@@ -28,8 +44,8 @@ export function checkPublication(req: PublicationRequest): GateResult {
     const theirs = task.kind !== 'issue' || task.contributorOwned;
     if (merge && theirs) need(policy.publishing.autoMergeReviewedPrs, 'Merging other people’s pull requests by itself is turned off in the rules (publishing.autoMergeReviewedPrs).');
     else if (merge) need(policy.publishing.autoMerge, 'Merging by itself is turned off in the rules (publishing.autoMerge).');
-    else need(!theirs, "This task reviews a contributor's pull request: CraftOps never writes to a contributor's branch (hard rule).");
-    // nothing is pushed for someone else's pull request, and a fork's branch may share its name with the base
+    else if (theirs) reasons.push(...(operation === 'push_branch' ? contributorBranchRefusals(req) : ['This task reviews a pull request someone else opened: CraftOps opens none for it.']));
+    // a fork's branch may share its name with the base
     if (theirs) need(base !== null, 'The pull request has no base branch.');
     else {
       if (branch === null) reasons.push('There is no branch to publish.');
@@ -44,8 +60,8 @@ export function checkPublication(req: PublicationRequest): GateResult {
       need(base === null || base !== branch, 'The branch and its base are the same.');
     }
     for (const file of req.changedFiles) need(!matchesAny(file, policy.paths.restricted), `Change touches restricted path "${file}" — needs human review.`);
-    if (theirs) {
-      // their code is not run here: CI vouches for it where the rules require CI, otherwise the review alone
+    if (theirs && merge) {
+      // CI vouches for their commit where the rules require CI, otherwise the review alone
       if (policy.validation.requireCi) need(req.requiredChecksPassed, 'Required checks have not passed.');
     } else {
       // say which of the two it is: a check that failed, or rules under which no check can exist
@@ -53,7 +69,7 @@ export function checkPublication(req: PublicationRequest): GateResult {
       need(req.requiredChecksPassed, unvouched ? 'Nothing vouches for this change: the rules have no validation commands and do not require CI. Add validation commands in the rules.' : 'Required validation checks have not passed.');
       need(task.headSha !== null && task.validatedSha === task.headSha, 'Validation evidence is missing or was produced on an older commit.');
     }
-    if (policy.review.required || merge) {
+    if (policy.review.required || merge || theirs) {
       need(reviewed, STALE_REVIEW);
       need(task.reviewVerdict === 'approve', 'The review has not approved this change.');
     }

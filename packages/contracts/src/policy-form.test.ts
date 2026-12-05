@@ -12,7 +12,7 @@ describe('policySections', () => {
     expect(field('publishing.autoMerge')).toMatchObject({ kind: 'boolean', label: 'Auto merge' });
     expect(field('budgets.perTaskUsd')).toMatchObject({ kind: 'number', label: 'Per task USD' });
     expect(field('eligibility.trustedLabels')).toMatchObject({ kind: 'lines' });
-    expect(field('validation.runContributorCode')).toMatchObject({ kind: 'enum', options: ['never', 'container_only'] });
+    expect(field('validation.runContributorCode')).toMatchObject({ kind: 'enum', options: ['never', 'container_only', 'host'] });
     expect(field('concurrency.perProvider')).toMatchObject({ kind: 'json' });
     expect(field('publishing.prBodyTemplate')).toMatchObject({ kind: 'text' });
     expect(field('models.review.reasoningEffort')).toMatchObject({ kind: 'enum', optional: true });

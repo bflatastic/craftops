@@ -36,7 +36,7 @@ export function tinyDemoSeed(now: number): DemoSeed {
   const prHead = fakeSha('tiny-pr-4:head');
   const pr: WorkItem = item(4, 'Fix a typo in the toolbar tooltip', {
     kind: 'pull_request', author: 'demo-contributor', authorAssociation: 'CONTRIBUTOR', labels: [], url: `https://github.invalid/${slug}/pull/4`,
-    pr: { headRef: 'tooltip-typo', headSha: prHead, headRepo: 'demo-contributor/tinycraft', baseRef: 'main', baseSha: base, isFork: true, mergeable: true, linkedIssues: [], reviewRequested: [] },
+    pr: { headRef: 'tooltip-typo', headSha: prHead, headRepo: 'demo-contributor/tinycraft', baseRef: 'main', baseSha: base, isFork: true, maintainerCanModify: false, mergeable: true, linkedIssues: [], reviewRequested: [] },
   });
 
   return {

@@ -4,7 +4,7 @@ A self-hosted engineering operations service. It discovers eligible GitHub issue
 
 - **Service-owned.** Jobs run in the orchestrator. Close the desktop app or turn off your phone — work continues.
 - **Deterministic control plane.** Scheduling, limits, locks, budgets and publication are code and SQLite. Models are used only for triage, implementation and review.
-- **Safe by construction.** A human merges, unless you turn on merging of CraftOps’s own reviewed pull requests. Bot branches only. Evidence is bound to the commit it was produced on. See [docs/security.md](docs/security.md).
+- **Safe by construction.** A human merges, unless you turn on merging of CraftOps’s own reviewed pull requests. It pushes only to its own `agent/` branches, and to a contributor’s branch only when you turn on fixing pull requests. Evidence is bound to the commit it was produced on. See [docs/security.md](docs/security.md).
 - **Clients.** A Tauri desktop app (Windows, macOS, Linux) and a native Expo companion for iOS.
 
 ![Overview](docs/screenshots/overview-dark-paused.jpg)
@@ -46,7 +46,9 @@ discovered → triaged → queued → planning → implementing → validating �
 7. **Ready for review.** Once CI passed (when required), CraftOps takes the pull request out of draft.
 8. **You merge.** CraftOps observes the merge and marks the task completed. With `publishing.autoMerge` turned on, CraftOps merges its own pull request itself; with `publishing.autoMergeReviewedPrs`, also the pull requests it reviewed and approved.
 
-Community pull requests are reviewed read-only: their code is not executed on the host, their branches are never written to, and feedback distinguishes blocking issues from suggestions. The reviewer is given what was already said on the pull request (comments, reviews, comments on lines), the issues and pull requests its description refers to, and the other open work, so it checks the change against the issue and does not repeat what was settled. With `publishing.postReviewComments` on, the review is posted as one comment written to the author. `publishing.firstContactNote` adds a line of your own to it, such as an invitation to your chat, for an author you have never answered before. A new push invalidates the stored review.
+By default community pull requests are reviewed read-only: their code is not executed on the host, their branches are not written to, and feedback distinguishes blocking issues from suggestions. The reviewer is given what was already said on the pull request (comments, reviews, comments on lines), the issues and pull requests its description refers to, and the other open work, so it checks the change against the issue and does not repeat what was settled. With `publishing.postReviewComments` on, the review is posted as one comment written to the author. `publishing.firstContactNote` adds a line of your own to it, such as an invitation to your chat, for an author you have never answered before. A new push invalidates the stored review.
+
+With `publishing.fixReviewedPrs` and `validation.runContributorCode: host` both on, CraftOps fixes what the review says must change: it works in a checkout of the pull request, merges the base branch in when the two conflict, validates and reviews its own commits, and pushes them on top of the author’s (never a force push, never a rebase of their commits). The comment then lists what was pushed. When it cannot fix it, or the branch cannot be written (a fork without “Allow edits by maintainers”, a protected branch), the comment lists what is open and asks for a rebase where needed. These two rules run every author’s code on the computer the service runs on: see [docs/security.md](docs/security.md).
 
 Details: [docs/architecture.md](docs/architecture.md).
 

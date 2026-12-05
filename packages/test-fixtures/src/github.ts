@@ -96,7 +96,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
       ...rest,
       pr: kind === 'issue' ? null : {
         headRef: `feature-${number}`, headSha: fakeSha(`${slug}#${number}:head`), headRepo: slug, baseRef: r.defaultBranch, baseSha: fakeSha(`${slug}:${r.defaultBranch}`),
-        isFork: false, mergeable: true, linkedIssues: [], reviewRequested: [], ...pr,
+        isFork: false, maintainerCanModify: false, mergeable: true, linkedIssues: [], reviewRequested: [], ...pr,
       },
     };
     r.items.set(number, item);
@@ -164,6 +164,11 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
   const api = {} as FakeGitHub;
   for (const method of Object.keys(port) as Array<keyof GitHubPort>) {
     const impl = port[method] as (...args: unknown[]) => Promise<unknown>;
+    // `personal` is a value, not a call: wrapped, it would read as true for every sign-in
+    if (typeof impl !== 'function') {
+      (api as unknown as Record<string, unknown>)[method] = impl;
+      continue;
+    }
     (api as unknown as Record<string, unknown>)[method] = async (...args: unknown[]) => {
       // due steps run once; one that returns false stays and is tried again on the next call
       for (let i = 0; i < timeline.length && now() - startedAt >= timeline[i]!.atMs; ) {

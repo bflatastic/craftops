@@ -15,7 +15,7 @@ const issue = (over: Partial<WorkItem> = {}): WorkItem => ({
 const pullRequest = (over: Partial<WorkItem> = {}, pr: Partial<NonNullable<WorkItem['pr']>> = {}): WorkItem =>
   issue({
     kind: 'pull_request', labels: [], author: 'contributor',
-    pr: { headRef: 'fix-zoom', headSha: 'abc', headRepo: 'contributor/app', baseRef: 'main', baseSha: 'def', isFork: true, mergeable: true, linkedIssues: [], reviewRequested: [], ...pr },
+    pr: { headRef: 'fix-zoom', headSha: 'abc', headRepo: 'contributor/app', baseRef: 'main', baseSha: 'def', isFork: true, maintainerCanModify: false, mergeable: true, linkedIssues: [], reviewRequested: [], ...pr },
     ...over,
   });
 

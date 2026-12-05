@@ -127,12 +127,15 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
     if (!task) return;
     if (item.merged) return merged(task, item.number);
     if (item.state === 'closed') return itemClosed(task, 'Pull request was closed on GitHub');
-    const moved = pr.headSha !== task.headSha;
+    // while a fix of ours is not pushed yet, the task is ahead of GitHub, which still has the commit the fix sits on
+    const moved = pr.headSha !== task.headSha && pr.headSha !== store.note.get('fix_base', task.id);
     if (moved) {
       // record the new commit first: whatever was validated or reviewed belongs to the old one (reviewedSha no longer matches headSha)
       abort(task, NEW_COMMITS);
       store.backoffs.clear('task', task.id);
-      store.updateTask(task.id, { headSha: pr.headSha, baseSha: pr.baseSha, baseRef: pr.baseRef, branch: pr.headRef, attempts: 0 });
+      // the author's new commit starts over: a fix in the making is dropped, and the fixes are counted from zero
+      for (const note of ['fix_base', 'fix_commits', 'fix_gave_up'] as const) store.note.set(note, task.id, null);
+      store.updateTask(task.id, { headSha: pr.headSha, baseSha: pr.baseSha, baseRef: pr.baseRef, branch: pr.headRef, attempts: 0, revision: 0 });
     }
     if (stillEligible(repo, task, item) && moved) requeue(task.id, NEW_COMMITS, { previousSha: task.headSha, sha: pr.headSha });
   }

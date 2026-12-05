@@ -111,8 +111,90 @@ describe('workspace manager', { timeout: 90_000 }, () => {
 
     writeFileSync(join(ws.path, 'b.txt'), 'b\n');
     await manager.commitAll(ws.path, 'feat: b');
-    await expect(manager.push(ws.path, target)).rejects.toMatchObject({ name: 'GitError' });
+    // the remote's "no" is a refusal: asking again gives the same answer
+    await expect(manager.push(ws.path, target)).rejects.toMatchObject({ name: 'PushRefusedError' });
     expect(sh(remote, 'rev-parse', 'refs/heads/agent/t1')).toBe(theirs);
+  });
+
+  /** A contributor's branch `feature` on the remote, one commit ahead of `main`, changing line 2 of src/app.txt. */
+  const theirBranch = (seed: string, remote: string) => {
+    sh(seed, 'checkout', '--quiet', '-b', 'feature');
+    writeFileSync(join(seed, 'src', 'app.txt'), 'one\nTWO (theirs)\nthree\nfour\nfive\n');
+    const sha = commitIn(seed, 'their change');
+    sh(seed, 'push', '--quiet', remote, 'feature');
+    sh(seed, 'checkout', '--quiet', 'main');
+    return sha;
+  };
+  const parents = (repo: string, sha: string) => sh(repo, 'rev-list', '--parents', '-n', '1', sha).split(' ').slice(1);
+
+  it('puts commits on top of someone else’s branch, and only on top of exactly what is there', async () => {
+    const { remote, seed, initSha, manager, prepare } = fixture();
+    const theirs = theirBranch(seed, remote);
+    const ws = await prepare('pr1', { checkoutSha: theirs, branch: 'feature' });
+    writeFileSync(join(ws.path, 'fix.txt'), 'fix\n');
+    const fix = (await manager.commitAll(ws.path, 'fix: handle empty input'))!.sha;
+    const target = { branch: 'feature', remoteUrl: remote, authHeader: null };
+
+    // without the commit to build on, a branch outside the bot prefix stays refused
+    await expect(manager.push(ws.path, target)).rejects.toMatchObject({ name: 'PushRefusedError' });
+    // a commit the push does not build on, and one that is not a commit id at all
+    const other = await prepare('other', { checkoutSha: initSha, branch: 'feature' });
+    writeFileSync(join(other.path, 'x.txt'), 'x\n');
+    await manager.commitAll(other.path, 'chore: x');
+    await expect(manager.push(other.path, { ...target, onto: theirs })).rejects.toMatchObject({ name: 'PushRefusedError', message: expect.stringContaining('does not build on') });
+    await expect(manager.push(ws.path, { ...target, onto: '--force' })).rejects.toMatchObject({ name: 'InvalidInputError' });
+    expect(sh(remote, 'rev-parse', 'refs/heads/feature')).toBe(theirs);
+
+    expect(await manager.push(ws.path, { ...target, onto: theirs })).toEqual({ sha: fix });
+    expect(sh(remote, 'rev-parse', 'refs/heads/feature')).toBe(fix);
+    // their commit is untouched underneath ours
+    expect(parents(remote, fix)).toEqual([theirs]);
+  });
+
+  it('refuses when the author pushed in the meantime, even where git would fast-forward', async () => {
+    const { remote, seed, manager, prepare } = fixture();
+    const theirs = theirBranch(seed, remote);
+    const ws = await prepare('pr1', { checkoutSha: theirs, branch: 'feature' });
+    writeFileSync(join(ws.path, 'fix.txt'), 'fix\n');
+    await manager.commitAll(ws.path, 'fix: handle empty input');
+
+    // the author takes their commit back: our commit still contains it, so a plain push would bring it back
+    sh(seed, 'push', '--quiet', '--force', remote, 'main:refs/heads/feature');
+    const reset = sh(remote, 'rev-parse', 'refs/heads/feature');
+    await expect(manager.push(ws.path, { branch: 'feature', remoteUrl: remote, authHeader: null, onto: theirs })).rejects.toMatchObject({ name: 'PushRefusedError', message: expect.stringContaining('its head on the remote is') });
+    expect(sh(remote, 'rev-parse', 'refs/heads/feature')).toBe(reset);
+  });
+
+  it('merges the base branch in without committing, and reports the files it could not merge', async () => {
+    const { remote, seed, manager, prepare } = fixture();
+    const theirs = theirBranch(seed, remote);
+    writeFileSync(join(seed, 'src', 'app.txt'), 'one\nTWO (main)\nthree\nfour\nfive\n');
+    writeFileSync(join(seed, 'NEWS.md'), 'news\n');
+    const main = commitIn(seed, 'main moves on');
+    sh(seed, 'push', '--quiet', remote, 'main');
+
+    const ws = await prepare('pr1', { checkoutSha: theirs, branch: 'feature' });
+    expect(await manager.mergeBase(ws.path, 'main')).toEqual({ baseSha: main, conflicts: ['src/app.txt'] });
+    expect(await manager.headSha(ws.path)).toBe(theirs);
+    expect(readFileSync(join(ws.path, 'src', 'app.txt'), 'utf8')).toContain('<<<<<<<');
+    // an interrupted run asks again: the half-finished merge is started over, edits included
+    writeFileSync(join(ws.path, 'src', 'app.txt'), 'half resolved\n');
+    expect(await manager.mergeBase(ws.path, 'main')).toEqual({ baseSha: main, conflicts: ['src/app.txt'] });
+    expect(readFileSync(join(ws.path, 'src', 'app.txt'), 'utf8')).toContain('<<<<<<<');
+
+    // resolved, the merge is committed with the fix as one commit that has both parents
+    writeFileSync(join(ws.path, 'src', 'app.txt'), 'one\nTWO (both)\nthree\nfour\nfive\n');
+    const fix = (await manager.commitAll(ws.path, 'fix: bring the branch up to date'))!.sha;
+    await manager.push(ws.path, { branch: 'feature', remoteUrl: remote, authHeader: null, onto: theirs });
+    expect(parents(remote, fix)).toEqual([theirs, main]);
+    expect(sh(remote, 'show', `${fix}:NEWS.md`)).toBe('news');
+    // what the pull request changes is now measured from the merged base
+    const again = await prepare('pr1', { checkoutSha: fix, branch: 'feature' });
+    expect(again.baseSha).toBe(main);
+    expect((await manager.diff(again.path, again.baseSha)).files.map((file) => file.path)).toEqual(['src/app.txt']);
+    // nothing left to merge: nothing to commit
+    expect(await manager.mergeBase(again.path, 'main')).toEqual({ baseSha: main, conflicts: [] });
+    expect(await manager.commitAll(again.path, 'chore: nothing')).toBeNull();
   });
 
   it('reuses the worktree of a task and gives each task its own', async () => {

@@ -1,12 +1,12 @@
 import { canTransition, isTerminal } from '@craftops/contracts';
-import type { AgentRole, AgentRunRequest, AgentRunResult, Check, CiCheck, ImplementOutput, Policy, PublicationRequest, Repo, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
-import { branchNameFor, checkPublication, matchesAny, renderTemplate } from '@craftops/policy';
+import type { AgentRole, AgentRunRequest, AgentRunResult, Check, CiCheck, ImplementOutput, Policy, PublicationRequest, Repo, RepoRef, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
+import { branchNameFor, checkPublication, contributorBranchRefusals, matchesAny, renderTemplate } from '@craftops/policy';
 import { scopesOverlap } from '@craftops/scheduler';
 import { RunFailure, errorText } from './engine';
 import type { Ctx, StageContext } from './engine';
 import { attachmentDir, attachmentPath } from './chat';
-import { SYSTEM_PROMPT, commitSubject, implementPrompt, publishable, reviewComment, reviewPrompt, thankable, triagePrompt, validationSummary } from './prompts';
-import type { OperatorMessage, PullRequestContext } from './prompts';
+import { SYSTEM_PROMPT, commitSubject, implementPrompt, mustFix, publishable, reviewComment, reviewPrompt, thankable, triagePrompt, validationSummary } from './prompts';
+import type { FixCommit, OperatorMessage, PullRequestContext } from './prompts';
 import type { EventInput, TaskPatch, TransitionInput } from './store';
 
 type AiRole = AgentRunRequest['role'];
@@ -103,7 +103,11 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   async function pullRequestContext(task: Task, repo: Repo, item: WorkItem): Promise<PullRequestContext> {
     const numbers = [...new Set([...(item.pr?.linkedIssues ?? []), ...[...item.body.matchAll(NUMBER_REFERENCE)].map((match) => Number(match[1]))])].filter((n) => n !== item.number).slice(0, MAX_REFERENCED);
     const [self, discussion, referenced] = await Promise.all([github.botLogin(), github.getPullRequestDiscussion(repo, item.number), Promise.all(numbers.map((n) => github.getWorkItem(repo, n)))]);
-    return { author: thankable(item.author, self), self, discussion, referenced: referenced.filter((found) => found !== null), open: store.tasksIn(repo.id).filter((t) => t.id !== task.id && !isTerminal(t.state)), conflictsWith: item.pr?.mergeable === false ? item.pr.baseRef : null };
+    return {
+      author: thankable(item.author, self), self, discussion, referenced: referenced.filter((found) => found !== null), open: store.tasksIn(repo.id).filter((t) => t.id !== task.id && !isTerminal(t.state)),
+      // what GitHub says describes the commit it has: a fix that is not pushed yet already carries the base branch
+      conflictsWith: item.pr?.mergeable === false && fixBase(task.id) === null ? item.pr.baseRef : null, fixes: fixCommits(task.id),
+    };
   }
   /** The operator's line for an author they never replied to. A task whose comment carried it keeps it, whatever is answered elsewhere later. */
   async function firstContactNote(task: Task, repo: Repo, author: string | null): Promise<string> {
@@ -133,15 +137,59 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   /** the pull request whose head is the task's commit, when someone else can move it */
   const watchedPr = (task: Task) => (task.kind === 'pr_review' ? task.number : rt.foreignHead(task) ? task.prNumber : null);
 
+  /** the branch a task's change is measured against: a pull request's own base, the default branch for the bot's work */
+  const baseRefOf = (task: Task, repo: Repo) => (task.kind === 'pr_review' && task.baseRef) || repo.defaultBranch;
+
   /** Bot branch based on the default branch for the bot's own work; a detached checkout of the exact commit for inspection. */
   async function openWorkspace(task: Task, repo: Repo, policy: Policy) {
     const access = await github.gitAccess(repo);
     const branch = task.branch ?? branchNameFor(task, policy);
     const ws = await workspace.prepare({
       taskId: task.id, repo: { owner: repo.owner, name: repo.name }, cloneUrl: access.url, authHeader: access.authHeader,
-      baseRef: (task.kind === 'pr_review' && task.baseRef) || repo.defaultBranch, branch, ...(inspecting(task) && task.headSha ? { checkoutSha: task.headSha } : {}),
+      baseRef: baseRefOf(task, repo), branch, ...(inspecting(task) && task.headSha ? { checkoutSha: task.headSha } : {}),
     });
     return { ...ws, branch, access };
+  }
+
+  /* ───── fixing someone else's pull request ───── */
+
+  /** The commit on GitHub that our own commits on someone's pull request sit on, while they are not pushed. Null: the task's commit is the one on GitHub. */
+  const fixBase = (taskId: string) => store.note.get('fix_base', taskId);
+  /** Our commits on someone's pull request since its author last pushed, oldest first. */
+  const fixCommits = (taskId: string): FixCommit[] => JSON.parse(store.note.get('fix_commits', taskId) ?? '[]') as FixCommit[];
+  type PullHead = NonNullable<WorkItem['pr']>;
+  /** Where a pull request's branch lives, and whether this sign-in may push to it: its own repository, or a fork whose author allows edits when CraftOps acts as a person. */
+  const theirBranch = (pr: PullHead) => ({ fork: pr.isFork, writable: !pr.isFork || (pr.maintainerCanModify && github.personal === true && pr.headRepo.includes('/')) });
+  const headRepoOf = (repo: Repo, pr: PullHead): RepoRef => (pr.isFork ? { owner: pr.headRepo.split('/')[0]!, name: pr.headRepo.split('/')[1]! } : repo);
+
+  /**
+   * Whether CraftOps fixes this pull request itself instead of asking its author: the rules allow it, its branch may be
+   * written to, the change touches no restricted path (`files`: every path it touches), and the fixes are not used up.
+   */
+  async function mayFix(task: Task, repo: Repo, policy: Policy, pr: PullHead, files: string[]): Promise<boolean> {
+    if (!repo.enabled || repo.mode !== 'draft_pr' || task.revision >= policy.review.maxRevisions || store.note.get('fix_gave_up', task.id) === (fixBase(task.id) ?? task.headSha)) return false;
+    // a fix needs something to vouch for it before it is pushed or merged, and may touch no restricted path
+    if ((!policy.validation.requireCi && !policy.validation.commands.length) || files.some((file) => matchesAny(file, policy.paths.restricted))) return false;
+    // GitHub is asked about the branch only when nothing else already says no
+    return contributorBranchRefusals({ repo, policy, branch: pr.headRef, branchProtected: false, theirBranch: theirBranch(pr) }).length === 0 && !(await github.isBranchProtected(headRepoOf(repo, pr), pr.headRef));
+  }
+
+  /**
+   * Stops fixing someone's pull request. Our commits that are not pushed are left behind, and the commit that is on
+   * GitHub is reviewed again, this time to tell its author what is open.
+   */
+  function giveUpFix(taskId: string, why: string, input: TransitionInput = {}): void {
+    store.write(() => {
+      const task = store.mustTask(taskId);
+      const base = fixBase(taskId) ?? task.headSha;
+      const commits = fixCommits(taskId);
+      // what was pushed earlier stays on the branch, and in the list
+      store.note.set('fix_commits', taskId, JSON.stringify(commits.slice(0, commits.findIndex((commit) => commit.sha === base) + 1)));
+      store.note.set('fix_base', taskId, null);
+      store.note.set('fix_gave_up', taskId, base);
+      store.event({ type: 'task.fix_dropped', level: 'warn', repoId: task.repoId, taskId, runId: input.runId ?? null, message: `#${task.number} is left to its author: ${why}`, data: { sha: task.headSha, base } });
+      store.transition(taskId, 'queued', { ...input, reason: `${why}. The pull request is left to its author: reviewing it once more to tell them what is open`, patch: { ...input.patch, headSha: base, reviewedSha: null, reviewVerdict: null } });
+    });
   }
 
   type Workspace = Awaited<ReturnType<typeof openWorkspace>>;
@@ -175,7 +223,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     store.write(() => {
       const task = store.task(taskId);
       if (!task || task.headSha !== sha || (task.state !== 'reviewing' && task.state !== 'waiting_ci' && task.state !== 'ready_for_merge')) return;
-      const { requireCi } = ctx.policy(task.repoId).validation;
+      const policy = ctx.policy(task.repoId);
+      const { requireCi } = policy.validation;
       const known = store.checksOf(taskId).filter((c) => c.sha === sha && c.source === 'ci');
       const unchanged = known.length === ci.length && ci.every((c) => known.some((k) => k.name === c.name && k.status === c.status && k.required === c.required));
       const checks = unchanged ? known : store.setChecks(taskId, sha, 'ci', ci.map((c) => ciToCheck(c, store.iso())));
@@ -196,6 +245,12 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       const reason = failed ? `${problem} — waiting for a new commit` : problem;
       // same commit, same review: only the CI evidence is gone, so nothing is re-implemented or re-reviewed
       if (task.state === 'ready_for_merge') return void store.transition(taskId, 'waiting_ci', { ...next, reason });
+      // a commit CraftOps pushed onto someone's pull request is its own to fix too, while the rules and the fixes last
+      const pushedByUs = store.publications.get(taskId, 'push_branch', sha)?.status === 'done' && store.note.get('fix_gave_up', taskId) !== sha && task.revision < policy.review.maxRevisions;
+      // the branch took our push before: only the rules are asked again
+      if (failed && pushedByUs && !contributorBranchRefusals({ repo: repoOf(task), policy, branch: task.branch, branchProtected: false, theirBranch: { fork: true, writable: true } }).length) {
+        return rt.revise(task, `${problem} — fixing it`, 'The fixes for this pull request are used up', next);
+      }
       if (task.state === 'reviewing') {
         // the state machine reaches `waiting_ci` only through `draft_pr`
         if (!canTransition(task.state, 'waiting_ci')) store.transition(taskId, 'draft_pr', { ...next, reason: `Reviewed at ${at}; its pull request is open` });
@@ -248,12 +303,14 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const repo = repoOf(task);
     const policy = ctx.policy(repo.id);
     const foreign = rt.foreignHead(task);
+    // someone else's pull request: the checkout is their branch, and only what must change is fixed
+    const fixing = task.kind === 'pr_review';
     const ws = await openWorkspace(task, repo, policy);
-    if (foreign && ws.headSha !== task.headSha) throw new RunFailure('validation', 'The workspace is not at the commit that was pushed to the branch');
+    if ((foreign || fixing) && ws.headSha !== task.headSha) throw new RunFailure('validation', 'The workspace is not at the commit that was pushed to the branch');
 
     const evidence = store.checksOf(task.id).filter((c) => c.sha === task.headSha);
     const failedChecks = [...evidence.filter((c) => c.source === 'local' && c.required), ...deciding(evidence.filter((c) => c.source === 'ci'))].filter((c) => c.status === 'failed');
-    const findings = task.reviewedSha === task.headSha && task.reviewVerdict === 'request_changes' ? store.findingsOf(task.id).filter((f) => f.status === 'open') : [];
+    const findings = task.reviewedSha === task.headSha && task.reviewVerdict === 'request_changes' ? store.findingsOf(task.id).filter((f) => f.status === 'open' && (!fixing || mustFix(f))) : [];
     const hasWork = task.headSha !== null && ws.headSha === task.headSha && ws.headSha !== ws.baseSha;
     // work that is already committed and has nothing to fix (parked for a scope lock, crash, re-queue) is not redone; someone else's commit is never built on
     // operator messages waiting for an answer. Someone else's commit is never built on, so there they keep waiting.
@@ -261,7 +318,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const needsAgent = !foreign && (run.stage === 'revising' || !hasWork || failedChecks.length > 0 || findings.length > 0 || asked > 0);
 
     rt.step(run, () => {
-      const patch: TaskPatch = { branch: ws.branch, baseRef: repo.defaultBranch, baseSha: ws.baseSha };
+      const patch: TaskPatch = { branch: ws.branch, baseRef: baseRefOf(task, repo), baseSha: ws.baseSha };
       if (store.mustTask(task.id).state === 'planning') store.transition(task.id, 'implementing', { runId: run.id, patch });
       else store.updateTask(task.id, patch);
       if (asked) store.chat.take(task.id, run.id);
@@ -274,10 +331,17 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
 
     let output: ImplementOutput | null = null;
     let result: AgentRunResult | null = null;
+    let baseSha = ws.baseSha;
+    let subject = '';
     if (needsAgent) {
       const item = await itemOf(task, repo);
+      // a pull request that conflicts with its base gets the base merged in, and the fixer resolves what git could not
+      const conflicting = fixing && task.headSha !== null && (item.pr?.mergeable === false || reviewRecord(task.id, task.headSha).conflictsWith !== null);
+      const merged = conflicting ? await workspace.mergeBase(ws.path, baseRefOf(task, repo)) : null;
+      if (merged) baseSha = merged.baseSha;
       ({ output, result } = await rt.agent(stage, 'implement', {
-        cwd: ws.path, readOnly: false, system: SYSTEM_PROMPT.implement(ctx.workflowMd(), ctx.ruleFiles(repo.id, task.kind)), prompt: implementPrompt({ item, repo, task, findings, failedChecks, operator: operatorMessages(task.id, run.id) }),
+        cwd: ws.path, readOnly: false, system: SYSTEM_PROMPT.implement(ctx.workflowMd(), ctx.ruleFiles(repo.id, task.kind), fixing),
+        prompt: implementPrompt({ item, repo, task, findings, failedChecks, operator: operatorMessages(task.id, run.id), merged: merged && { base: baseRefOf(task, repo), conflicts: merged.conflicts } }),
         resumeSession: store.runsOf(task.id).find((r) => r.role === 'implement' && r.sessionRef)?.sessionRef ?? null, readDirs: readDirs(task.id),
       }));
       const question = output.needsHuman;
@@ -285,21 +349,25 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         const reason = `The agent stopped and asks for a human: ${firstLine(question)}`;
         return void rt.complete(run, {}, () => {
           say(question);
-          store.transition(task.id, 'blocked', { runId: run.id, reason });
+          // work that cannot go on by itself waits for a human; someone else's pull request goes back to its author
+          if (fixing) giveUpFix(task.id, reason, { runId: run.id });
+          else store.transition(task.id, 'blocked', { runId: run.id, reason });
         }, result);
       }
-      await workspace.commitAll(ws.path, renderTemplate(policy.publishing.commitFormat, { type: output.commitType, summary: commitSubject(output.summary), issue: String(task.number) }));
+      subject = renderTemplate(policy.publishing.commitFormat, { type: output.commitType, summary: commitSubject(output.summary), issue: String(task.number) });
+      await workspace.commitAll(ws.path, subject);
     }
     const head = await workspace.headSha(ws.path);
-    const diff = await workspace.diff(ws.path, ws.baseSha);
+    const diff = await workspace.diff(ws.path, baseSha);
     const answer = output?.reply ?? output?.summary;
     // a question was answered and nothing was open to fix: the commit and its evidence stand, and the task goes on from them
     const onlyAnswered = asked > 0 && run.stage !== 'revising' && !failedChecks.length && !findings.length;
     if (!diff.files.length || (needsAgent && head === ws.headSha && !onlyAnswered)) {
-      const reason = asked && !diff.files.length ? 'The agent answered without changing anything — write in the chat to continue' : `${run.stage === 'revising' ? 'The revision' : 'The agent'} produced no changes — needs human review`;
       return void rt.complete(run, {}, () => {
         say(answer);
-        store.transition(task.id, 'blocked', { runId: run.id, reason });
+        if (asked && !diff.files.length) store.transition(task.id, 'blocked', { runId: run.id, reason: 'The agent answered without changing anything — write in the chat to continue' });
+        else if (fixing) giveUpFix(task.id, 'The fix changed nothing', { runId: run.id });
+        else store.transition(task.id, 'blocked', { runId: run.id, reason: `${run.stage === 'revising' ? 'The revision' : 'The agent'} produced no changes — needs human review` });
       }, result);
     }
 
@@ -308,11 +376,18 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       store.setArtifact(task.id, { diff: rt.redact(diff.patch), changedFiles: diff.files });
       const paths = diff.files.map((f) => f.path);
       // the plan describes the commit: an answer that changed nothing leaves it as it is
-      const patch: TaskPatch = { headSha: head, baseSha: ws.baseSha, ...(output && head !== task.headSha && { plan: `${output.summary}\n\n${output.plan}`.trim() }) };
+      const patch: TaskPatch = { headSha: head, baseSha, ...(output && head !== task.headSha && { plan: `${output.summary}\n\n${output.plan}`.trim() }) };
+      if (fixing) {
+        // our commit on their branch: remembered with the commit on GitHub it sits on, until it is pushed
+        if (fixBase(task.id) === null) store.note.set('fix_base', task.id, task.headSha);
+        store.note.set('fix_commits', task.id, JSON.stringify([...fixCommits(task.id), { sha: head, subject: firstLine(subject) } satisfies FixCommit]));
+      }
       const restricted = paths.filter((p) => matchesAny(p, policy.paths.restricted));
       if (restricted.length) {
         return void store.transition(task.id, 'blocked', { runId: run.id, patch, reason: `Change touches restricted path ${restricted.join(', ')} — needs human review` });
       }
+      // a pull request review reserves no files, and neither does a fix on it
+      if (fixing) return void store.transition(task.id, 'validating', { runId: run.id, patch, data: { sha: head, files: paths.length } });
       // what the change really touched, beyond what triage predicted
       const outside = withCoarseLocks(paths, policy).filter((p) => !scopesOverlap([p], current.scope));
       if (outside.length) {
@@ -355,10 +430,11 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       return;
     }
 
-    // code CraftOps did not write runs only inside a container, and only when policy allows it; otherwise CI is the evidence
-    const isolated = runContributorCode === 'container_only' && commands.length > 0 && (await workspace.capabilities()).container;
-    const results = isolated ? await workspace.validate(ws.path, commands, { runner: 'container', signal, onLog: log }) : null;
-    const ci = cleanCi(await github.getChecks(repo, head, task.baseRef ?? undefined));
+    // code CraftOps did not write runs only where the rules allow it: in a container, or on this computer. Otherwise CI is the evidence.
+    const runner = !commands.length ? null : runContributorCode === 'host' ? 'host' : runContributorCode === 'container_only' && (await workspace.capabilities()).container ? 'container' : null;
+    const results = runner ? await workspace.validate(ws.path, commands, { runner, signal, onLog: log }) : null;
+    // GitHub has no checks for a fix that is not pushed yet
+    const ci = fixBase(task.id) === null ? cleanCi(await github.getChecks(repo, head, task.baseRef ?? undefined)) : [];
     rt.complete(run, { sha: head }, () => {
       const local = results ? results.map((r) => localToCheck(r, store.iso())) : ci.length ? [] : [skipped('This code is not executed; read-only inspection only.')];
       const checks = [...store.setChecks(task.id, head, 'local', local), ...store.setChecks(task.id, head, 'ci', ci.map((c) => ciToCheck(c, store.iso())))];
@@ -382,8 +458,10 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const ws = await cleanAt(task, repo, policy, opened);
     if (!ws) return parkDirty(run, task);
 
+    // our own commits on someone's pull request that are not pushed yet sit on this commit, the one GitHub has
+    const onto = fixBase(task.id);
     // the reviewer sees the change itself and the check evidence, never the implementer's own account of it
-    const diff = isPr ? await github.getPullRequestDiff(repo, task.number) : (await workspace.diff(ws.path, ws.baseSha)).patch;
+    const diff = isPr && onto === null ? await github.getPullRequestDiff(repo, task.number) : (await workspace.diff(ws.path, ws.baseSha)).patch;
     const item = await itemOf(task, repo);
     const pr = isPr ? await pullRequestContext(task, repo, item) : undefined;
     const checks = store.checksOf(task.id).filter((c) => c.sha === head);
@@ -391,29 +469,37 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
 
     const watched = watchedPr(task);
     const current = watched === null ? await workspace.headSha(ws.path) : ((await github.getWorkItem(repo, watched))?.pr?.headSha ?? null);
-    if (current !== head) return requeue('The commit changed while it was being reviewed — reviewing the new one', result);
-    const ci = others && policy.validation.requireCi ? cleanCi(await github.getChecks(repo, head, task.baseRef ?? undefined)) : [];
+    if (current !== (onto ?? head)) return requeue('The commit changed while it was being reviewed — reviewing the new one', result);
+    const ci = others && onto === null && policy.validation.requireCi ? cleanCi(await github.getChecks(repo, head, task.baseRef ?? undefined)) : [];
 
     // an approval that lists a blocking finding is not an approval
     const verdict = output.verdict === 'approve' && output.findings.some((f) => f.severity === 'blocking') ? 'request_changes' : output.verdict;
+    // someone else's pull request that has to change, or conflicts with its base, is fixed here when the rules allow it
+    const fixable = pr !== undefined && item.pr !== null && ((verdict === 'request_changes' && output.findings.some(mustFix)) || (verdict === 'approve' && pr.conflictsWith !== null));
+    const fix = fixable && (await mayFix(task, repo, policy, item.pr!, pathsIn(diff)));
     const applied = rt.complete(run, { sha: head }, (fresh) => {
       const findings = store.setFindings(task.id, run.id, head, output.findings);
       agentSays(run, `${VERDICT_WORDS[verdict]} ${output.summary}`);
       const patch: TaskPatch = { reviewedSha: head, reviewVerdict: verdict };
       const input: TransitionInput = { runId: run.id, patch, data: { sha: head, findingIds: findings.map((f) => f.id) } };
       store.event({ type: 'review.recorded', repoId: repo.id, taskId: task.id, runId: run.id, actor: { kind: 'agent', id: run.provider }, message: `Review of ${short(head)}: ${verdict.replace('_', ' ')}`, data: { sha: head, verdict, summary: output.summary, findings: findings.length, conflictsWith: pr?.conflictsWith ?? null } });
-      // the intent to comment is recorded with the review itself, so a crash before it is posted is repaired at the next start
-      if (isPr && policy.publishing.postReviewComments) store.publications.begin(task.id, 'comment', head);
+      // The intent to comment is recorded with the review itself, so a crash before it is posted is repaired at the next start.
+      // A commit that is being fixed, or is not on GitHub yet, gets no comment: the one after the push says it all.
+      if (isPr && policy.publishing.postReviewComments && !fix && onto === null) store.publications.begin(task.id, 'comment', head);
       if (verdict === 'needs_human') store.transition(task.id, 'blocked', { ...input, reason: `The reviewer asks for a human: ${firstLine(output.summary)}` });
+      else if (fix) rt.revise(fresh, pr?.conflictsWith ? `${short(head)} conflicts with ${pr.conflictsWith} — bringing it up to date` : `Review found ${plural(findings.length, 'issue')} on ${short(head)} — fixing what must change`, 'The fixes for this pull request are used up', input);
+      else if (onto !== null && verdict !== 'approve') giveUpFix(task.id, `The review still asks for changes after ${plural(fresh.revision, 'fix')}`, input);
       else if (verdict === 'approve') {
-        // the bot's own commit is published next; for anyone else's, CI decides between ready and waiting
+        // the bot's own commit is published next, and so is a fix; for anyone else's commit, CI decides between ready and waiting
         store.updateTask(task.id, patch);
-        if (others) settleCi(task.id, head, ci, { runId: run.id, data: input.data });
+        if (others && onto === null) settleCi(task.id, head, ci, { runId: run.id, data: input.data });
       } else if (isPr) store.transition(task.id, 'changes_requested', { ...input, reason: `Review found ${plural(findings.length, 'issue')} on ${short(head)} — waiting for the author` });
       else rt.revise(fresh, `Review requested changes (${plural(findings.length, 'finding')})`, `Revision limit reached: the review still requests changes after ${plural(fresh.revision, 'revision')}`, input);
     }, result);
     if (!applied) return;
-    if (isPr) await postReviewComment(task.id);
+    if (onto !== null) {
+      if (verdict === 'approve') await pushFix(task.id);
+    } else if (isPr) await postReviewComment(task.id);
     else if (verdict === 'approve' && !others) await publish(task.id);
   }
 
@@ -455,7 +541,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       const findings = store.findingsOf(taskId).filter((f) => f.sha === head && f.status === 'open');
       const author = thankable(task.author, await github.botLogin());
       const { summary, conflictsWith } = reviewRecord(taskId, head);
-      const body = reviewComment(head, summary ?? '', findings, { author, note: await firstContactNote(task, repo, author), conflictsWith });
+      const body = reviewComment(head, summary ?? '', findings, { author, note: await firstContactNote(task, repo, author), conflictsWith, pushed: fixCommits(taskId) });
       const { url } = await github.upsertComment(repo, task.number, { marker: REVIEW_MARKER, oldMarkers: OLD_REVIEW_MARKERS, body });
       store.write(() => {
         store.publications.done(taskId, 'comment', head, null);
@@ -478,6 +564,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const task = store.task(taskId);
     if (!task || !reviewDone(task) || rt.busy.has(taskId)) return;
     if (!inspecting(task)) return publish(taskId);
+    if (fixBase(taskId) !== null) return pushFix(taskId);
     const sha = task.headSha!;
     rt.busy.add(taskId);
     try {
@@ -562,9 +649,71 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     }
   }
 
-  /** GitHub answered no and will again (permissions, branch rules, a conflict, something gone): asking every pass only repeats it. */
+  /**
+   * Pushes our reviewed commits onto someone else's pull request, on top of the commit GitHub has, then posts the review
+   * and lets CI decide. The gate decides first, on the state as it is immediately before the push. When the gate, the
+   * worker or GitHub refuses, or the author pushed in the meantime, the fix is dropped and the pull request is theirs again.
+   */
+  async function pushFix(taskId: string): Promise<void> {
+    if (rt.busy.has(taskId)) return;
+    rt.busy.add(taskId);
+    let pushed = false;
+    try {
+      const task = store.mustTask(taskId);
+      const head = task.headSha;
+      const onto = fixBase(taskId);
+      if (!reviewDone(task) || head === null || onto === null || ctx.paused()) return;
+      const repo = repoOf(task);
+      const policy = ctx.policy(repo.id);
+      const pr = (await github.getWorkItem(repo, task.number))?.pr;
+      if (!pr || (pr.headSha !== onto && pr.headSha !== head)) return giveUpFix(taskId, 'Its branch changed on GitHub while the fix was made');
+      // already there: a push that went through just before the service stopped is only recorded
+      if (pr.headSha !== head) {
+        const target = theirBranch(pr);
+        const headRepo = headRepoOf(repo, pr);
+        // a branch this sign-in cannot write to is not asked about: the gate refuses it anyway
+        const branchProtected = target.writable ? await github.isBranchProtected(headRepo, pr.headRef) : true;
+        const ws = await openWorkspace(task, repo, policy);
+        if (ws.headSha !== head) throw new Error('The workspace is not at the reviewed commit');
+        const access = pr.isFork ? await github.gitAccess(headRepo) : ws.access;
+        // gate on the state as it is now, immediately before the call
+        const now = store.mustTask(taskId);
+        if (now.state !== 'reviewing' || now.headSha !== head || ctx.paused()) return;
+        const { reasons } = checkPublication({ ...publicationRequest(now, repoOf(now), ctx.policy(repo.id), 'push_branch', branchProtected), branch: pr.headRef, theirBranch: target });
+        if (reasons.length) {
+          store.event({ type: 'publication.denied', level: 'warn', repoId: repo.id, taskId, message: `Pushing the fix for #${task.number} was denied by the gate`, data: { reasons, sha: head } });
+          return giveUpFix(taskId, reasons.join(' '));
+        }
+        store.publications.begin(taskId, 'push_branch', head);
+        try {
+          await workspace.push(ws.path, { branch: pr.headRef, remoteUrl: access.url, authHeader: access.authHeader, onto });
+        } catch (error) {
+          if ((error as Error).name !== 'PushRefusedError') throw error;
+          store.publications.drop(taskId, 'push_branch', head);
+          return giveUpFix(taskId, `The push was refused (${errorText(error)})`);
+        }
+      }
+      store.write(() => {
+        store.publications.done(taskId, 'push_branch', head, null);
+        // from here on the task's commit is the one on GitHub
+        store.note.set('fix_base', taskId, null);
+        if (ctx.policy(repo.id).publishing.postReviewComments) store.publications.begin(taskId, 'comment', head);
+        store.event({ type: 'publication.pushed', repoId: repo.id, taskId, message: `Pushed ${short(head)} to pull request #${task.number}, on top of ${short(onto)}`, data: { sha: head, onto, branch: pr.headRef } });
+      });
+      pushed = true;
+    } catch (error) {
+      rt.stepFailed(taskId, 'Pushing the fix', error);
+    } finally {
+      rt.busy.delete(taskId);
+    }
+    if (!pushed) return;
+    await postReviewComment(taskId);
+    await conclude(taskId);
+  }
+
   /** Every path a unified diff touches, the old and the new name of each file. */
   const pathsIn = (diff: string): string[] => [...new Set([...diff.matchAll(/^diff --git "?a\/(.+?)"? "?b\/(.+?)"?$/gm)].flatMap((match) => [match[1]!, match[2]!]))];
+  /** GitHub answered no and will again (permissions, branch rules, a conflict, something gone): asking every pass only repeats it. */
   const refusedByGitHub = (error: unknown): boolean => {
     const { status = 0, name } = error as { status?: number; name?: string };
     return name === 'GraphqlResponseError' || (status >= 400 && status < 500 && status !== 408 && status !== 429);

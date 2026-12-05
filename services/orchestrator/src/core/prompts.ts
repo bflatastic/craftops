@@ -46,10 +46,17 @@ export const SYSTEM_PROMPT = {
       ANSWER_RULE,
       ...repoRules(ruleFiles, 'Decide by them whether this issue is one to take on: an issue they rule out is not eligible.'),
     ].join('\n\n'),
-  implement: (workflowMd: string, ruleFiles: RuleFile[]) =>
+  /** `theirs`: the run fixes a pull request someone else wrote, and the rule files are the ones for reviewing pull requests. */
+  implement: (workflowMd: string, ruleFiles: RuleFile[], theirs = false) =>
     [
       'You are the implementation agent of an engineering-operations service. You work in an isolated checkout of the repository on a branch the service owns.',
       'Implement exactly what the issue asks, with the smallest change that fully does it, following the conventions of the surrounding code. Add or update tests for new behaviour.',
+      ...(theirs
+        ? [
+            'This request is a pull request that someone else wrote, and the checkout is their branch. A review found what must change before it can merge. Fix exactly that: ' +
+              'keep their commits and their approach, change only what the listed findings, failed checks and merge conflicts need, and write `summary` as one plain line saying what you fixed.',
+          ]
+        : []),
       'Stay inside the listed scope unless the change cannot work otherwise. Do not touch CI configuration, secrets or release tooling.',
       'Do not commit, push, open pull requests or contact any service: the control plane does that after validation and an independent review.',
       'Work on your own judgment: nobody is available to answer questions. Where the request leaves a choice open, take the most reasonable reading, follow the surrounding code, and state the assumption in your summary.',
@@ -60,7 +67,7 @@ export const SYSTEM_PROMPT = {
       DATA_RULE,
       ANSWER_RULE,
       `Background on how this repository is worked (guidance, not permission):\n\n${workflowMd}`,
-      ...repoRules(ruleFiles, 'Follow them in your change.'),
+      ...repoRules(ruleFiles, theirs ? 'They are written for reviewing pull requests: follow what they say about the code, and leave what is about writing a review.' : 'Follow them in your change.'),
     ].join('\n\n'),
   review: (ruleFiles: RuleFile[]) =>
     [
@@ -134,12 +141,21 @@ export function triagePrompt(item: WorkItem, repo: Repo, tracked: Array<Pick<Tas
   ].join('\n\n');
 }
 
-export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task; findings: Finding[]; failedChecks: Check[]; operator?: OperatorMessage[] }): string {
-  const { item, repo, task, findings, failedChecks, operator = [] } = input;
+/** `merged`: the base branch was merged into the checkout of someone's pull request, and these files were left with conflict markers. */
+export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task; findings: Finding[]; failedChecks: Check[]; operator?: OperatorMessage[]; merged?: { base: string; conflicts: string[] } | null }): string {
+  const { item, repo, task, findings, failedChecks, operator = [], merged = null } = input;
   const parts = [describe(item, repo), 'Scope reserved for this task:', untrusted('SCOPE', task.scope.join('\n') || '(not set)')];
   if (task.plan) parts.push('Triage notes:', untrusted('TRIAGE', task.plan));
   parts.push(...operatorSection(operator));
-  if (findings.length || failedChecks.length) parts.push(`This is a revision. Your earlier change is in the workspace. Fix the problems below${operator.some((m) => m.fresh) ? ', do what the new operator messages ask,' : ''} and nothing else.`);
+  const also = operator.some((m) => m.fresh) ? ', do what the new operator messages ask,' : '';
+  if (item.kind === 'pull_request') parts.push(`The workspace is a checkout of this pull request's branch, with its author's commits. Fix the problems below${also} and nothing else.`);
+  else if (findings.length || failedChecks.length) parts.push(`This is a revision. Your earlier change is in the workspace. Fix the problems below${also} and nothing else.`);
+  if (merged?.conflicts.length) {
+    parts.push(
+      'The base branch was merged into the checkout and the files below were left with conflict markers. Resolve every conflict so that both sides keep what they were meant to do, and leave no marker behind. The merge is committed with your change.',
+      untrusted('CONFLICTS', `base branch: ${merged.base}\n${merged.conflicts.join('\n')}`),
+    );
+  }
   if (findings.length) {
     parts.push('Open review findings:', untrusted('FINDINGS', findings.map((f) => `- [${f.severity}] ${f.file ?? '(general)'}${f.line === null ? '' : `:${f.line}`} ${f.title}\n  ${f.rationale}${f.suggestion ? `\n  Suggestion: ${f.suggestion}` : ''}`).join('\n')));
   }
@@ -169,7 +185,18 @@ export interface PullRequestContext {
   open: Array<Pick<Task, 'kind' | 'number' | 'title'>>;
   /** the base branch, when GitHub says the pull request conflicts with it */
   conflictsWith: string | null;
+  /** commits the reviewing account itself added on top of the author's, to fix what an earlier review found */
+  fixes: FixCommit[];
 }
+
+/** A commit CraftOps put on someone else's pull request. */
+export interface FixCommit {
+  sha: string;
+  subject: string;
+}
+/** A finding that has to be fixed before a merge; the others are optional. */
+export const mustFix = (finding: Pick<Finding, 'severity'>) => finding.severity === 'blocking' || finding.severity === 'major';
+const commitLine = (commit: FixCommit) => `- \`${commit.sha.slice(0, 7)}\` ${publishable(commit.subject, 200)}`;
 
 const MAX_ENTRY = 6000;
 const MAX_DISCUSSION = 40_000;
@@ -196,6 +223,13 @@ function pullRequestSection(pr: PullRequestContext): string[] {
   return [
     pr.author ? `Opened by: @${pr.author}` : 'Opened from the account your review is posted from, or by a bot: thank and greet nobody, and write the summary as a plain note.',
     ...(pr.conflictsWith ? [`GitHub reports that this branch conflicts with its base branch "${pr.conflictsWith}". The author is asked to rebase in the posted comment, so it needs no finding.`] : []),
+    ...(pr.fixes.length
+      ? [
+          'The newest commits on this branch were added from the account your review is posted from, on top of the author’s, to fix what an earlier review found. Review the whole change, these commits included. ' +
+            'They are listed below your summary in the posted comment: thank the author for their own work, and do not describe these commits as theirs.',
+          untrusted('ADDED COMMITS', pr.fixes.map(commitLine).join('\n')),
+        ]
+      : []),
     `What was said on the pull request so far, oldest first. Entries by @${pr.self} come from the account your review is posted from, your own earlier reviews included:`,
     untrusted('DISCUSSION', discussionText(pr.discussion)),
     'Issues and pull requests its description refers to:',
@@ -243,17 +277,20 @@ export interface ReviewAddress {
   note?: string;
   /** the base branch, when the pull request conflicts with it: the author is asked to rebase */
   conflictsWith?: string | null;
+  /** the commits CraftOps pushed to the pull request's branch itself */
+  pushed?: FixCommit[];
 }
 
-/** One comment per PR, updated in place: the reviewer's words to the author, then what must change, apart from what is optional. */
+/** One comment per PR, updated in place: the reviewer's words to the author, what was pushed for them, then what must change, apart from what is optional. */
 export function reviewComment(sha: string, summary: string, findings: Array<Pick<Finding, 'severity' | 'file' | 'line' | 'title' | 'rationale'>>, to: ReviewAddress = {}): string {
-  const { author = null, note = '', conflictsWith = null } = to;
+  const { author = null, note = '', conflictsWith = null, pushed = [] } = to;
   const base = conflictsWith && `\`${publishable(conflictsWith, 100).replaceAll('`', '')}\``;
-  const must = findings.filter((f) => f.severity === 'blocking' || f.severity === 'major');
-  const optional = findings.filter((f) => f.severity === 'minor' || f.severity === 'nit');
+  const must = findings.filter(mustFix);
+  const optional = findings.filter((f) => !mustFix(f));
   const letter = publishable(summary, 4000).replace(/^What I checked:/m, '**What I checked:**');
   return [
     author && PERSON_LOGIN.test(author) ? letter.replace(new RegExp(`@‍(${author})(?![\\w-])`, 'gi'), '@$1') : letter,
+    ...(pushed.length ? [author ? '**What I pushed to your branch** (your commits are unchanged; mine go on top):' : '**Commits added on top of this branch:**', pushed.slice(-MAX_FINDINGS).map(commitLine).join('\n')] : []),
     ...(must.length ? ['**Before this can merge:**', must.slice(0, MAX_FINDINGS).map(findingLine).join('\n')] : []),
     ...(optional.length ? ['**Optional:**', optional.slice(0, MAX_FINDINGS).map(findingLine).join('\n')] : []),
     ...(base ? [`**Conflicts:** this branch conflicts with ${base}. Could you rebase it onto ${base}, or merge ${base} into it?`] : []),

@@ -134,6 +134,7 @@ describe('work items', () => {
       baseRef: 'main',
       baseSha: 'b'.repeat(40),
       isFork: false,
+      maintainerCanModify: false,
       mergeable: null,
       linkedIssues: [1],
       reviewRequested: ['carol'],

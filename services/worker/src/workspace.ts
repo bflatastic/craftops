@@ -9,7 +9,7 @@ import { redactSecrets } from './redact';
 
 export interface WorkspaceManagerOptions {
   rootDir: string;
-  /** the only branches `push` will ever write to start with this prefix */
+  /** the only branches `push` writes to by itself start with this prefix; any other branch needs the commit it must build on */
   botPrefix: string;
   botIdentity?: { name: string; email: string };
   container?: ContainerConfig | null;
@@ -30,6 +30,7 @@ const assertSegment = (kind: string, v: string) => assertMatch(kind, v, /^[A-Za-
 const assertRef = (kind: string, v: string) => assertMatch(kind, v, /^(?![-+])(?!.*@\{)[^\s~^:?*[\\\p{Cc}]+(?<![/.])$/u);
 /** a URL or path that git cannot mistake for an option */
 const assertUrl = (v: string) => assertMatch('repository URL', v, /^[^-\s][^\s]*$/);
+const assertSha = (v: string) => assertMatch('commit sha', v, /^[0-9a-f]{7,64}$/i);
 
 /** A prepared worktree as the manager recorded it at `prepare` time; nothing here is read back from the checkout. */
 interface Tree {
@@ -66,6 +67,8 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   const stateFile = (taskId: string) => join(root, 'state', `${taskId}.json`);
   const identity = opts.botIdentity ?? { name: 'Automation', email: 'automation@noreply.invalid' };
   const container = opts.container ?? null;
+  /** who a commit or a merge is made as */
+  const author = ['-c', `user.name=${identity.name}`, '-c', `user.email=${identity.email}`];
 
   // the checkout is untrusted and the operator's git setup must not leak in: nothing may start a program (hooks, fsmonitor, ssh,
   // ext:: transports, credential helpers, submodule recursion), ask for a signature, or change what gets committed
@@ -175,7 +178,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
       assertRef('base ref', baseRef);
       assertRef('branch', branch);
       assertUrl(cloneUrl);
-      if (checkoutSha !== undefined) assertMatch('commit sha', checkoutSha, /^[0-9a-f]{7,64}$/i);
+      if (checkoutSha !== undefined) assertSha(checkoutSha);
 
       const bare = join(root, 'repos', `${repo.owner}__${repo.name}.git`);
       const path = worktree(taskId);
@@ -231,13 +234,13 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
       if (nested.length) throw tampered(nested);
       await git(tree, ['add', '-A']);
       if (await succeeds(tree, ['diff', '--cached', '--quiet'])) return null;
-      await git(tree, ['-c', `user.name=${identity.name}`, '-c', `user.email=${identity.email}`, 'commit', '--quiet', '--no-verify', '-m', message]);
+      await git(tree, [...author, 'commit', '--quiet', '--no-verify', '-m', message]);
       return { sha: await head(tree) };
     },
 
     /** Committed changes only (`baseSha..HEAD`): exactly what a push would publish. */
     async diff(path, baseSha) {
-      assertMatch('commit sha', baseSha, /^[0-9a-f]{7,64}$/i);
+      assertSha(baseSha);
       const tree = await open(path);
       const range = ['--no-color', '--no-ext-diff', '--no-textconv', '-M', baseSha, 'HEAD'];
       const [patch, numstat, nameStatus] = await Promise.all([
@@ -314,15 +317,41 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
       return results;
     },
 
-    async push(path, { branch, remoteUrl, authHeader }) {
-      if (!branch.startsWith(opts.botPrefix)) throw named('PushRefusedError', `Refusing to push "${branch}": the service only pushes branches starting with "${opts.botPrefix}".`);
+    async push(path, { branch, remoteUrl, authHeader, onto }) {
+      const refused = (why: string) => named('PushRefusedError', `Refusing to push "${branch}": ${why}`);
+      if (onto === undefined && !branch.startsWith(opts.botPrefix)) throw refused(`without a commit to build on, the service only pushes branches starting with "${opts.botPrefix}".`);
       assertRef('branch', branch);
       assertUrl(remoteUrl);
       const tree = await open(path);
       const sha = await head(tree);
+      const auth = { url: remoteUrl, header: authHeader };
+      if (onto !== undefined) {
+        // someone else's branch: only new commits on top of exactly what is there now, so nothing of theirs is rewritten or brought back
+        assertSha(onto);
+        if (!(await succeeds(tree, ['merge-base', '--is-ancestor', onto, sha]))) throw refused(`the commit does not build on ${onto}.`);
+        const [remote = ''] = (await git(tree, ['ls-remote', remoteUrl, `refs/heads/${branch}`], auth)).split('\t');
+        if (remote !== onto) throw refused(`its head on the remote is ${remote || 'gone'}, not ${onto}.`);
+      }
       // no force flag and no "+" refspec: git itself rejects anything that is not a fast-forward
-      await git(tree, ['push', '--quiet', remoteUrl, `${sha}:refs/heads/${branch}`], { url: remoteUrl, header: authHeader });
+      await git(tree, ['push', '--quiet', remoteUrl, `${sha}:refs/heads/${branch}`], auth).catch((error: Error) => {
+        // the remote said no (permissions, branch rules, a head that moved): trying again gives the same answer
+        throw /rejected|denied|\b403\b/i.test(error.message) ? refused(error.message) : error;
+      });
       return { sha };
+    },
+
+    async mergeBase(path, baseRef) {
+      assertRef('base ref', baseRef);
+      const tree = await open(path);
+      const base = `refs/remotes/origin/${baseRef}`;
+      // an interrupted run can leave a half-finished merge behind: start from the commit again
+      await gitRaw(tree, ['merge', '--abort']);
+      await git(tree, ['reset', '--quiet', '--hard', 'HEAD']);
+      // nothing is committed here: the caller commits the merge together with the resolved conflicts
+      const merge = await gitRaw(tree, [...author, 'merge', '--quiet', '--no-commit', '--no-ff', base]);
+      const conflicts = (await git(tree, ['diff', '--name-only', '--diff-filter=U', '-z'])).split('\0').filter(Boolean);
+      if (merge.code !== 0 && !conflicts.length) throw named('GitError', `git merge failed (exit ${merge.code}): ${redactSecrets(merge.stderr.trim())}`);
+      return { baseSha: (await git(tree, ['rev-parse', base])).trim(), conflicts };
     },
 
     async remove(taskId) {
