@@ -42,6 +42,12 @@ describe('controlBlock', () => {
     expect(controlBlock('viewer', false)).toMatch(/viewer/);
   });
 
+  it('lets only an admin change what needs the admin role', () => {
+    expect(controlBlock('admin', true, 'admin')).toBeNull();
+    expect(controlBlock('operator', true, 'admin')).toMatch(/admin code/);
+    expect(controlBlock('viewer', true, 'admin')).toMatch(/viewer/);
+  });
+
   it('explains that actions wait for the server when offline', () => {
     expect(controlBlock('operator', false)).toMatch(/Offline/);
   });

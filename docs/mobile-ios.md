@@ -188,13 +188,18 @@ Run, with result:
 
 Not run:
 
-- The app has never been launched. Nothing on screen has been seen: native tabs, large titles, the
-  offline strip, context menus, the pairing redirect, Dynamic Type, VoiceOver, landscape, dark mode.
+- On an iPhone, only the welcome and server screens of a development build have been seen. Nothing else
+  on screen has been checked: native tabs, large titles, the offline strip, context menus, the pairing
+  redirect, Dynamic Type, VoiceOver, landscape, dark mode.
 - The task chat and the searchable repository sheet: written and type-checked, never seen on a device.
   Attaching photos and files uses two native modules (`expo-image-picker`, `expo-file-system`), so the
   development build has to be rebuilt once before attaching works.
-- No `eas` command (`init`, `build`, `submit`, `device:create`, `credentials`). The steps above follow
-  the EAS documentation and have not been exercised for this project.
+- Repositories and Rules (Settings, Automation): written and type-checked, never seen on a device. The
+  server calls they make (save, a refused save, a repository override, enable, mode, priority, sync) ran
+  against the demo server from a script. Changing anything there needs a device paired as admin.
+- Of the `eas` commands, only `eas build -p ios --profile development` has run (it produced installable
+  builds). `submit`, TestFlight and the other profiles follow the EAS documentation and have not been
+  exercised for this project.
 - Any screen against a running server: the check above exercised the client and the pure logic, not the
   interface.
 - Screen readers: what VoiceOver and TalkBack actually speak, and the row accessibility actions.

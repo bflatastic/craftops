@@ -81,7 +81,7 @@ Local service install, remote Linux/VPS deployment, Tailscale, TLS, backup/resto
 | **Chat** | Every task CraftOps works on has a chat, on desktop and mobile: write to the agent, attach photos or files. While it works, a message is queued for the end of its turn, or **Send now** stops the turn so it reads it at once. |
 | **Why is this waiting?** | Every waiting, blocked or failed task shows its cause in lists and in detail. |
 | **Budgets** | Per task, daily and monthly caps in Rules. Enforced by the scheduler: at the cap, no new AI run starts. |
-| **Rules** | Global policy plus per-repository overrides (typed YAML), validated server-side, versioned and audited. |
+| **Rules** | Global policy plus per-repository overrides (typed YAML), validated server-side, versioned and audited. On mobile, a device paired as admin edits the same settings and turns repositories on and off under Settings → Automation. |
 | **Audit** | Activity shows every transition, policy change, pairing and external mutation. |
 | **Devices** | Settings → Devices: pairing codes with a role (viewer / operator / admin), revoke any device. |
 

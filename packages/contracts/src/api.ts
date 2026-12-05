@@ -178,6 +178,8 @@ export const PolicyHistory = z.array(PolicyVersion);
 
 export const RepoPatch = Repo.pick({ enabled: true, mode: true, priority: true, policyOverride: true }).partial();
 export type RepoPatch = z.infer<typeof RepoPatch>;
+/** Whether a change lets CraftOps do more in a repository (enable it, or let an enabled one publish): the apps ask before sending it. */
+export const grantsMore = (repo: Pick<Repo, 'enabled'>, patch: RepoPatch) => patch.enabled === true || (repo.enabled && patch.mode === 'draft_pr');
 
 export const SetupItem = z.object({
   id: z.enum(['server', 'github', 'repositories', 'claude', 'codex', 'isolation', 'policy', 'push']),

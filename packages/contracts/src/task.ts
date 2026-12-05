@@ -283,6 +283,15 @@ export const Repo = z.object({
 });
 export type Repo = z.infer<typeof Repo>;
 
+export const REPO_MODE_LABELS: Record<Repo['mode'], string> = { read_only: 'Read only', draft_pr: 'Draft PRs' };
+/** Exactly what the service may do in a repository in each mode; shown before anything is enabled. */
+export const repoGrants = (mode: Repo['mode']): string[] => [
+  'read issues, pull requests and code, and pick up eligible work',
+  'run AI agents and validation in isolated workspaces (this spends budget)',
+  mode === 'draft_pr' ? 'push branches that carry the bot prefix and open DRAFT pull requests' : 'report its findings here — it does not push branches or open pull requests',
+];
+export const REPO_LIMITS = 'It never pushes to protected branches and never writes to a contributor’s branch. A human merges, on GitHub, unless you let CraftOps merge its own pull requests in Rules.';
+
 /* ───────────── chat with a task ───────────── */
 
 /** What one message may carry. Enforced by the server; clients check the same numbers before sending. */
