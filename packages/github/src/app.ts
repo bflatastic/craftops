@@ -254,6 +254,23 @@ function createPort(identity: Identity): GitHubPort {
       return data as unknown as string;
     },
 
+    async getPullRequestDiscussion(repo, number) {
+      const { gh, at } = await on(repo);
+      const [comments, reviews, onLines] = await Promise.all([
+        gh.paginate(gh.rest.issues.listComments, { ...at, issue_number: number, per_page: 100 }),
+        gh.paginate(gh.rest.pulls.listReviews, { ...at, pull_number: number, per_page: 100 }),
+        gh.paginate(gh.rest.pulls.listReviewComments, { ...at, pull_number: number, per_page: 100 }),
+      ]);
+      return [
+        ...comments.map((c) => ({ kind: 'comment' as const, author: c.user?.login ?? '', at: c.created_at, state: null, path: null, line: null, body: c.body ?? '' })),
+        // a review without text of its own only wraps its line comments, unless it approves or asks for changes
+        ...reviews
+          .filter((r) => r.body || r.state !== 'COMMENTED')
+          .map((r) => ({ kind: 'review' as const, author: r.user?.login ?? '', at: r.submitted_at ?? '', state: r.state.toLowerCase(), path: null, line: null, body: r.body })),
+        ...onLines.map((c) => ({ kind: 'line' as const, author: c.user?.login ?? '', at: c.created_at, state: null, path: c.path, line: c.line ?? c.original_line ?? null, body: c.body })),
+      ].sort((a, b) => a.at.localeCompare(b.at));
+    },
+
     async isBranchProtected(repo, branch) {
       const { gh, at } = await on(repo);
       // fail closed: a branch whose protection cannot be read is treated as protected

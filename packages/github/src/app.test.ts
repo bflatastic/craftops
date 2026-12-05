@@ -264,6 +264,26 @@ describe('reads', () => {
     expect(await github.getPullRequestDiff(repo, 2)).toBe('diff --git a/x b/x\n');
   });
 
+  it('reads what was said on a pull request, oldest first: comments, reviews and comments on lines', async () => {
+    const { github } = setup({
+      [`GET ${R}/issues/2/comments`]: { body: [{ user: { login: 'bob' }, created_at: '2026-12-03T00:00:00Z', body: 'Any news?' }] },
+      [`GET ${R}/pulls/2/reviews`]: {
+        body: [
+          { user: { login: 'carol' }, submitted_at: '2026-12-02T00:00:00Z', state: 'CHANGES_REQUESTED', body: 'Needs a test.' },
+          { user: { login: 'carol' }, submitted_at: '2026-12-02T00:00:01Z', state: 'COMMENTED', body: '' },
+          { user: null, submitted_at: '2026-12-04T00:00:00Z', state: 'APPROVED', body: '' },
+        ],
+      },
+      [`GET ${R}/pulls/2/comments`]: { body: [{ user: { login: 'carol' }, created_at: '2026-12-01T00:00:00Z', path: 'src/a.ts', line: null, original_line: 7, body: 'Off by one.' }] },
+    });
+    expect(await github.getPullRequestDiscussion(repo, 2)).toEqual([
+      { kind: 'line', author: 'carol', at: '2026-12-01T00:00:00Z', state: null, path: 'src/a.ts', line: 7, body: 'Off by one.' },
+      { kind: 'review', author: 'carol', at: '2026-12-02T00:00:00Z', state: 'changes_requested', path: null, line: null, body: 'Needs a test.' },
+      { kind: 'comment', author: 'bob', at: '2026-12-03T00:00:00Z', state: null, path: null, line: null, body: 'Any news?' },
+      { kind: 'review', author: '', at: '2026-12-04T00:00:00Z', state: 'approved', path: null, line: null, body: '' },
+    ]);
+  });
+
   it('reports branch protection and fails closed when it cannot be read', async () => {
     const { github } = setup({
       [`GET ${R}/branches/main`]: { body: { name: 'main', protected: true } },

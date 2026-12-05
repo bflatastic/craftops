@@ -71,7 +71,7 @@ describe('issue → draft PR pipeline', () => {
     expect(h.workspace.removed).toEqual([task.id]);
 
     // merging by itself is off by default: the core never asked GitHub to merge, nor called anything beyond its narrow surface
-    const allowed: Array<keyof GitHubPort> = ['botLogin', 'listRepos', 'listWorkItems', 'getWorkItem', 'getChecks', 'getPullRequestDiff', 'isBranchProtected', 'gitAccess', 'findOpenPrByHead', 'createDraftPr', 'markReadyForReview', 'upsertComment'];
+    const allowed: Array<keyof GitHubPort> = ['botLogin', 'listRepos', 'listWorkItems', 'getWorkItem', 'getChecks', 'getPullRequestDiff', 'getPullRequestDiscussion', 'isBranchProtected', 'gitAccess', 'findOpenPrByHead', 'createDraftPr', 'markReadyForReview', 'upsertComment'];
     expect([...new Set(h.github.calls.map((c) => c.method))].filter((m) => !allowed.includes(m))).toEqual([]);
     expect(h.github.calls.some((c) => /merge/i.test(c.method))).toBe(false);
     await h.core.stop();
@@ -473,15 +473,22 @@ describe('community pull requests', () => {
     const h = harness();
     await h.enable();
     h.policy('publishing:\n  postReviewComments: true\n');
-    h.codex.script.review = { output: { verdict: 'request_changes', summary: 'Two things.', findings: [{ ...changes('Must fix').findings[0]!, severity: 'blocking' }, { ...changes('Could tidy').findings[0]!, severity: 'nit' }] } };
-    const pr = h.github.addPr(REPO, { title: 'Fix ruler labels', author: 'mika' });
+    h.codex.script.review = { output: { verdict: 'request_changes', summary: 'Thanks @mika, two things.', findings: [{ ...changes('Must fix').findings[0]!, severity: 'blocking' }, { ...changes('Could tidy').findings[0]!, severity: 'nit' }] } };
+    const issue = h.github.addIssue(REPO, { title: 'Ruler labels overlap', body: 'They collide at 200% zoom.' });
+    const said = { kind: 'review' as const, author: 'maintainer', at: '2026-12-01T10:00:00Z', state: 'changes_requested', path: null, line: null, body: 'Please keep the old spacing.' };
+    const pr = h.github.addPr(REPO, { title: 'Fix ruler labels', author: 'mika', body: `For #${issue.number}.`, discussion: [said] });
     await h.settle();
+
+    // the reviewer was given what was said on the pull request and the issue it refers to
+    const { prompt } = h.codex.calls.find((c) => c.role === 'review')!;
+    for (const text of ['Opened by: @mika', '@maintainer (review: changes_requested), 2026-12-01:\nPlease keep the old spacing.', `#${issue.number} (issue, open) Ruler labels overlap\nThey collide at 200% zoom.`]) expect(prompt).toContain(text);
 
     const comments = h.github.publications();
     expect(comments).toHaveLength(1);
     expect(comments[0]).toMatchObject({ method: 'upsertComment', args: [expect.anything(), pr.number, { marker: 'review-summary', oldMarkers: ['craftops-review'] }] });
     const body = (comments[0]!.args[2] as { body: string }).body;
-    expect(body.indexOf('Needs to change')).toBeLessThan(body.indexOf('Must fix'));
+    expect(body.startsWith('Thanks @mika, two things.')).toBe(true);
+    expect(body.indexOf('Before this can merge')).toBeLessThan(body.indexOf('Must fix'));
     expect(body.indexOf('Must fix')).toBeLessThan(body.indexOf('Optional'));
     expect(body.indexOf('Optional')).toBeLessThan(body.indexOf('Could tidy'));
     await h.settle();

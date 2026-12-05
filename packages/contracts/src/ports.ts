@@ -45,6 +45,20 @@ export interface WorkItem {
   };
 }
 
+/** Something said on a pull request: a comment, a review, or a comment on a line. Untrusted text, like the body. */
+export interface DiscussionEntry {
+  kind: 'comment' | 'review' | 'line';
+  author: string;
+  /** ISO time it was written */
+  at: string;
+  /** a review's outcome, e.g. "approved" or "changes_requested" */
+  state: string | null;
+  /** where a comment on a line sits */
+  path: string | null;
+  line: number | null;
+  body: string;
+}
+
 export interface CiCheck {
   name: string;
   status: 'pending' | 'passed' | 'failed' | 'skipped';
@@ -73,6 +87,8 @@ export interface GitHubPort {
   getWorkItem(repo: RepoRef, number: number): Promise<WorkItem | null>;
   getChecks(repo: RepoRef, sha: string, baseRef?: string): Promise<CiCheck[]>;
   getPullRequestDiff(repo: RepoRef, number: number): Promise<string>;
+  /** everything said on a pull request so far, oldest first */
+  getPullRequestDiscussion(repo: RepoRef, number: number): Promise<DiscussionEntry[]>;
   isBranchProtected(repo: RepoRef, branch: string): Promise<boolean>;
   /** Clone/push URL plus a short-lived auth header. Only the control plane ever sees the header. */
   gitAccess(repo: RepoRef): Promise<{ url: string; authHeader: string | null }>;
