@@ -300,6 +300,22 @@ describe('community pull requests', () => {
     await h.core.stop();
   });
 
+  it('acting as a person, skips pull requests that person opened when the rules say so, and still reviews the others', async () => {
+    let time = Date.UTC(2026, 0, 15, 12);
+    const clock = { now: () => time, advance: (ms: number) => void (time += ms) };
+    const github = createFakeGitHub({ now: clock.now, repos: [{ owner: 'acme', name: 'app' }], botLogin: 'ada', personal: true });
+    const h = harness({ world: { github, workspace: createFakeWorkspace(), clock } });
+    await h.enable();
+    h.policy('eligibility:\n  workflows:\n    myPrs: false\n');
+    const mine = h.pr('Hand-made fix', { author: 'Ada', pr: { headRef: 'fix-rulers' } });
+    const theirs = h.pr('Their fix', { author: 'mika', pr: { headRef: 'fix-labels', isFork: true } });
+    await h.settle();
+
+    expect(h.tasks().some((task) => task.number === mine.number)).toBe(false);
+    expect(h.task(theirs.number, 'pr_review')).toMatchObject({ contributorOwned: true });
+    await h.core.stop();
+  });
+
   it('reviews read-only, never executes contributor code by default, and reviews each commit once', async () => {
     const h = harness();
     await h.enable();

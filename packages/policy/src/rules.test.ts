@@ -123,6 +123,16 @@ describe('checkEligibility', () => {
     expect(check(pullRequest(), repo(), Policy.parse({ eligibility: { workflows: { communityPrs: false } } }))).toEqual({ eligible: false, reason: 'Reviewing community pull requests is turned off' });
   });
 
+  it('reviews the pull requests of the person it acts as, unless that is turned off', () => {
+    const mine = pullRequest({ author: 'Maya' });
+    const skipMine = Policy.parse({ eligibility: { workflows: { myPrs: false } } });
+    expect(checkEligibility(mine, repo(), DEFAULT_POLICY, undefined, 'maya').eligible).toBe(true);
+    expect(checkEligibility(mine, repo(), skipMine, undefined, 'maya')).toEqual({ eligible: false, reason: 'You opened it, and reviewing your own pull requests is turned off' });
+    // someone else's, and a server that is not signed in as a person, are not affected
+    expect(checkEligibility(pullRequest({ author: 'lin' }), repo(), skipMine, undefined, 'maya').eligible).toBe(true);
+    expect(checkEligibility(mine, repo(), skipMine, 'craftops').eligible).toBe(true);
+  });
+
   it('reviews open community pull requests without needing a label', () => {
     expect(check(pullRequest(), repo(), DEFAULT_POLICY, 'craftops')).toEqual({ eligible: true, reason: 'Open community pull request' });
   });

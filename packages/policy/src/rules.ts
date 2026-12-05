@@ -47,7 +47,11 @@ const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const firstLabel = (labels: string[], wanted: string[]) => labels.find((label) => wanted.some((name) => same(label, name)));
 const login = (name: string) => name.replace(/\[bot\]$/i, '');
 
-export function checkEligibility(item: WorkItem, repo: Repo, policy: Policy, botLogin?: string): { eligible: boolean; reason: string } {
+/**
+ * `botLogin` is CraftOps's own login when it has one of its own. `selfLogin` is the person it is signed in as when it
+ * acts as that person: their hand-made pull requests are reviewed like anyone's, unless the policy says not to.
+ */
+export function checkEligibility(item: WorkItem, repo: Repo, policy: Policy, botLogin?: string, selfLogin?: string): { eligible: boolean; reason: string } {
   const { blockedLabels, trustedLabels, workflows } = policy.eligibility;
   const no = (reason: string) => ({ eligible: false, reason });
   const isPr = item.kind === 'pull_request';
@@ -61,6 +65,7 @@ export function checkEligibility(item: WorkItem, repo: Repo, policy: Policy, bot
     if (!workflows.communityPrs) return no('Reviewing community pull requests is turned off');
     const ownBranch = item.pr !== null && !item.pr.isFork && isBotBranch(item.pr.headRef, policy);
     if (ownBranch || (botLogin !== undefined && same(login(item.author), login(botLogin)))) return no('Opened by CraftOps itself, so it is not a community pull request');
+    if (!workflows.myPrs && selfLogin !== undefined && same(login(item.author), login(selfLogin))) return no('You opened it, and reviewing your own pull requests is turned off');
     if (item.draft) return no('Draft pull requests are not reviewed');
     return { eligible: true, reason: 'Open community pull request' };
   }
