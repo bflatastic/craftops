@@ -1,5 +1,6 @@
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import type { AgentAuth } from '@craftops/agent-adapters';
 import { DEFAULT_PORT } from '@craftops/contracts';
 import { loadGitHubConfig, type GitHubAppConfig } from '@craftops/github';
 import type { ContainerConfig } from '@craftops/worker';
@@ -18,11 +19,13 @@ export interface Config {
   demoSpeed: number;
   /** null: validation can only run on the host */
   container: ContainerConfig | null;
-  /** live mode only; holds secrets, never log it */
+  /** a dedicated GitHub App when one is configured (holds secrets, never log it); null in live mode means the `gh` sign-in on this computer */
   github: GitHubAppConfig | null;
+  /** `cli` (default): the Claude Code and Codex logins saved on this computer. `api-key`: metered keys from the environment. */
+  agentAuth: AgentAuth;
 }
 
-/** What the Claude and Codex adapters read; any one of them is enough to start live mode. */
+/** What the Claude and Codex adapters read under CRAFTOPS_AGENT_AUTH=api-key; any one of them is enough. */
 export const PROVIDER_CREDENTIALS = ['ANTHROPIC_API_KEY', 'CODEX_API_KEY', 'OPENAI_API_KEY'] as const;
 const DEFAULT_CONTAINER_IMAGE = 'craftops-worker:latest';
 
@@ -91,17 +94,20 @@ export function loadConfig(env: Env, argv: readonly string[], platform: NodeJS.P
   if (runtime && runtime !== 'docker' && runtime !== 'podman') problems.push('CRAFTOPS_CONTAINER_RUNTIME must be "docker" or "podman" (or unset for host-only validation).');
   const container: ContainerConfig | null = runtime === 'docker' || runtime === 'podman' ? { runtime, image: read(env, 'CRAFTOPS_CONTAINER_IMAGE') ?? DEFAULT_CONTAINER_IMAGE } : null;
 
+  const agentAuth = read(env, 'CRAFTOPS_AGENT_AUTH')?.toLowerCase() ?? 'cli';
+  if (agentAuth !== 'cli' && agentAuth !== 'api-key') problems.push('CRAFTOPS_AGENT_AUTH must be "cli" (the Claude Code and Codex logins on this computer) or "api-key".');
+
   let github: GitHubAppConfig | null = null;
   if (mode === 'live') {
     try {
+      // optional: without an App, live mode uses the `gh` sign-in. A half-configured App is still a mistake worth stopping for.
       github = loadGitHubConfig(env);
-      if (!github) problems.push('Live mode needs a GitHub App: set CRAFTOPS_GITHUB_APP_ID, CRAFTOPS_GITHUB_PRIVATE_KEY_PATH (or CRAFTOPS_GITHUB_PRIVATE_KEY) and CRAFTOPS_GITHUB_WEBHOOK_SECRET.');
     } catch (err) {
       problems.push(err instanceof Error ? err.message : String(err));
     }
-    if (!PROVIDER_CREDENTIALS.some((name) => read(env, name))) problems.push(`Live mode needs at least one AI provider credential: set one of ${PROVIDER_CREDENTIALS.join(', ')}.`);
+    if (agentAuth === 'api-key' && !PROVIDER_CREDENTIALS.some((name) => read(env, name))) problems.push(`CRAFTOPS_AGENT_AUTH=api-key needs at least one AI provider credential: set one of ${PROVIDER_CREDENTIALS.join(', ')}.`);
   }
 
   if (problems.length) throw new ConfigError(problems);
-  return { mode, host, port, dataDir: resolveDataDir(env, mode, platform, home), tls, allowedOrigins: (read(env, 'CRAFTOPS_ALLOWED_ORIGINS') ?? '').split(',').map((o) => o.trim()).filter(Boolean), demoSpeed, container, github };
+  return { mode, host, port, dataDir: resolveDataDir(env, mode, platform, home), tls, allowedOrigins: (read(env, 'CRAFTOPS_ALLOWED_ORIGINS') ?? '').split(',').map((o) => o.trim()).filter(Boolean), demoSpeed, container, github, agentAuth: agentAuth as AgentAuth };
 }

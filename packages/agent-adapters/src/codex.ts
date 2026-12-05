@@ -1,7 +1,10 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import type { CodexOptions, ThreadEvent, ThreadOptions, TurnOptions, Usage as CodexUsage } from '@openai/codex-sdk';
 import type { AgentAdapter, Usage } from '@craftops/contracts';
 import { z } from 'zod';
-import { agentEnv, classifyFailure, modelOf, runAgent, untilAborted } from './shared';
+import { agentEnv, classifyFailure, cliLogin, modelOf, runAgent, untilAborted } from './shared';
+import type { AgentAuth } from './shared';
 
 /** The part of the Codex SDK the adapter uses; injectable so tests need no network or credentials. */
 export interface CodexThread {
@@ -25,6 +28,8 @@ export interface ModelPrice {
 export const CODEX_FALLBACK_PRICE: ModelPrice = { inputPerMTok: 20, outputPerMTok: 80 };
 
 export interface CodexAdapterOptions {
+  /** default `api-key`; `cli` runs on the Codex login saved on this computer and ignores any key */
+  auth?: AgentAuth;
   /** defaults to the CODEX_API_KEY, then OPENAI_API_KEY environment variable, read at call time */
   apiKey?: string;
   /** USD per million tokens, keyed by the model id used in policy (including `default`). A model without an entry is charged at CODEX_FALLBACK_PRICE. */
@@ -55,24 +60,27 @@ function estimate(tokens: CodexUsage, price: ModelPrice): Usage {
 }
 
 export function createCodexAdapter(opts: CodexAdapterOptions = {}): AgentAdapter {
+  const cli = opts.auth === 'cli';
   // `||`: a variable that is set but empty counts as not set
-  const apiKey = () => opts.apiKey || process.env.CODEX_API_KEY || process.env.OPENAI_API_KEY || '';
+  const apiKey = () => (cli ? '' : opts.apiKey || process.env.CODEX_API_KEY || process.env.OPENAI_API_KEY || '');
 
   return {
     provider: 'codex',
 
     async available() {
+      if (cli) return cliLogin('Codex', join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'auth.json'), 'codex login');
       return apiKey() ? { ok: true, detail: 'An OpenAI API key is configured.' } : { ok: false, detail: 'Neither CODEX_API_KEY nor OPENAI_API_KEY is set on the server.' };
     },
 
     async run(req, ctx) {
       const key = apiKey();
       return runAgent(req, ctx, key, async (run) => {
-        // without a key the CLI could fall back to a personal login stored on this machine; never do that silently
-        if (!key) return run.fail('auth', 'Neither CODEX_API_KEY nor OPENAI_API_KEY is set on the server.');
+        // without a key the CLI would fall back to a personal login stored on this machine; that only happens when `cli` asks for it
+        if (!cli && !key) return run.fail('auth', 'Neither CODEX_API_KEY nor OPENAI_API_KEY is set on the server.');
 
         const codexOptions: CodexOptions = {
-          apiKey: key,
+          // no key at all under `cli`: the CLI then signs in with its own saved login
+          ...(key && { apiKey: key }),
           env: agentEnv({ CODEX_HOME: process.env.CODEX_HOME }),
           // the trusted instructions go in as developer instructions; AGENTS.md from the untrusted checkout is not loaded
           config: { developer_instructions: req.system, project_doc_max_bytes: 0 },

@@ -51,16 +51,15 @@ Details: [docs/architecture.md](docs/architecture.md).
 
 ## Going live
 
-Live mode never starts by accident. It needs all of:
+Live mode never starts by accident: it needs `CRAFTOPS_MODE=live`. Beyond that it uses what is already signed in on the computer, with nothing to create or paste:
 
-1. `CRAFTOPS_MODE=live`
-2. A dedicated GitHub App — [docs/github-app.md](docs/github-app.md)
-3. At least one provider API key — [docs/providers.md](docs/providers.md)
+1. **GitHub**: the GitHub CLI sign-in (`gh auth login`). CraftOps then acts as you. A dedicated GitHub App is optional, for a shared server — [docs/github-app.md](docs/github-app.md)
+2. **Agents**: the Claude Code and Codex logins saved on the computer (`claude`, `codex login`). API keys are optional — [docs/providers.md](docs/providers.md)
 
 ```sh
-cp infra/env.example .env.local      # fill in; never commit it
-# export the variables, then:
-pnpm --filter @craftops/orchestrator start      # first start prints a one-time admin pairing code
+CRAFTOPS_MODE=live pnpm --filter @craftops/orchestrator start      # first start prints a one-time admin pairing code
+# PowerShell: $env:CRAFTOPS_MODE = 'live'; pnpm --filter @craftops/orchestrator start
+# other settings: infra/env.example
 # later, for more devices (server must have run once):
 pnpm --filter @craftops/orchestrator start pair-code --role operator
 ```
@@ -92,7 +91,7 @@ services/worker         git worktrees, isolated validation, secret redaction
 packages/contracts      Zod schemas, state machine, API + port interfaces
 packages/scheduler      pure dispatch planning
 packages/policy         policy YAML, eligibility, publication gate
-packages/github         GitHub App integration
+packages/github         GitHub integration (gh sign-in or GitHub App)
 packages/agent-adapters Claude Agent SDK + Codex SDK adapters
 packages/api-client     typed client + realtime store shared by both apps
 packages/design-tokens  colors, type, spacing, state → label/icon mapping
@@ -122,7 +121,7 @@ GitHub Actions workflows are intentionally not included yet; the planned build m
 | "The server cannot be reached" in the app | The orchestrator is not running or the URL is wrong. Run `pnpm demo`, or check `GET /api/v1/health`. |
 | Demo code rejected | `DEMO-DEMO` works only against a demo-mode server bound to loopback, from the same machine. For a phone, use a pairing code. |
 | Server refuses to start: "non-loopback bind without TLS" | Set `CRAFTOPS_TLS_CERT`/`CRAFTOPS_TLS_KEY`, or for a Tailscale address set `CRAFTOPS_TRUSTED_PRIVATE_NETWORK=1`. |
-| Live mode refuses to start | The message lists what is missing (GitHub App variables, provider key). |
+| Live mode refuses to start | The message lists what is missing (usually: run `gh auth login`). |
 | Task is "Blocked" | Read its cause. Fix the underlying issue, then **Retry**. Common: restricted path touched, revision limit reached, credentials rejected. |
 | Task waits on scope | Another task is changing the same files; it starts when that one leaves the pipeline. Cancel one if two wait on each other. |
 | PR stuck in "Waiting for CI" | A required check has not reported. CraftOps never marks a PR ready on missing evidence. |

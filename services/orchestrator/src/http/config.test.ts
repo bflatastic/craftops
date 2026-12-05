@@ -28,6 +28,7 @@ describe('loadConfig', () => {
       demoSpeed: 1,
       container: null,
       github: null,
+      agentAuth: 'cli',
     });
   });
 
@@ -66,12 +67,17 @@ describe('loadConfig', () => {
     // --demo wins over the environment
     expect(loadConfig({ CRAFTOPS_MODE: 'live' }, ['--demo'], 'linux', HOME)).toMatchObject({ mode: 'demo', github: null });
 
-    const nothing = problems({ CRAFTOPS_MODE: 'live' });
-    expect(nothing).toContain('GitHub App');
-    expect(nothing).toContain('AI provider credential');
-    expect(problems({ CRAFTOPS_MODE: 'live', ...GITHUB })).toMatch(/^Live mode needs at least one AI provider credential/);
-    expect(problems({ CRAFTOPS_MODE: 'live', OPENAI_API_KEY: 'placeholder' })).toMatch(/^Live mode needs a GitHub App/);
-    expect(problems({ CRAFTOPS_MODE: 'live', OPENAI_API_KEY: 'placeholder', CRAFTOPS_GITHUB_APP_ID: '123' })).toContain('CRAFTOPS_GITHUB_WEBHOOK_SECRET');
+    // a half-configured GitHub App is a mistake, not a reason to fall back to the gh sign-in
+    expect(problems({ CRAFTOPS_MODE: 'live', CRAFTOPS_GITHUB_APP_ID: '123' })).toContain('CRAFTOPS_GITHUB_WEBHOOK_SECRET');
+    expect(problems({ CRAFTOPS_MODE: 'live', CRAFTOPS_AGENT_AUTH: 'api-key' })).toMatch(/^CRAFTOPS_AGENT_AUTH=api-key needs at least one AI provider credential/);
+    expect(problems({ CRAFTOPS_AGENT_AUTH: 'oauth' })).toContain('CRAFTOPS_AGENT_AUTH must be');
+  });
+
+  it('starts live mode on the sign-ins of this computer when nothing else is configured', () => {
+    expect(loadConfig({ CRAFTOPS_MODE: 'live' }, [], 'linux', HOME)).toMatchObject({ mode: 'live', github: null, agentAuth: 'cli' });
+    // keys in the environment do not change how agents are paid for: only the explicit setting does
+    expect(loadConfig({ CRAFTOPS_MODE: 'live', ANTHROPIC_API_KEY: 'placeholder' }, [], 'linux', HOME).agentAuth).toBe('cli');
+    expect(loadConfig({ CRAFTOPS_MODE: 'live', CRAFTOPS_AGENT_AUTH: 'api-key', ANTHROPIC_API_KEY: 'placeholder' }, [], 'linux', HOME).agentAuth).toBe('api-key');
   });
 
   it('starts live mode when it is asked for and fully configured', () => {

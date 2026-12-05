@@ -4,29 +4,27 @@ CraftOps runs agents through two adapters in `packages/agent-adapters`: **Claude
 **Codex** (the OpenAI Codex SDK). Both drive the provider's own CLI, which ships inside the SDK package, so the
 server does not need a separate CLI install.
 
-## Authentication for unattended use
+## Authentication
 
-The server authenticates with **API keys set in its own environment**. Nothing is read from a browser session or
-an interactive login.
+`CRAFTOPS_AGENT_AUTH` chooses how agents sign in. It is never guessed from what happens to be in the environment.
 
-| Provider | Environment variable | Where the key comes from |
+| Value | What is used | Setup |
 |---|---|---|
-| Claude | `ANTHROPIC_API_KEY` | An API key from the Anthropic Console |
-| Codex | `CODEX_API_KEY`, or `OPENAI_API_KEY` if that is not set | An API key from the OpenAI platform |
+| `cli` (default) | The logins the provider CLIs saved on this computer: Claude Code (`~/.claude`, or `CLAUDE_CONFIG_DIR`) and Codex (`~/.codex`, or `CODEX_HOME`) | Sign in once as the user that runs CraftOps: run `claude`, and `codex login`. Nothing to configure in CraftOps. |
+| `api-key` | Metered keys from the server's environment: `ANTHROPIC_API_KEY` for Claude; `CODEX_API_KEY`, or `OPENAI_API_KEY` if that is not set, for Codex | Set the keys in the service's environment (systemd unit, container secret, `.env` that is not committed). |
 
-Set them in the service's environment (systemd unit, container secret, `.env` that is not committed), then check
-the setup checklist: each adapter reports whether its key is present without spending tokens.
+The setup checklist reports each provider without spending tokens: under `cli`, whether a saved login was found
+(on macOS it lives in the Keychain and cannot be checked before the first run); under `api-key`, whether a key is set.
 
 Things to know:
 
-- **Consumer chat subscriptions may not cover this.** A personal ChatGPT or Claude subscription is a different
-  product from metered API access, and its terms may not allow automated or unattended use. CraftOps does not
-  decide this for you: before you run it, check each provider's current terms of service and billing pages and make
-  sure the account you use is one that permits, and bills for, automated API usage.
-- **No silent fallback to a personal login.** If the key is missing or empty, the adapter fails the run with an
-  `auth` error instead of starting the CLI. This is deliberate: the CLIs would otherwise use whatever login is
-  stored in the service user's home directory (`~/.claude`, `~/.codex`).
-- **A rejected key fails the run** as `auth`; an unpaid or exhausted account is reported as `quota`. Rate limits
+- **`cli` runs on your subscription.** Usage counts against the plan limits of the account that is signed in, and
+  the cost CraftOps shows is an estimate of what the API would have charged, not a bill. Whether a subscription may
+  be used for automated runs is set by each provider's terms: check them for the account you use.
+- **The two never mix.** Under `cli` no key is passed to the CLI, even if one is set in the environment, so a run
+  can never be billed to a key by accident. Under `api-key` a missing key fails the run with an `auth` error instead
+  of falling back to a saved login.
+- **A rejected key or an expired login fails the run** as `auth`; an unpaid or exhausted account is reported as `quota`. Rate limits
   and overload are reported as `rate_limit`, with the provider's retry delay when it gives one. The CLIs retry
   transient errors themselves first, so a `rate_limit` failure means those retries were already used up.
 - Keys are never logged. The adapters mask the key in log lines, tool summaries and error details.

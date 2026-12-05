@@ -233,6 +233,23 @@ describe('codex adapter', () => {
     expect(h.adapter.provider).toBe('codex');
   });
 
+  it('on the CLI login: runs without a key and hands the client none', async () => {
+    vi.stubEnv('OPENAI_API_KEY', KEY);
+    vi.stubEnv('CODEX_HOME', CWD);
+    const h = harness(
+      async function* () {
+        yield started;
+        yield answer('{"verdict":"approve"}');
+        yield completed;
+      },
+      { auth: 'cli', apiKey: KEY },
+    );
+    expect(await h.run(request())).toMatchObject({ status: 'succeeded', output: { verdict: 'approve' } });
+    expect(h.seen.codex).not.toHaveProperty('apiKey');
+    expect(h.seen.codex!.env).not.toHaveProperty('OPENAI_API_KEY');
+    expect(await h.adapter.available()).toEqual(process.platform === 'darwin' ? { ok: true, detail: expect.stringContaining('cannot be checked') } : { ok: false, detail: expect.stringContaining('No Codex login') });
+  });
+
   it('times out a turn that never finishes and aborts it', async () => {
     const h = harness(async function* () {
       yield started;
