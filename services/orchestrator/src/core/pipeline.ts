@@ -103,7 +103,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   async function pullRequestContext(task: Task, repo: Repo, item: WorkItem): Promise<PullRequestContext> {
     const numbers = [...new Set([...(item.pr?.linkedIssues ?? []), ...[...item.body.matchAll(NUMBER_REFERENCE)].map((match) => Number(match[1]))])].filter((n) => n !== item.number).slice(0, MAX_REFERENCED);
     const [self, discussion, referenced] = await Promise.all([github.botLogin(), github.getPullRequestDiscussion(repo, item.number), Promise.all(numbers.map((n) => github.getWorkItem(repo, n)))]);
-    return { author: thankable(item.author, self), self, discussion, referenced: referenced.filter((found) => found !== null), open: store.tasksIn(repo.id).filter((t) => t.id !== task.id && !isTerminal(t.state)) };
+    return { author: thankable(item.author, self), self, discussion, referenced: referenced.filter((found) => found !== null), open: store.tasksIn(repo.id).filter((t) => t.id !== task.id && !isTerminal(t.state)), conflictsWith: item.pr?.mergeable === false ? item.pr.baseRef : null };
   }
   /** The operator's line for an author they never replied to. A task whose comment carried it keeps it, whatever is answered elsewhere later. */
   async function firstContactNote(task: Task, repo: Repo, author: string | null): Promise<string> {
@@ -401,7 +401,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       agentSays(run, `${VERDICT_WORDS[verdict]} ${output.summary}`);
       const patch: TaskPatch = { reviewedSha: head, reviewVerdict: verdict };
       const input: TransitionInput = { runId: run.id, patch, data: { sha: head, findingIds: findings.map((f) => f.id) } };
-      store.event({ type: 'review.recorded', repoId: repo.id, taskId: task.id, runId: run.id, actor: { kind: 'agent', id: run.provider }, message: `Review of ${short(head)}: ${verdict.replace('_', ' ')}`, data: { sha: head, verdict, summary: output.summary, findings: findings.length } });
+      store.event({ type: 'review.recorded', repoId: repo.id, taskId: task.id, runId: run.id, actor: { kind: 'agent', id: run.provider }, message: `Review of ${short(head)}: ${verdict.replace('_', ' ')}`, data: { sha: head, verdict, summary: output.summary, findings: findings.length, conflictsWith: pr?.conflictsWith ?? null } });
       // the intent to comment is recorded with the review itself, so a crash before it is posted is repaired at the next start
       if (isPr && policy.publishing.postReviewComments) store.publications.begin(task.id, 'comment', head);
       if (verdict === 'needs_human') store.transition(task.id, 'blocked', { ...input, reason: `The reviewer asks for a human: ${firstLine(output.summary)}` });
@@ -428,10 +428,13 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       requiredChecksPassed: required.every((c) => c.status === 'passed') && (required.length > 0 || policy.validation.requireCi),
     };
   }
-  const reviewSummary = (taskId: string, sha: string): string | null => {
+  /** What was recorded with the review of `sha`: its summary, and the base branch when the pull request conflicted with it. */
+  const reviewRecord = (taskId: string, sha: string): { summary: string | null; conflictsWith: string | null } => {
     const recorded = store.events({ taskId, type: 'review.recorded', limit: 1 })[0]?.data;
-    return recorded?.sha === sha && typeof recorded.summary === 'string' ? recorded.summary : null;
+    const text = (value: unknown) => (recorded?.sha === sha && typeof value === 'string' ? value : null);
+    return { summary: text(recorded?.summary), conflictsWith: text(recorded?.conflictsWith) };
   };
+  const reviewSummary = (taskId: string, sha: string): string | null => reviewRecord(taskId, sha).summary;
 
   /** Posts the review of the current commit as the one CraftOps comment on the PR. Driven by the recorded intent, so it can be repeated. */
   async function postReviewComment(taskId: string): Promise<void> {
@@ -451,7 +454,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     try {
       const findings = store.findingsOf(taskId).filter((f) => f.sha === head && f.status === 'open');
       const author = thankable(task.author, await github.botLogin());
-      const body = reviewComment(head, reviewSummary(taskId, head) ?? '', findings, author, await firstContactNote(task, repo, author));
+      const { summary, conflictsWith } = reviewRecord(taskId, head);
+      const body = reviewComment(head, summary ?? '', findings, { author, note: await firstContactNote(task, repo, author), conflictsWith });
       const { url } = await github.upsertComment(repo, task.number, { marker: REVIEW_MARKER, oldMarkers: OLD_REVIEW_MARKERS, body });
       store.write(() => {
         store.publications.done(taskId, 'comment', head, null);

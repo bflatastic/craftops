@@ -122,13 +122,16 @@ describe('model-written text on its way out (M3)', () => {
 
   it('writes the review to the author: only their name notifies, and the checked part gets its label', () => {
     const summary = 'Thanks @mika for this, cc @mika-two and @alice.\n\nWhat I checked: the whole diff.';
-    const body = reviewComment('abcdef0123', summary, [], 'mika');
+    const body = reviewComment('abcdef0123', summary, [], { author: 'mika' });
     expect(body).toBe('Thanks @mika for this, cc @\u200dmika-two and @\u200dalice.\n\n**What I checked:** the whole diff.\n\n_Reviewed at `abcdef0`._');
     // the operator's own line comes last, before the commit
-    expect(reviewComment('abcdef0123', 'Fine.', [], 'mika', 'Chat with us: https://chat.example/x')).toBe('Fine.\n\nChat with us: https://chat.example/x\n\n_Reviewed at `abcdef0`._');
+    expect(reviewComment('abcdef0123', 'Fine.', [], { author: 'mika', note: 'Chat with us: https://chat.example/x' })).toBe('Fine.\n\nChat with us: https://chat.example/x\n\n_Reviewed at `abcdef0`._');
+    // a conflict asks the author for a rebase, after the findings and before the operator's line
+    const conflicting = reviewComment('abcdef0123', 'Fine.', [], { note: 'Chat with us.', conflictsWith: 'ma`in' });
+    expect(conflicting).toBe('Fine.\n\n**Conflicts:** this branch conflicts with `main`. Could you rebase it onto `main`, or merge `main` into it?\n\nChat with us.\n\n_Reviewed at `abcdef0`._');
     // nobody is thanked by name unless the caller names a person
     expect(reviewComment('abcdef0123', summary, [])).toContain('Thanks @\u200dmika for');
-    expect(reviewComment('abcdef0123', summary, [], 'mika|alice')).toContain('@\u200dalice');
+    expect(reviewComment('abcdef0123', summary, [], { author: 'mika|alice' })).toContain('@\u200dalice');
     expect([thankable('mika', 'me'), thankable('Me', 'me'), thankable('renovate[bot]', 'me'), thankable('', 'me')]).toEqual(['mika', null, null, null]);
   });
 
@@ -142,6 +145,7 @@ describe('model-written text on its way out (M3)', () => {
         discussion: [entry, ...Array.from({ length: 7 }, () => ({ ...entry, kind: 'review' as const, author: 'me', state: 'changes_requested', body: 'x'.repeat(50_000) })), { ...entry, kind: 'line', path: 'src/a.ts', line: 4, body: `last ${INJECTION}` }],
         referenced: [item({ number: 3, title: 'Ruler is off by one', body: 'The ruler starts at 1.', state: 'open' })],
         open: [{ kind: 'pr_review', number: 9, title: 'Another ruler fix' }],
+        conflictsWith: null,
       },
     });
     expect(prompt).toContain('Opened by: @mika');
@@ -154,6 +158,12 @@ describe('model-written text on its way out (M3)', () => {
     expect(prompt).toContain('#9 (pull request) Another ruler fix');
     // every piece of it sits inside a delimited block
     for (const text of ['last', 'Ruler is off by one', 'Another ruler fix', INJECTION]) expect(trusted(prompt)).not.toContain(text);
+    // the operator's own pull request, or a bot's: nobody to thank, and a conflict is named
+    const own = reviewPrompt({ item: item({ kind: 'pull_request' }), repo, sha: 'abc', diff: 'diff', checks: [], pr: { author: null, self: 'me', discussion: [], referenced: [], open: [], conflictsWith: 'main' } });
+    expect(own).not.toContain('Opened by: @');
+    expect(trusted(own)).toContain('thank and greet nobody');
+    expect(trusted(own)).toContain('conflicts with its base branch "main"');
+    expect(prompt).not.toContain('conflicts with its base branch');
     // a review of the service's own work gets none of it
     expect(reviewPrompt({ item: item(), repo, sha: 'abc', diff: 'diff', checks: [] })).not.toContain('What was said');
   });

@@ -71,7 +71,7 @@ export const SYSTEM_PROMPT = {
       'A pull request comes with what was already said on it, and with the issues and pull requests it refers to. Check that it does what the issue it addresses asks for. ' +
         'Do not raise again what was raised before and then fixed or answered; when an earlier request is still open, say so. Say when another open issue or pull request covers the same change.',
       'For a pull request, `summary` is published on it as a comment to its author, above your findings. Write it to them: friendly, short and specific to their contribution. ' +
-        'First what the change does and what is good about it, thanking the author by the @name the request gives when it gives one. ' +
+        'First what the change does and what is good about it, thanking the author by the @name the request gives. When it gives none, thank nobody. ' +
         'Then a second paragraph that starts with "What I checked:" and says what you read and verified, and what could not be checked here. Leave the findings out of it: they are listed below it.',
       'Report each problem as a finding with a severity: "blocking" and "major" must be fixed before merge, "minor" and "nit" are optional.',
       'Verdict: "approve" only when nothing must be fixed, "request_changes" when something must. Decide yourself: nobody is available to answer questions, and doubt about style or approach is a finding, not a reason to hand the decision over.',
@@ -167,6 +167,8 @@ export interface PullRequestContext {
   referenced: WorkItem[];
   /** the other open work tracked in the repository */
   open: Array<Pick<Task, 'kind' | 'number' | 'title'>>;
+  /** the base branch, when GitHub says the pull request conflicts with it */
+  conflictsWith: string | null;
 }
 
 const MAX_ENTRY = 6000;
@@ -192,7 +194,8 @@ function discussionText(entries: DiscussionEntry[]): string {
 
 function pullRequestSection(pr: PullRequestContext): string[] {
   return [
-    ...(pr.author ? [`Opened by: @${pr.author}`] : []),
+    pr.author ? `Opened by: @${pr.author}` : 'Opened from the account your review is posted from, or by a bot: thank and greet nobody, and write the summary as a plain note.',
+    ...(pr.conflictsWith ? [`GitHub reports that this branch conflicts with its base branch "${pr.conflictsWith}". The author is asked to rebase in the posted comment, so it needs no finding.`] : []),
     `What was said on the pull request so far, oldest first. Entries by @${pr.self} come from the account your review is posted from, your own earlier reviews included:`,
     untrusted('DISCUSSION', discussionText(pr.discussion)),
     'Issues and pull requests its description refers to:',
@@ -232,12 +235,20 @@ const findingLine = (f: Pick<Finding, 'severity' | 'file' | 'line' | 'title' | '
 /** keeps the comment far below GitHub's 65 536 character limit */
 const MAX_FINDINGS = 12;
 
-/**
- * One comment per PR, updated in place: the reviewer's words to the author, then what must change, apart from what is optional.
- * `author` (see `thankable`) is the one name the reviewer may mention so that GitHub notifies: every other mention stays inert.
- * `note` is the operator's own line from the rules, so it is published as written.
- */
-export function reviewComment(sha: string, summary: string, findings: Array<Pick<Finding, 'severity' | 'file' | 'line' | 'title' | 'rationale'>>, author: string | null = null, note = ''): string {
+/** Who a posted review is written to, and what the control plane adds to the reviewer's words. */
+export interface ReviewAddress {
+  /** the one name the reviewer may mention so that GitHub notifies (see `thankable`): every other mention stays inert */
+  author?: string | null;
+  /** the operator's own line from the rules, published as written */
+  note?: string;
+  /** the base branch, when the pull request conflicts with it: the author is asked to rebase */
+  conflictsWith?: string | null;
+}
+
+/** One comment per PR, updated in place: the reviewer's words to the author, then what must change, apart from what is optional. */
+export function reviewComment(sha: string, summary: string, findings: Array<Pick<Finding, 'severity' | 'file' | 'line' | 'title' | 'rationale'>>, to: ReviewAddress = {}): string {
+  const { author = null, note = '', conflictsWith = null } = to;
+  const base = conflictsWith && `\`${publishable(conflictsWith, 100).replaceAll('`', '')}\``;
   const must = findings.filter((f) => f.severity === 'blocking' || f.severity === 'major');
   const optional = findings.filter((f) => f.severity === 'minor' || f.severity === 'nit');
   const letter = publishable(summary, 4000).replace(/^What I checked:/m, '**What I checked:**');
@@ -245,6 +256,7 @@ export function reviewComment(sha: string, summary: string, findings: Array<Pick
     author && PERSON_LOGIN.test(author) ? letter.replace(new RegExp(`@‍(${author})(?![\\w-])`, 'gi'), '@$1') : letter,
     ...(must.length ? ['**Before this can merge:**', must.slice(0, MAX_FINDINGS).map(findingLine).join('\n')] : []),
     ...(optional.length ? ['**Optional:**', optional.slice(0, MAX_FINDINGS).map(findingLine).join('\n')] : []),
+    ...(base ? [`**Conflicts:** this branch conflicts with ${base}. Could you rebase it onto ${base}, or merge ${base} into it?`] : []),
     ...(note ? [note] : []),
     `_Reviewed at \`${sha.slice(0, 7)}\`._`,
   ].join('\n\n');
