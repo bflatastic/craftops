@@ -6,6 +6,19 @@ mod secrets;
 
 use tauri::WindowEvent;
 
+/// The key a CraftOps server running on this computer leaves in its data folder (orchestrator `main.ts`), so pairing
+/// with it needs no typed code. `None` when no such server is running, or when it uses a non-default data folder.
+#[tauri::command]
+fn local_pairing_key(app: tauri::AppHandle) -> Option<String> {
+    let folder = if cfg!(any(windows, target_os = "macos")) {
+        "CraftOps"
+    } else {
+        "craftops"
+    };
+    let dir = tauri::Manager::path(&app).local_data_dir().ok()?;
+    std::fs::read_to_string(dir.join(folder).join("local-pairing.key")).ok()
+}
+
 /// Passed by the autostart entry so a login launch stays in the tray.
 const HIDDEN_ARG: &str = "--hidden";
 
@@ -41,6 +54,7 @@ pub fn run() {
             secrets::secret_set,
             secrets::secret_delete,
             menu::set_tray_status,
+            local_pairing_key,
         ])
         .on_menu_event(menu::on_event)
         .on_window_event(|window, event| {

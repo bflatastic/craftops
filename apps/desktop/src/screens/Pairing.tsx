@@ -162,7 +162,7 @@ function ServerStep({ remote }: { remote: boolean }) {
             error={pairError}
             description={
               <>
-                Run <Mono>craftops pair-code</Mono> on the server and enter the code it prints. Codes are short-lived and work once.
+{remote || !platform.isTauri ? 'Run' : 'No server on this computer offered to pair by itself. Run'} <Mono>craftops pair-code</Mono> on the server and enter the code it prints. Codes are short-lived and work once.
               </>
             }
             mono
@@ -181,8 +181,20 @@ function ServerStep({ remote }: { remote: boolean }) {
 }
 
 export const Pairing = memo(function Pairing() {
+  const { pair } = useSession();
   const [mode, setMode] = useState<Mode | null>(null);
+  const [busy, setBusy] = useState(false);
   const choice = CHOICES.find((c) => c.mode === mode);
+  const choose = async (next: Mode) => {
+    if (next === 'local' && platform.isTauri) {
+      // a server on this computer leaves the desktop app a key: pair at once, and show the form only when there is none or it is refused
+      setBusy(true);
+      const key = await platform.localPairingKey();
+      if (key && (await pair(LOCAL_URL, key).then(() => true, () => false))) return;
+      setBusy(false);
+    }
+    setMode(next);
+  };
   return (
     <main className="flex h-full justify-center overflow-y-auto px-6 py-[10vh]">
       <div className="flex w-full max-w-md flex-col gap-6">
@@ -194,7 +206,7 @@ export const Pairing = memo(function Pairing() {
           <ul aria-label="How do you want to connect?" className="divide-y divide-line border-y border-line">
             {CHOICES.map((c) => (
               <li key={c.mode}>
-                <button type="button" onClick={() => setMode(c.mode)} className="focus-inset flex w-full items-center gap-3 px-1 py-3 text-left hover:bg-raised">
+                <button type="button" disabled={busy} onClick={() => void choose(c.mode)} className="focus-inset flex w-full items-center gap-3 px-1 py-3 text-left hover:bg-raised">
                   <span className="shrink-0 text-muted">{c.icon}</span>
                   <span className="min-w-0 flex-1">
                     <span className="block font-medium">{c.title}</span>

@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
@@ -11,6 +12,8 @@ import { createAuth } from './http/auth';
 import { createServer } from './http/server';
 
 const DB_FILE = 'craftops.db';
+/** Read by the desktop app (src-tauri/src/lib.rs `local_pairing_key`), which looks in the default data directory only. */
+const LOCAL_KEY_FILE = 'local-pairing.key';
 const SHUTDOWN_GRACE_MS = 10_000;
 
 const USAGE = `CraftOps server ${pkg.version}
@@ -51,8 +54,12 @@ async function serve(argv: string[]) {
   const { createCore } = await import('./core');
   // live mode never begins work on its own: it is paused until the user starts automation from the app, and that choice is then kept
   const core = createCore({ dbPath: join(config.dataDir, DB_FILE), mode: config.mode, ports, version: pkg.version, startPaused: config.mode === 'live', secrets: [...knownSecrets(process.env), ...(live?.secrets ?? [])] });
+  // live only: the desktop app on this computer pairs with this instead of a typed code. Whoever can read the data folder could mint a code anyway.
+  const localKey = config.mode === 'live' ? randomBytes(32).toString('hex') : undefined;
+  const localKeyPath = join(config.dataDir, LOCAL_KEY_FILE);
   const server = createServer(core, {
     mode: config.mode,
+    localKey,
     version: pkg.version,
     host: config.host,
     dataDir: config.dataDir,
@@ -67,6 +74,7 @@ async function serve(argv: string[]) {
     if (stopping) return;
     stopping = true;
     console.log(`${signal} received: closing connections and stopping runs`);
+    if (localKey) rmSync(localKeyPath, { force: true });
     setTimeout(() => crash('shutdown timed out', new Error(`still busy after ${SHUTDOWN_GRACE_MS} ms`)), SHUTDOWN_GRACE_MS).unref();
     void server
       .close()
@@ -86,6 +94,8 @@ async function serve(argv: string[]) {
     throw new CliError(`Could not listen on ${config.host}:${config.port}: ${err instanceof Error ? err.message : String(err)}`);
   }
   core.start();
+  // only once the port is ours: a second start that fails to listen must not replace the running server's key
+  if (localKey) writeFileSync(localKeyPath, localKey, { mode: 0o600 });
 
   const { port } = server.server.address() as AddressInfo;
   const pairing =
@@ -101,6 +111,7 @@ async function serve(argv: string[]) {
       `  URL        ${config.tls ? 'https' : 'http'}://${config.host.includes(':') ? `[${config.host}]` : config.host}:${port}`,
       `  Data       ${config.dataDir}`,
       `  Pair with  ${pairing}`,
+      ...(localKey ? ['  This PC    the desktop app pairs without a code: choose "Local server"'] : []),
       ...(live ? [...live.notes, automationNotice(core.snapshot().server.paused)].map((line) => `  ${line}`) : []),
       '',
     ].join('\n'),

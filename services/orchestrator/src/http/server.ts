@@ -65,6 +65,8 @@ export interface ServerOptions {
   host: string;
   dataDir: string;
   allowedOrigins?: string[];
+  /** pairs the desktop app on this computer without a typed code (see AuthOptions.localKey) */
+  localKey?: string;
   /** GitHub webhook secret; without one, deliveries are refused */
   webhookSecret?: string | null;
   tls?: { cert: string | Buffer; key: string | Buffer } | null;
@@ -121,7 +123,7 @@ type Id = { Params: { id: string } };
 /** The whole client-facing surface: REST under API_PREFIX, the realtime socket, and push. Holds no state beyond devices. */
 export function createServer(core: Core, opts: ServerOptions): FastifyInstance {
   const now = opts.now ?? Date.now;
-  const auth = createAuth(core.db, { demoCode: opts.mode === 'demo' && isLoopback(opts.host), now });
+  const auth = createAuth(core.db, { demoCode: opts.mode === 'demo' && isLoopback(opts.host), localKey: opts.localKey, now });
 
   const failures = new Map<string, { count: number; since: number }>();
   const authFailed = (ip: string) => {
@@ -207,7 +209,7 @@ export function createServer(core: Core, opts: ServerOptions): FastifyInstance {
       api.get(ROUTES.health, open, () => ({ ok: true, version: opts.version, mode: opts.mode }));
 
       api.post(ROUTES.pair, { config: { access: 'public', rateLimit: PAIR_RATE } }, (req): PairResponse => {
-        const paired = auth.pair(parse(PairRequest, req.body));
+        const paired = auth.pair(parse(PairRequest, req.body), isLoopback(req.ip));
         if (!paired) {
           authFailed(req.ip);
           // 403, not 401: clients treat 401 as "my stored token is dead"
