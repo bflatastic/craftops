@@ -276,7 +276,7 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
   const tasks = useTasks();
   const repoNames = useRepoNames();
   const gate = useGate();
-  const actions = useTaskActions();
+  const actions = useTaskActions((ids) => taskId && ids.includes(taskId) && go(null, search));
 
   // the URL is the source of truth; a bare #/tasks restores the last used view
   const search = urlSearch || (taskId ? '' : readPref(PREF.taskView, ''));

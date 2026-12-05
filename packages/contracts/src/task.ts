@@ -292,6 +292,27 @@ export const repoGrants = (mode: Repo['mode']): string[] => [
 ];
 export const REPO_LIMITS = 'It never pushes to protected branches and never writes to a contributor’s branch. A human merges, on GitHub, unless you let CraftOps merge its own pull requests in Rules.';
 
+/** Shown with the grants when a repository is enabled: enabling pauses automation, and resuming is the start. */
+/** Shown by both apps before a task is deleted. */
+export const DELETE_NOTE =
+  'Deleting removes the runs, findings, chat and cost from this app. Nothing on GitHub is changed. An issue or pull request that is still open comes back as a new task when it next changes, or when its repository is enabled again.';
+
+export const ENABLE_HOLD = 'Nothing starts yet. Automation is paused when you enable a repository, and work begins when you resume it.';
+
+const counted = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** What resuming sets in motion: asked by both apps before automation is resumed. */
+export function resumeSummary(tasks: ReadonlyArray<Pick<Task, 'state' | 'repoId'>>, repos: ReadonlyArray<Pick<Repo, 'id' | 'enabled'>>): string {
+  const enabled = new Set(repos.filter((repo) => repo.enabled).map((repo) => repo.id));
+  const waiting = tasks.filter((task) => enabled.has(task.repoId) && !isTerminal(task.state) && task.state !== 'paused' && !includes(ATTENTION_STATES, task.state));
+  const start = waiting.length
+    ? `Work starts or continues on ${counted(waiting.length, 'task')} in ${counted(new Set(waiting.map((task) => task.repoId)).size, 'repository', 'repositories')}.`
+    : enabled.size
+      ? 'No task is waiting yet.'
+      : 'No repository is enabled, so nothing starts.';
+  return `${start} After that the agents keep taking on every eligible issue and pull request in the enabled repositories, and spend budget, until you pause.`;
+}
+
 /* ───────────── chat with a task ───────────── */
 
 /** What one message may carry. Enforced by the server; clients check the same numbers before sending. */

@@ -1,4 +1,4 @@
-import { ATTENTION_STATES, canTransition, isTerminal, TASK_STATES, type ActionResult, type AgentRole, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
+import { ATTENTION_STATES, canTransition, isActive, isTerminal, TASK_STATES, type ActionResult, type AgentRole, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META, type StateMeta } from '@craftops/design-tokens';
 
 export const ROLE_LABEL: Record<AgentRole, string> = { triage: 'Triage', implement: 'Implement', review: 'Review', validate: 'Validate' };
@@ -119,8 +119,8 @@ export const upcomingTasks = (tasks: readonly Task[]) =>
 /* ───────────── actions ───────────── */
 
 export type TaskActionName = TaskAction['action'];
-export const ACTION_LABEL: Record<TaskActionName, string> = { pause: 'Pause', resume: 'Resume', cancel: 'Cancel', retry: 'Retry', reprioritize: 'Set priority' };
-export const ACTION_DONE: Record<TaskActionName, string> = { pause: 'paused', resume: 'resumed', cancel: 'cancelled', retry: 'queued for retry', reprioritize: 'reprioritized' };
+export const ACTION_LABEL: Record<TaskActionName, string> = { pause: 'Pause', resume: 'Resume', cancel: 'Cancel', retry: 'Retry', reprioritize: 'Set priority', delete: 'Delete' };
+export const ACTION_DONE: Record<TaskActionName, string> = { pause: 'paused', resume: 'resumed', cancel: 'cancelled', retry: 'queued for retry', reprioritize: 'reprioritized', delete: 'deleted' };
 
 /** Mirrors the state machine in contracts; the server remains the authority and answers per task. */
 export function isLegal(task: Task, action: TaskActionName): boolean {
@@ -135,6 +135,9 @@ export function isLegal(task: Task, action: TaskActionName): boolean {
       return task.state === 'failed' || task.state === 'blocked';
     case 'reprioritize':
       return !isTerminal(task.state);
+    case 'delete':
+      // an agent at work has to be stopped first: cancel, then delete
+      return !isActive(task.state);
   }
 }
 

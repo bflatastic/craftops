@@ -1,5 +1,5 @@
-import { PRIORITY_LABELS, type ActionResult, type Task, type TaskAction } from '@craftops/contracts';
-import { ChevronDown, Pause, Play, RotateCcw, X } from 'lucide-react';
+import { DELETE_NOTE, PRIORITY_LABELS, type ActionResult, type Task, type TaskAction } from '@craftops/contracts';
+import { ChevronDown, Pause, Play, RotateCcw, Trash2, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useSession } from '../app/session';
 import { errorMessage, useGate } from '../app/store';
@@ -14,15 +14,25 @@ export interface ActionOutcome {
   failures: string[];
 }
 
+/** The actions that ask first, and what each one costs. */
+const CONFIRMED = {
+  cancel: 'Any running agent is stopped and the work will not be picked up again. A cancelled task cannot be resumed. Nothing already on GitHub is changed.',
+  delete: DELETE_NOTE,
+} as const;
+type Confirmed = keyof typeof CONFIRMED;
+const asksFirst = (action: TaskActionName): action is Confirmed => action in CONFIRMED;
+
 /**
  * Task actions for one task or a selection, shared by the detail pane, the bulk bar and the row context menu.
- * Only legal targets are sent, cancel always asks first, and the outcome is reported per task from the server's answer.
+ * Only legal targets are sent, cancel and delete always ask first, and the outcome is reported per task from the server's answer.
  */
-export function useTaskActions() {
+export function useTaskActions(onDeleted?: (ids: string[]) => void) {
   const { api } = useSession().client;
   const [pending, setPending] = useState<TaskActionName | null>(null);
   const [outcome, setOutcome] = useState<ActionOutcome | null>(null);
-  const [toCancel, setToCancel] = useState<Task[] | null>(null);
+  const [asking, setAsking] = useState<{ action: Confirmed; tasks: Task[] } | null>(null);
+  // deleting also removes what the task cost, which the budgets are checked against
+  const deleteGate = useGate('admin');
 
   const execute = async (tasks: readonly Task[], action: TaskAction) => {
     const targets = legalTargets(tasks, action.action);
@@ -37,6 +47,8 @@ export function useTaskActions() {
       setOutcome(summary);
       if (summary.ok) toast.success(targets.length === 1 ? `#${targets[0]!.number} ${summary.text.replace(/^1 /, '')}` : summary.text);
       if (summary.failures.length) toast.error(`${summary.failures.length} failed`, summary.failures[0]);
+      // a pane that shows a deleted task has nothing left to show
+      if (action.action === 'delete') onDeleted?.(results.filter((result) => result.ok).map((result) => result.taskId));
     } catch (err) {
       const message = errorMessage(err);
       setOutcome({ text: `${ACTION_LABEL[action.action]} failed`, failures: [message] });
@@ -46,23 +58,25 @@ export function useTaskActions() {
     }
   };
 
-  const cancelCount = toCancel ? legalTargets(toCancel, 'cancel').length : 0;
+  const targets = asking ? legalTargets(asking.tasks, asking.action) : [];
+  const verb = asking ? ACTION_LABEL[asking.action] : '';
   return {
     pending,
     outcome,
+    deleteGate,
     clearOutcome: () => setOutcome(null),
-    /** cancel is consequential and goes through the confirmation dialog; everything else runs at once */
-    request: (tasks: readonly Task[], action: TaskAction) => (action.action === 'cancel' ? setToCancel([...tasks]) : void execute(tasks, action)),
+    /** cancel and delete are consequential and go through the confirmation dialog; everything else runs at once */
+    request: (tasks: readonly Task[], action: TaskAction) => (asksFirst(action.action) ? setAsking({ action: action.action, tasks: [...tasks] }) : void execute(tasks, action)),
     /** render once next to the controls */
     dialog: (
       <ConfirmDialog
-        open={!!toCancel}
-        onOpenChange={(open) => !open && setToCancel(null)}
-        title={cancelCount === 1 ? `Cancel task #${legalTargets(toCancel ?? [], 'cancel')[0]?.number}?` : `Cancel ${cancelCount} tasks?`}
-        description="Any running agent is stopped and the work will not be picked up again. A cancelled task cannot be resumed. Nothing already on GitHub is changed."
-        confirmLabel={cancelCount === 1 ? 'Cancel task' : `Cancel ${cancelCount} tasks`}
+        open={!!asking}
+        onOpenChange={(open) => !open && setAsking(null)}
+        title={targets.length === 1 ? `${verb} task #${targets[0]!.number}?` : `${verb} ${targets.length} tasks?`}
+        description={asking ? CONFIRMED[asking.action] : ''}
+        confirmLabel={targets.length === 1 ? `${verb} task` : `${verb} ${targets.length} tasks`}
         danger
-        onConfirm={() => execute(toCancel ?? [], { action: 'cancel' })}
+        onConfirm={() => (asking ? execute(asking.tasks, { action: asking.action }) : undefined)}
       />
     ),
   };
@@ -70,13 +84,14 @@ export function useTaskActions() {
 
 export type TaskActions = ReturnType<typeof useTaskActions>;
 
-const ICON: Record<'pause' | 'resume' | 'retry' | 'cancel', ReactNode> = {
+const BUTTON_ACTIONS = ['pause', 'resume', 'retry', 'cancel', 'delete'] as const;
+const ICON: Record<(typeof BUTTON_ACTIONS)[number], ReactNode> = {
   pause: <Pause size={14} aria-hidden />,
   resume: <Play size={14} aria-hidden />,
   retry: <RotateCcw size={14} aria-hidden />,
   cancel: <X size={14} aria-hidden />,
+  delete: <Trash2 size={14} aria-hidden />,
 };
-const BUTTON_ACTIONS = ['pause', 'resume', 'retry', 'cancel'] as const;
 
 const priorityItems = (tasks: readonly Task[], actions: TaskActions): MenuItemDef[] =>
   PRIORITY_LABELS.map((label, priority) => ({
@@ -96,7 +111,7 @@ export function TaskActionButtons({ tasks, actions }: { tasks: readonly Task[]; 
       {BUTTON_ACTIONS.filter((a) => legal.includes(a)).map((a) => {
         const count = legalTargets(tasks, a).length;
         return (
-          <Button key={a} variant={a === 'cancel' ? 'danger' : 'secondary'} icon={ICON[a]} pending={actions.pending === a} disabled={!!actions.pending} disabledReason={gate} onClick={() => actions.request(tasks, { action: a })}>
+          <Button key={a} variant={asksFirst(a) ? 'danger' : 'secondary'} icon={ICON[a]} pending={actions.pending === a} disabled={!!actions.pending} disabledReason={a === 'delete' ? actions.deleteGate : gate} onClick={() => actions.request(tasks, { action: a })}>
             {ACTION_LABEL[a]}
             {count < tasks.length && ` (${count} of ${tasks.length})`}
           </Button>
@@ -123,7 +138,8 @@ export function taskMenuItems(task: Task, actions: TaskActions, gate: string | n
   // a disabled item always says why
   const reason = gate ?? (actions.pending ? 'Another action is still in progress' : null);
   const blocked = { disabled: !!reason, reason };
-  const items: MenuItemDef[] = BUTTON_ACTIONS.filter((a) => legal.includes(a)).map((a) => ({ id: a, label: ACTION_LABEL[a], icon: ICON[a], danger: a === 'cancel', ...blocked, onSelect: () => actions.request([task], { action: a }) }));
+  const blockedFor = (a: TaskActionName) => (a === 'delete' && !reason && actions.deleteGate ? { disabled: true, reason: actions.deleteGate } : blocked);
+  const items: MenuItemDef[] = BUTTON_ACTIONS.filter((a) => legal.includes(a)).map((a) => ({ id: a, label: ACTION_LABEL[a], icon: ICON[a], danger: asksFirst(a), ...blockedFor(a), onSelect: () => actions.request([task], { action: a }) }));
   if (legal.includes('reprioritize')) items.push('separator', ...priorityItems([task], actions).map((item) => (item === 'separator' ? item : { ...item, label: `Priority: ${item.label}`, ...blocked })));
   return items;
 }

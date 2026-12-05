@@ -207,6 +207,12 @@ export function createServer(core: Core, opts: ServerOptions): FastifyInstance {
         req.device = device;
       });
 
+      /** Deleting removes a task's cost from the usage figures, which the budgets are checked against: that is an admin's call. */
+      const adminIfDelete = (req: FastifyRequest, action: TaskAction): TaskAction => {
+        if (action.action === 'delete' && ROLE_RANK[deviceOf(req).role] < ROLE_RANK.admin) throw new HttpError(403, 'forbidden', `Deleting a task needs the admin role; this device is paired as ${deviceOf(req).role}`);
+        return action;
+      };
+
       /** null/empty = the global policy; an unknown repository is a 404 rather than a silent fallback to global */
       const repoScope = (repoId: string | null | undefined): string | null => {
         if (!repoId) return null;
@@ -231,12 +237,13 @@ export function createServer(core: Core, opts: ServerOptions): FastifyInstance {
       api.get(ROUTES.snapshot, () => core.snapshot());
       api.get<Id>(pattern(ROUTES.task), (req) => found(core.taskDetail(req.params.id), 'Task'));
       api.post<Id>(pattern(ROUTES.taskActions), operator, (req) => {
-        const action = parse(TaskAction, req.body);
+        const action = adminIfDelete(req, parse(TaskAction, req.body));
         found(core.taskDetail(req.params.id), 'Task');
         return core.taskAction(req.params.id, action, actorOf(req));
       });
       api.post(ROUTES.tasksBulk, operator, (req) => {
         const { taskIds, action } = parse(BulkTaskAction, req.body);
+        adminIfDelete(req, action);
         const actor = actorOf(req);
         return [...new Set(taskIds)].map((taskId): ActionResult => {
           try {

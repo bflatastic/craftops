@@ -449,7 +449,7 @@ export function TaskDetail({ id, expanded, onToggleExpand, onClose }: { id: stri
   // refetch whenever the task changes on the server, so evidence, timeline and diff stay current
   const query = useQuery((api) => api.task(id), [id, live?.version]);
   const repoNames = useRepoNames();
-  const actions = useTaskActions();
+  const actions = useTaskActions((ids) => ids.includes(id) && onClose());
   // until a tab is picked, a task CraftOps still works on itself opens on its chat
   const [picked, setTab] = useState<TabId | null>(null);
   const detail = query.data;

@@ -306,6 +306,8 @@ export function createEngine(ctx: Ctx) {
     return [...running, ...stopping.map((l) => l.run)];
   }
 
+  const hasWorker = (taskId: string) => [...live.values()].some((l) => l.run.taskId === taskId);
+
   function cancelRun(run: Run, detail: string): void {
     endRun(run, { status: 'cancelled', failureClass: 'cancelled', failureDetail: detail });
     stopWorker(run, true);
@@ -524,6 +526,8 @@ export function createEngine(ctx: Ctx) {
     foreignHead,
     /** inside a control-plane step that has no run row (publishing, merging) */
     isBusy: (taskId: string) => busy.has(taskId),
+    /** a worker of this task has not exited yet: whatever it still reports must find its task */
+    hasWorker,
     settleCi: pipeline.settleCi,
     markReady: pipeline.markReady,
     autoMerge: pipeline.autoMerge,
@@ -537,7 +541,7 @@ export function createEngine(ctx: Ctx) {
         ports.workspace.remove(taskId).catch((error) => {
           if (!stopped) store.event({ type: 'workspace.cleanup_failed', level: 'warn', taskId, message: `Could not remove the workspace: ${errorText(error)}` });
         });
-      if (![...live.values()].some((l) => l.run.taskId === taskId)) return track(remove());
+      if (!hasWorker(taskId)) return track(remove());
       setTimeout(() => void remove(), WORKER_EXIT_GRACE_MS).unref();
     },
     liveTail: (taskId: string) => tails.get(taskId)?.lines,

@@ -102,6 +102,8 @@ export const TaskAction = z.discriminatedUnion('action', [
   z.object({ action: z.literal('cancel') }),
   z.object({ action: z.literal('retry') }),
   z.object({ action: z.literal('reprioritize'), priority: Priority }),
+  // admin only: the task goes with its runs, so what it cost leaves the usage figures too
+  z.object({ action: z.literal('delete') }),
 ]);
 export type TaskAction = z.infer<typeof TaskAction>;
 export const BulkTaskAction = z.object({ taskIds: z.array(z.string()).min(1).max(200), action: TaskAction });
@@ -206,6 +208,7 @@ export type ApiError = z.infer<typeof ApiError>;
  */
 export const Change = z.discriminatedUnion('entity', [
   z.object({ entity: z.literal('task'), data: Task }),
+  z.object({ entity: z.literal('task_deleted'), data: z.object({ id: z.string() }) }),
   z.object({ entity: z.literal('run'), data: Run }),
   z.object({ entity: z.literal('repo'), data: Repo }),
   z.object({ entity: z.literal('server'), data: ServerStatus }),

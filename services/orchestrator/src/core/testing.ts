@@ -57,7 +57,11 @@ export function harness(options: HarnessOptions = {}) {
     /** registers the fake repository and switches it on */
     async enable(mode: 'draft_pr' | 'read_only' = 'draft_pr') {
       const [repo] = await core.syncRepos(USER);
-      return core.patchRepo(repo!.id, { enabled: true, mode }, USER)!;
+      const running = !core.snapshot().server.paused;
+      const enabled = core.patchRepo(repo!.id, { enabled: true, mode }, USER)!;
+      // enabling pauses automation: the tests that follow are about the work, so they start it as a person would
+      if (running) core.setPaused(false, null, USER);
+      return enabled;
     },
     /** an eligible issue (carries the trusted label) */
     issue: (title: string, input: Partial<ItemInput> = {}) => github.addIssue(REPO, { title, labels: ['agent'], author: 'maintainer', ...input }).number,

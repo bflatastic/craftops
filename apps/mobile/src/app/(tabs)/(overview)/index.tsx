@@ -1,3 +1,4 @@
+import { resumeSummary } from '@craftops/contracts';
 import { STATE_GROUPS, radius, space, type Tone } from '@craftops/design-tokens';
 import { router } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
@@ -231,10 +232,15 @@ function PauseBar() {
 
   const toggle = async () => {
     const next = !paused;
-    if (next && !(await confirm('Pause automation?', 'Running agents will be stopped. Tasks keep their place.', 'Pause', 'Keep running'))) return;
+    const { api, realtime } = getActive().client;
+    const { snapshot } = realtime.getState();
+    // resuming starts unattended work: say what it sets in motion first
+    const agreed = next
+      ? confirm('Pause automation?', 'Running agents will be stopped. Tasks keep their place.', 'Pause', 'Keep running')
+      : confirm('Start working?', resumeSummary(snapshot?.tasks ?? [], snapshot?.repos ?? []), 'Resume', 'Stay paused');
+    if (!(await agreed)) return;
     setError(null);
     setPending(next ? 'Pausing…' : 'Resuming…');
-    const { api } = getActive().client;
     const failure = await confirmed(() => (next ? api.pause() : api.resume()), next ? 'Automation paused.' : 'Automation resumed.');
     if (!failure) await until((s) => s.status !== 'live' || s.snapshot?.server.paused === next);
     setPending(null);

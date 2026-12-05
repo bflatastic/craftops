@@ -78,6 +78,8 @@ Local service install, remote Linux/VPS deployment, Tailscale, TLS, backup/resto
 | | |
 |---|---|
 | **Global pause** | Top bar on desktop, Overview on mobile. Stops running agents; tasks keep their place. |
+| **Starting work** | Enabling a repository pauses automation: its tasks are listed, and nothing runs until you resume. Resume asks first and says how many tasks it sets in motion. |
+| **Delete a task** | Admin only, from the task, the row menu or a selection on desktop, and from the task on mobile. Removes the task with its runs, chat and cost from the app; GitHub is untouched. Cancel a task an agent is working on first. An item that is still open comes back as a new task when it changes or when its repository is enabled again. |
 | **Chat** | Every task CraftOps works on has a chat, on desktop and mobile: write to the agent, attach photos or files. While it works, a message is queued for the end of its turn, or **Send now** stops the turn so it reads it at once. |
 | **Why is this waiting?** | Every waiting, blocked or failed task shows its cause in lists and in detail. |
 | **Budgets** | Per task, daily and monthly caps in Rules. Enforced by the scheduler: at the cap, no new AI run starts. |

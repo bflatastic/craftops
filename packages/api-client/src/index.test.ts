@@ -47,6 +47,12 @@ describe('applyChanges', () => {
     expect(next.seq).toBe(2);
     expect(next.tasks.map((t) => [t.id, t.version])).toEqual([['a', 5], ['b', 1]]);
   });
+
+  it('drops a deleted task with its runs and its events', () => {
+    const before = { ...snap(1, [task('a', 1), task('b', 1)]), runs: [{ id: 'r1', taskId: 'a' }, { id: 'r2', taskId: 'b' }], recentEvents: [{ id: 'e1', taskId: 'a' }, { id: 'e2', taskId: null }] } as unknown as Snapshot;
+    const next = applyChanges(before, 2, [{ entity: 'task_deleted', data: { id: 'a' } }]);
+    expect([next.tasks, next.runs, next.recentEvents].map((list) => list.map((entry) => entry.id))).toEqual([['b'], ['r2'], ['e2']]);
+  });
 });
 
 describe('realtime store', () => {

@@ -98,6 +98,11 @@ export function applyChanges(snapshot: Snapshot, seq: number, changes: Change[])
         if (!current || current.version <= c.data.version) next.tasks = upsert(next.tasks, c.data);
         break;
       }
+      case 'task_deleted':
+        next.tasks = next.tasks.filter((t) => t.id !== c.data.id);
+        next.runs = next.runs.filter((r) => r.taskId !== c.data.id);
+        next.recentEvents = next.recentEvents.filter((e) => e.taskId !== c.data.id);
+        break;
       case 'run':
         next.runs = upsert(next.runs, c.data).slice(-RUNS_KEPT);
         break;

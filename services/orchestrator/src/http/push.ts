@@ -59,6 +59,9 @@ export function createPushNotifier(core: Core, auth: Auth, opts: PushOptions): (
         if (task.state === 'failed') return [{ ...base, kind: 'failure', title: 'Task failed' }];
         return [];
       }
+      case 'task_deleted':
+        taskState.delete(change.data.id);
+        return [];
       case 'run': {
         const run = change.data;
         if (run.status !== 'failed' || (run.failureClass !== 'auth' && run.failureClass !== 'quota')) return [];

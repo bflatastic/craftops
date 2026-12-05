@@ -196,8 +196,9 @@ export default function TaskScreen() {
 
   const meta = STATE_META[task.state];
   const repo = repos.find((r) => r.id === task.repoId);
-  const actions = legalActions(task.state);
-  const block = controlBlock(getActive().session.device.role, live);
+  const { role } = getActive().session.device;
+  const actions = legalActions(task.state, role);
+  const block = controlBlock(role, live);
   const buttons = actions.filter((action): action is Exclude<ActionId, 'reprioritize'> => action !== 'reprioritize');
 
   const run = async (action: TaskAction) => {
@@ -206,6 +207,8 @@ export default function TaskScreen() {
     setPending(action.action);
     // resolves once the server's own update shows the change
     const failure = await performTaskAction(task, action);
+    // a deleted task has no screen left to show
+    if (!failure && action.action === 'delete') return router.back();
     setPending(null);
     setActionError(failure);
   };
@@ -328,7 +331,7 @@ export default function TaskScreen() {
                 <Button
                   key={action}
                   style={styles.button}
-                  variant={action === 'cancel' ? 'danger' : action === 'pause' ? 'secondary' : 'primary'}
+                  variant={action === 'cancel' || action === 'delete' ? 'danger' : action === 'pause' ? 'secondary' : 'primary'}
                   label={pending === action ? ACTION_PENDING[action] : ACTION_LABELS[action]}
                   pending={pending === action}
                   disabled={block !== null || pending !== null}

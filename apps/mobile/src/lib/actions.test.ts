@@ -1,15 +1,18 @@
-import { TASK_STATES, canTransition, isTerminal } from '@craftops/contracts';
+import { TASK_STATES, canTransition, isActive, isTerminal } from '@craftops/contracts';
 import { describe, expect, it } from 'vitest';
 
 import { controlBlock, legalActions } from './actions';
 
 describe('legalActions', () => {
-  it('offers nothing for a finished task', () => {
-    for (const state of ['completed', 'cancelled', 'superseded', 'closed'] as const) expect(legalActions(state)).toEqual([]);
+  it('offers only deleting for a finished task, and never for one an agent is working on', () => {
+    for (const state of ['completed', 'cancelled', 'superseded', 'closed'] as const) expect(legalActions(state)).toEqual(['delete']);
+    for (const state of TASK_STATES) expect(legalActions(state).includes('delete'), state).toBe(!isActive(state));
+    // deleting is an admin's call
+    for (const state of TASK_STATES) expect(legalActions(state, 'operator'), state).not.toContain('delete');
   });
 
   it('offers resume instead of pause for a paused task', () => {
-    expect(legalActions('paused')).toEqual(['resume', 'reprioritize', 'cancel']);
+    expect(legalActions('paused')).toEqual(['resume', 'reprioritize', 'cancel', 'delete']);
     expect(legalActions('implementing')).toEqual(['pause', 'reprioritize', 'cancel']);
   });
 
@@ -23,7 +26,7 @@ describe('legalActions', () => {
     const target = { pause: 'paused', cancel: 'cancelled', retry: 'queued' } as const;
     for (const state of TASK_STATES) {
       const actions = legalActions(state);
-      expect(actions.length === 0).toBe(isTerminal(state));
+      expect(actions.length === 1).toBe(isTerminal(state));
       for (const action of actions) {
         if (action === 'pause' || action === 'cancel' || action === 'retry') expect(canTransition(state, target[action]), `${action} from ${state}`).toBe(true);
       }

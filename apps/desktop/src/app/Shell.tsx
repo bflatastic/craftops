@@ -316,7 +316,7 @@ export function Shell() {
     } else if (action === 'palette' || action === 'command-palette') setPaletteOpen(true);
     else if (action === 'shortcuts') setSheetOpen(true);
     else if (action === 'settings') navigate('/settings');
-    else if (action === 'pause-toggle') void pause.toggle();
+    else if (action === 'pause-toggle') pause.toggle();
     else if (action === 'search') {
       const input = document.querySelector<HTMLInputElement>('main input[type="search"]');
       if (input) input.focus();
@@ -397,6 +397,7 @@ export function Shell() {
       <Background />
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} pause={pause} selectedTask={selectedTask} onShowShortcuts={() => setSheetOpen(true)} />
       <ShortcutSheet open={sheetOpen} onOpenChange={setSheetOpen} />
+      {pause.dialog}
     </div>
   );
 }
