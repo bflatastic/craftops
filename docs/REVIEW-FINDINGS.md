@@ -55,7 +55,7 @@ Counts: 1 Critical, 6 High, 7 Medium, 9 Low.
 
 - **Rule:** 2 (a head change invalidates evidence before ready-for-merge).
 - **Where:** `services/orchestrator/src/core/reconcile.ts:154-161`. For a PR the service opened, only merged and closed are handled, then `continue`; the PR's `headSha` is never compared with `task.headSha`. `checkCi` reads CI for the stored SHA (`:112-114`).
-- **Scenario:** draft PR at commit A. A collaborator pushes to `craftops/issue-…`, commits a suggestion in the GitHub UI, or presses "Update branch"; the head is now B. CI for A passes, so the task is `ready_for_merge` "CI passed on A" with `reviewStale: false`, while the PR a human will merge is at B, unreviewed and unvalidated, possibly with failing CI.
+- **Scenario:** draft PR at commit A. A collaborator pushes to `agent/issue-…`, commits a suggestion in the GitHub UI, or presses "Update branch"; the head is now B. CI for A passes, so the task is `ready_for_merge` "CI passed on A" with `reviewStale: false`, while the PR a human will merge is at B, unreviewed and unvalidated, possibly with failing CI.
 - **Reproduced:** issue to `waiting_ci`, `movePrHead(prNumber)`, checks passed on A and failed on B, `settle()`. PR head is B; task is `ready_for_merge` with `headSha = reviewedSha = A`.
 - **Fix:** in the own-PR branch compare `item.pr.headSha` with `task.headSha`. On a mismatch, park the task (`blocked`, "branch has commits CraftOps did not make") or adopt the new head and re-validate and re-review.
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { TASK_STATES, ZERO_USAGE, canTransition } from '@craftops/contracts';
 import type { Repo, Task } from '@craftops/contracts';
+import { parsePolicyYaml } from '@craftops/policy';
 import { migrate, openDb } from '../db';
 import { MIGRATIONS } from './migrations';
 import { createStore } from './store';
@@ -8,7 +9,7 @@ import type { ChangeBatch } from './types';
 
 const repo: Repo = { id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null };
 const blank: Omit<Task, 'version' | 'updatedAt'> = {
-  id: 't1', repoId: 'r1', kind: 'issue', number: 1, title: 'A task', url: '', author: 'alice', contributorOwned: false, labels: ['craftops'], state: 'discovered', stateReason: null, pausedFrom: null,
+  id: 't1', repoId: 'r1', kind: 'issue', number: 1, title: 'A task', url: '', author: 'alice', contributorOwned: false, labels: ['agent'], state: 'discovered', stateReason: null, pausedFrom: null,
   priority: 2, complexity: null, scope: ['src/a/'], dependsOn: [], plan: null, baseRef: null, baseSha: null, branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null,
   prNumber: null, prUrl: null, revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: 1, createdAt: '2026-01-15T12:00:00.000Z',
 };
@@ -108,7 +109,7 @@ describe('migrations', () => {
     migrate(db, 'core', MIGRATIONS);
     const store = createStore(db, () => Date.UTC(2026, 0, 15, 12));
     // nothing was lost, and what points at the task still does
-    expect(store.task('t1')).toMatchObject({ id: 't1', state: 'closed', labels: ['craftops'], scope: ['src/a/'] });
+    expect(store.task('t1')).toMatchObject({ id: 't1', state: 'closed', labels: ['agent'], scope: ['src/a/'] });
     expect(store.runsOf('t1')).toHaveLength(1);
     expect(store.checksOf('t1')).toHaveLength(1);
     expect(store.locks()).toEqual([{ taskId: 't1', repoId: 'r1', paths: ['src/a/'] }]);
@@ -124,6 +125,24 @@ describe('migrations', () => {
     // running it again is a no-op
     migrate(db, 'core', MIGRATIONS);
     expect(store.taskCount()).toBe(2);
+  });
+
+  it('moves stored policies off the names the service used on GitHub, so they still validate', () => {
+    const db = openDb(':memory:');
+    migrate(db, 'core', MIGRATIONS.slice(0, -1));
+    const old = 'eligibility:\n  trustedLabels:\n    - craftops\nbranches:\n  botPrefix: craftops/\npublishing:\n  prBodyTemplate: "Closes #{issue}\\n\\n_Opened as a draft by CraftOps. A human must review and merge._"\n';
+    createStore(db, () => Date.UTC(2026, 0, 15, 12)).saveRepo({ ...repo, policyOverride: 'branches:\n  botPrefix: "craftops/"\n' });
+    db.prepare("INSERT INTO policy_versions (repo_id, version, yaml, workflow_md, author, note, created_at) VALUES (NULL, 1, ?, ?, '{}', NULL, '2026-01-15T12:00:00.000Z')").run(old, 'label `craftops`, branch `craftops/issue-1`');
+    expect(parsePolicyYaml(old).ok).toBe(false);
+
+    migrate(db, 'core', MIGRATIONS);
+    const stored = db.prepare('SELECT yaml, workflow_md FROM policy_versions').get() as { yaml: string; workflow_md: string };
+    expect(stored).toEqual({
+      yaml: 'eligibility:\n  trustedLabels:\n    - agent\nbranches:\n  botPrefix: agent/\npublishing:\n  prBodyTemplate: "Closes #{issue}"\n',
+      workflow_md: 'label `agent`, branch `agent/issue-1`',
+    });
+    expect(parsePolicyYaml(stored.yaml).ok).toBe(true);
+    expect(createStore(db, () => Date.UTC(2026, 0, 15, 12)).repo('r1')?.policyOverride).toBe('branches:\n  botPrefix: agent/\n');
   });
 
   it('keeps task notes apart per task and removes them', () => {

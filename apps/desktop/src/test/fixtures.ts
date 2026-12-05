@@ -12,7 +12,7 @@ export const makeTask = (over: Partial<Task> = {}): Task => ({
   url: 'https://github.com/acme/app/issues/101',
   author: 'octo',
   contributorOwned: false,
-  labels: ['craftops'],
+  labels: ['agent'],
   state: 'queued',
   stateReason: null,
   pausedFrom: null,

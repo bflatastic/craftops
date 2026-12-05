@@ -18,11 +18,11 @@ export function tinyDemoSeed(now: number): DemoSeed {
 
   const item = (number: number, title: string, over: Partial<WorkItem> = {}): WorkItem => ({
     kind: 'issue', number, title, body: `Demo issue ${number}.`, url: `https://github.invalid/${slug}/issues/${number}`, state: 'open', merged: false, draft: false, author: 'demo-maintainer',
-    authorAssociation: 'MEMBER', labels: ['craftops'], assignees: [], milestone: null, updatedAt: at(30), pr: null, ...over,
+    authorAssociation: 'MEMBER', labels: ['agent'], assignees: [], milestone: null, updatedAt: at(30), pr: null, ...over,
   });
   const work = (wi: WorkItem, path: string): DemoWorkItem => ({ repoId: repo.id, item: wi, diff: diff(path), changedFiles: [file(path)], ci: [] });
   const task = (number: number, title: string, over: Partial<Task>): Task => ({
-    id: `tiny-${number}`, repoId: repo.id, kind: 'issue', number, title, url: `https://github.invalid/${slug}/issues/${number}`, author: 'demo-maintainer', contributorOwned: false, labels: ['craftops'],
+    id: `tiny-${number}`, repoId: repo.id, kind: 'issue', number, title, url: `https://github.invalid/${slug}/issues/${number}`, author: 'demo-maintainer', contributorOwned: false, labels: ['agent'],
     state: 'queued', stateReason: null, pausedFrom: null, priority: 2, complexity: 'small', scope: [`src/area-${number}/`], dependsOn: [], plan: 'Small demo change.', baseRef: null, baseSha: null,
     branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null, revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: 1,
     createdAt: at(30), updatedAt: at(5), version: 3, ...over,
@@ -43,8 +43,8 @@ export function tinyDemoSeed(now: number): DemoSeed {
     repos: [repo],
     tasks: [
       task(1, 'Add a reset button to the zoom control', {}),
-      task(2, 'Remember the last export format', { state: 'implementing', branch: 'craftops/issue-2-remember-the-last-export-format', baseRef: 'main', baseSha: base }),
-      task(3, 'Show the layer count in the status bar', { state: 'reviewing', branch: 'craftops/issue-3-show-the-layer-count', baseRef: 'main', baseSha: base, headSha: head3, validatedSha: head3 }),
+      task(2, 'Remember the last export format', { state: 'implementing', branch: 'agent/issue-2-remember-the-last-export-format', baseRef: 'main', baseSha: base }),
+      task(3, 'Show the layer count in the status bar', { state: 'reviewing', branch: 'agent/issue-3-show-the-layer-count', baseRef: 'main', baseSha: base, headSha: head3, validatedSha: head3 }),
       task(4, pr.title, { id: 'tiny-pr-4', kind: 'pr_review', url: pr.url, author: pr.author, contributorOwned: true, labels: [], state: 'discovered', complexity: null, scope: [], plan: null, baseRef: 'main', baseSha: base, branch: 'tooltip-typo', headSha: prHead }),
     ],
     runs: [

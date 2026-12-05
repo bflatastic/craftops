@@ -71,7 +71,7 @@ export interface GitHubPort {
   /** open issues and PRs, plus anything updated since `since` (so closes/merges are observed) */
   listWorkItems(repo: RepoRef, since?: string): Promise<WorkItem[]>;
   getWorkItem(repo: RepoRef, number: number): Promise<WorkItem | null>;
-  getChecks(repo: RepoRef, sha: string): Promise<CiCheck[]>;
+  getChecks(repo: RepoRef, sha: string, baseRef?: string): Promise<CiCheck[]>;
   getPullRequestDiff(repo: RepoRef, number: number): Promise<string>;
   isBranchProtected(repo: RepoRef, branch: string): Promise<boolean>;
   /** Clone/push URL plus a short-lived auth header. Only the control plane ever sees the header. */
@@ -88,7 +88,7 @@ export interface GitHubPort {
    */
   mergePullRequest(repo: RepoRef, number: number, sha: string): Promise<void>;
   /** Creates or updates the single comment carrying `marker` (a hidden HTML comment), so retries never duplicate. */
-  upsertComment(repo: RepoRef, number: number, input: { marker: string; body: string }): Promise<{ url: string }>;
+  upsertComment(repo: RepoRef, number: number, input: { marker: string; oldMarkers?: readonly string[]; body: string }): Promise<{ url: string }>;
 }
 
 /* ───────────── agents ───────────── */

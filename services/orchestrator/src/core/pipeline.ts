@@ -28,7 +28,9 @@ export interface Runtime {
 type CheckInput = Omit<Check, 'id' | 'taskId' | 'sha' | 'source'>;
 type CiStatus = Pick<CiCheck, 'name' | 'status' | 'required'>;
 const GITHUB = { kind: 'github', id: 'github' } as const;
-const REVIEW_MARKER = 'craftops-review';
+const REVIEW_MARKER = 'review-summary';
+/** what the marker was before the service stopped naming itself on GitHub: such a comment is still updated in place */
+const OLD_REVIEW_MARKERS = ['craftops-review'];
 const short = (sha: string) => sha.slice(0, 7);
 const VERDICT_WORDS = { approve: 'Approved.', request_changes: 'Changes requested.', needs_human: 'This needs a person.' } as const;
 const firstLine = (text: string) => (text.split(/\r?\n/, 1)[0] ?? '').trim().slice(0, 72);
@@ -131,7 +133,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
    * put back: null, and the caller parks the task. The stray commit is never published, because it was never reviewed.
    */
   async function cleanAt(task: Task, repo: Repo, policy: Policy, ws: Workspace): Promise<Workspace | null> {
-    const stray = await workspace.commitAll(ws.path, 'craftops: uncommitted files found in the workspace');
+    const stray = await workspace.commitAll(ws.path, 'chore: uncommitted files found in the workspace');
     if ((stray?.sha ?? ws.headSha) === task.headSha) return ws;
     const again = inspecting(task) ? await openWorkspace(task, repo, policy) : null;
     return again?.headSha === task.headSha ? again : null;
@@ -336,7 +338,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     // code CraftOps did not write runs only inside a container, and only when policy allows it; otherwise CI is the evidence
     const isolated = runContributorCode === 'container_only' && commands.length > 0 && (await workspace.capabilities()).container;
     const results = isolated ? await workspace.validate(ws.path, commands, { runner: 'container', signal, onLog: log }) : null;
-    const ci = cleanCi(await github.getChecks(repo, head));
+    const ci = cleanCi(await github.getChecks(repo, head, task.baseRef ?? undefined));
     rt.complete(run, { sha: head }, () => {
       const local = results ? results.map((r) => localToCheck(r, store.iso())) : ci.length ? [] : [skipped('This code is not executed; read-only inspection only.')];
       const checks = [...store.setChecks(task.id, head, 'local', local), ...store.setChecks(task.id, head, 'ci', ci.map((c) => ciToCheck(c, store.iso())))];
@@ -369,7 +371,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const pr = watchedPr(task);
     const current = pr === null ? await workspace.headSha(ws.path) : ((await github.getWorkItem(repo, pr))?.pr?.headSha ?? null);
     if (current !== head) return requeue('The commit changed while it was being reviewed — reviewing the new one', result);
-    const ci = others && policy.validation.requireCi ? cleanCi(await github.getChecks(repo, head)) : [];
+    const ci = others && policy.validation.requireCi ? cleanCi(await github.getChecks(repo, head, task.baseRef ?? undefined)) : [];
 
     // an approval that lists a blocking finding is not an approval
     const verdict = output.verdict === 'approve' && output.findings.some((f) => f.severity === 'blocking') ? 'request_changes' : output.verdict;
@@ -427,7 +429,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     }
     try {
       const findings = store.findingsOf(taskId).filter((f) => f.sha === head && f.status === 'open');
-      const { url } = await github.upsertComment(repo, task.number, { marker: REVIEW_MARKER, body: reviewComment(head, reviewSummary(taskId, head) ?? '', findings) });
+      const { url } = await github.upsertComment(repo, task.number, { marker: REVIEW_MARKER, oldMarkers: OLD_REVIEW_MARKERS, body: reviewComment(head, reviewSummary(taskId, head) ?? '', findings) });
       store.write(() => {
         store.publications.done(taskId, 'comment', head, null);
         store.event({ type: 'publication.comment', repoId: repo.id, taskId, message: `Review feedback posted on #${task.number}`, data: { sha: head, url } });
@@ -452,7 +454,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const sha = task.headSha!;
     rt.busy.add(taskId);
     try {
-      settleCi(taskId, sha, ctx.policy(task.repoId).validation.requireCi ? cleanCi(await github.getChecks(repoOf(task), sha)) : []);
+      settleCi(taskId, sha, ctx.policy(task.repoId).validation.requireCi ? cleanCi(await github.getChecks(repoOf(task), sha, task.baseRef ?? undefined)) : []);
     } catch (error) {
       rt.stepFailed(taskId, 'Reading CI', error);
     } finally {

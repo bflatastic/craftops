@@ -38,7 +38,7 @@ function ghAuthor(): { name: string; email: string } | null {
  */
 export function createLivePorts(config: Config): { ports: Ports; secrets: string[]; notes: string[] } {
   const token = config.github ? null : ghToken();
-  // acting as a person, the commits are that person's too; a GitHub App commits as "CraftOps Bot"
+  // acting as a person, the commits are that person's too; a GitHub App commits as "Automation"
   const author = token ? ghAuthor() : null;
   const cli = config.agentAuth === 'cli';
   // Codex reports tokens, not money: without this table its spend is estimated at the adapter's deliberately high fallback price
@@ -63,7 +63,7 @@ export function createLivePorts(config: Config): { ports: Ports; secrets: string
     },
     secrets: token ? [token] : [],
     notes: [
-      `GitHub     ${config.github ? 'GitHub App' : `your gh sign-in: CraftOps acts as you${author ? '' : ' (commits are by "CraftOps Bot": your GitHub profile could not be read)'}, and checks GitHub on a timer (no webhooks)`}`,
+      `GitHub     ${config.github ? 'GitHub App' : `your gh sign-in: CraftOps acts as you${author ? '' : ' (commits are by "Automation": your GitHub profile could not be read)'}, and checks GitHub on a timer (no webhooks)`}`,
       `Agents     ${cli ? 'the Claude Code and Codex logins on this computer (costs shown are estimates)' : 'API keys from the environment'}`,
     ],
   };

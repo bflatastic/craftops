@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_POLICY } from '@craftops/contracts';
 import { createFakeAdapter, createFakeGitHub } from '@craftops/test-fixtures';
 import { createWorkspaceManager } from '@craftops/worker';
 import { createCore } from './index';
@@ -37,13 +38,13 @@ describe('end to end with real git', () => {
         },
       });
       const codex = createFakeAdapter('codex');
-      const workspace = createWorkspaceManager({ rootDir: join(root, 'workspaces'), botPrefix: 'craftops/' });
+      const workspace = createWorkspaceManager({ rootDir: join(root, 'workspaces'), botPrefix: DEFAULT_POLICY.branches.botPrefix });
       const core = createCore({ dbPath: ':memory:', mode: 'live', version: '0.0.0-test', tickMs: 0, reconcileMs: 0, startPaused: false, ports: { github, adapters: { claude, codex }, workspace } });
 
       const [repo] = await core.syncRepos(USER);
       core.patchRepo(repo!.id, { enabled: true, mode: 'draft_pr' }, USER);
       core.updatePolicy({ repoId: null, yaml: 'validation:\n  commands:\n    - { name: smoke, run: \'node -e "process.exit(0)"\' }\n' }, USER);
-      github.addIssue('acme/app', { title: 'Say hello', labels: ['craftops'] });
+      github.addIssue('acme/app', { title: 'Say hello', labels: ['agent'] });
       for (let i = 0; i < 20 && core.snapshot().tasks[0]?.state !== 'waiting_ci'; i++) {
         await core.tick();
         await core.idle();
@@ -52,7 +53,7 @@ describe('end to end with real git', () => {
       const detail = core.taskDetail(core.snapshot().tasks[0]!.id)!;
       const { task } = detail;
       const head = task.headSha!;
-      expect(task).toMatchObject({ state: 'waiting_ci', branch: 'craftops/issue-1-say-hello', reviewedSha: head, validatedSha: head, reviewVerdict: 'approve' });
+      expect(task).toMatchObject({ state: 'waiting_ci', branch: 'agent/issue-1-say-hello', reviewedSha: head, validatedSha: head, reviewVerdict: 'approve' });
       expect(detail.changedFiles).toEqual([{ path: 'src/issue-1/hello.txt', status: 'added', additions: 1, deletions: 0 }]);
       expect(detail.diff).toContain('+hello from the agent');
       expect(detail.checks).toEqual([expect.objectContaining({ name: 'smoke', status: 'passed', sha: head, source: 'local' })]);

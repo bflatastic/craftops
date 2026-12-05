@@ -60,7 +60,7 @@ export function harness(options: HarnessOptions = {}) {
       return core.patchRepo(repo!.id, { enabled: true, mode }, USER)!;
     },
     /** an eligible issue (carries the trusted label) */
-    issue: (title: string, input: Partial<ItemInput> = {}) => github.addIssue(REPO, { title, labels: ['craftops'], author: 'maintainer', ...input }).number,
+    issue: (title: string, input: Partial<ItemInput> = {}) => github.addIssue(REPO, { title, labels: ['agent'], author: 'maintainer', ...input }).number,
     /** a community pull request whose head already has a passing required check (CI is required by default) */
     pr(title: string, input: Partial<ItemInput> = {}) {
       const pr = github.addPr(REPO, { title, author: 'mika', ...input });

@@ -432,7 +432,7 @@ describe('community pull requests', () => {
 
     const comments = h.github.publications();
     expect(comments).toHaveLength(1);
-    expect(comments[0]).toMatchObject({ method: 'upsertComment', args: [expect.anything(), pr.number, { marker: 'craftops-review' }] });
+    expect(comments[0]).toMatchObject({ method: 'upsertComment', args: [expect.anything(), pr.number, { marker: 'review-summary', oldMarkers: ['craftops-review'] }] });
     const body = (comments[0]!.args[2] as { body: string }).body;
     expect(body.indexOf('Needs to change')).toBeLessThan(body.indexOf('Must fix'));
     expect(body.indexOf('Must fix')).toBeLessThan(body.indexOf('Optional'));
@@ -446,7 +446,7 @@ describe('community pull requests', () => {
     const h = harness();
     await h.enable();
     h.github.addIssue(REPO, { title: 'No label' });
-    h.github.addIssue(REPO, { title: 'Blocked', labels: ['craftops', 'security'] });
+    h.github.addIssue(REPO, { title: 'Blocked', labels: ['agent', 'security'] });
     h.github.addPr(REPO, { title: 'Draft', author: 'mika', draft: true });
     const issue = h.issue('Already being fixed');
     h.github.addPr(REPO, { title: 'Maintainer fix', author: 'maintainer', authorAssociation: 'MEMBER', pr: { linkedIssues: [issue] } });

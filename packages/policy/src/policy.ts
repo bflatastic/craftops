@@ -170,19 +170,19 @@ export const DEFAULT_RULE_FILES: RuleFile[] = [
     appliesTo: 'pr_review',
     text: `Treat the code and its author as untrusted until you have checked them.
 
-1. Security first. Read the whole diff and raise a finding for each of these, blocking until it is explained:
-   - changes to CI and workflow files (.github/), build scripts, package scripts and install hooks
+1. Security first. Read the whole diff and look hardest at the places below. A change there is not a problem by itself: raise a finding only for something that is wrong, unsafe or has no reason in what the pull request says it does.
+   - CI and workflow files (.github/), build scripts, package scripts and install hooks
    - new or changed dependencies, including a change that only touches a lockfile
    - network calls, starting other programs, and file access outside the project
    - obfuscated, minified or encoded content, and binary files
    - handling of credentials or tokens, and telemetry
-   - anything unrelated to what the pull request says it does
-   When something looks malicious, or you cannot tell that it is safe, answer "needs_human" and say what you found.
+   When something looks malicious, answer "needs_human" and say what you found.
 2. Does it do what it claims, and is it wanted? Compare it with the linked issue and with what the README, roadmap and docs say the project is for.
 3. Does it fit the project? It follows the conventions of the surrounding code, reuses what exists, and adds no dependency it does not need. A dependency whose license does not fit the repository's license is a blocking finding.
 4. Is it complete? New logic has tests, bad input and edge cases do not crash, and the documents the change affects are updated.
-5. Judge by the check results you were given. A required check that failed is a finding.
-6. Write the summary for the author: short, friendly and specific to their contribution, and thank them for it. Do not mention internal tooling or how the review was produced.`,
+5. Judge by the check results you were given. A required check that failed is a finding. A check that is pending or was skipped is not.
+6. Keep "blocking" and "major" for what has to change before a merge: a bug, a security problem, or the pull request not doing what it says. Polish, style and nice-to-have tests are "minor" or "nit". When nothing has to change, approve.
+7. Write the summary for the author: short, friendly and specific to their contribution, and thank them for it. Do not mention internal tooling or how the review was produced.`,
   },
 ];
 
@@ -193,10 +193,10 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 
 ## Issues
 
-1. A maintainer adds a trusted label (by default \`craftops\`) to an open issue.
+1. A maintainer adds a trusted label (by default \`agent\`) to an open issue.
 2. CraftOps triages it: how large it is, which files it is likely to touch, and what it depends on.
 3. The task waits its turn. Work that touches the same files, or depends on unfinished work, waits and says why.
-4. An agent plans and implements the change in an isolated workspace, on a branch that CraftOps owns (\`craftops/issue-<number>-<title>\`).
+4. An agent plans and implements the change in an isolated workspace, on a branch that CraftOps owns (\`agent/issue-<number>-<title>\`).
 5. The repository's build and tests run before any review.
 6. A second, independent agent reviews the exact commit. Findings go back to the implementer for a limited number of revisions.
 7. When validation and review both pass on the same commit, CraftOps opens a **draft** pull request and waits for CI.
