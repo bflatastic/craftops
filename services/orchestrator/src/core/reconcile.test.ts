@@ -127,7 +127,7 @@ describe("commits someone else pushes to the bot's branch (H3)", () => {
     expect(runs.filter((r) => r.role === 'review' && r.sha === second)).toHaveLength(1);
     expect(h.workspace.validations).toEqual([]);
     expect(h.workspace.pushes.map((p) => p.sha)).toEqual([first]);
-    expect(h.github.publications().map((c) => c.method)).toEqual(['createDraftPr']);
+    expect(h.github.publications().map((c) => c.method)).toEqual(['createDraftPr', 'markReadyForReview']);
     await h.core.stop();
   });
 

@@ -19,7 +19,7 @@ export default function WelcomeScreen() {
           </T>
           <T color="textMuted">See what your agents are doing, what is waiting on you, and pause or resume the work — from your own CraftOps server.</T>
           <T variant="secondary" color="textMuted">
-            CraftOps opens draft pull requests. Merging always stays with you, on GitHub.
+            CraftOps opens pull requests. Merging stays with you, on GitHub, unless the server’s rules let CraftOps merge its own.
           </T>
           {notice ? (
             <Note tone="warning" icon="warning">

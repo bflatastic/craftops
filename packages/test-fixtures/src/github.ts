@@ -59,7 +59,7 @@ interface RepoState {
   comments: Map<string, string>;
 }
 
-const PUBLISHING: ReadonlyArray<keyof GitHubPort> = ['createDraftPr', 'upsertComment', 'mergePullRequest'];
+const PUBLISHING: ReadonlyArray<keyof GitHubPort> = ['createDraftPr', 'markReadyForReview', 'upsertComment', 'mergePullRequest'];
 
 export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
   const now = seed.now ?? Date.now;
@@ -138,6 +138,9 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
         pr: { headRef: input.head, headSha: r.heads.get(input.head) ?? '', baseRef: input.base, linkedIssues },
       });
       return { number: pr.number, url: pr.url };
+    },
+    async markReadyForReview(repo, number) {
+      get(repo, number).draft = false;
     },
     async mergePullRequest(repo, number, sha) {
       // as GitHub does when the head moved after the caller looked

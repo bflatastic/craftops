@@ -43,7 +43,8 @@ discovered → triaged → queued → planning → implementing → validating �
 4. **Validate.** Your lint / typecheck / test / build commands run before any review tokens are spent.
 5. **Review.** A different provider (Codex) reviews the actual diff and the check evidence — not the implementer's summary.
 6. **Publish.** If the gate passes, the service pushes the bot branch and opens a draft PR. Otherwise the task is parked with the reasons.
-7. **You merge.** CraftOps observes the merge and marks the task completed.
+7. **Ready for review.** Once CI passed (when required), CraftOps takes the pull request out of draft.
+8. **You merge.** CraftOps observes the merge and marks the task completed. With `publishing.autoMerge` turned on, CraftOps merges its own pull request itself.
 
 Community pull requests are reviewed read-only: their code is not executed on the host, their branches are never written to, and feedback distinguishes blocking issues from suggestions. A new push invalidates the stored review.
 

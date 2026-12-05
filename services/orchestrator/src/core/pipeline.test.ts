@@ -71,7 +71,7 @@ describe('issue → draft PR pipeline', () => {
     expect(h.workspace.removed).toEqual([task.id]);
 
     // merging by itself is off by default: the core never asked GitHub to merge, nor called anything beyond its narrow surface
-    const allowed: Array<keyof GitHubPort> = ['botLogin', 'listRepos', 'listWorkItems', 'getWorkItem', 'getChecks', 'getPullRequestDiff', 'isBranchProtected', 'gitAccess', 'findOpenPrByHead', 'createDraftPr', 'upsertComment'];
+    const allowed: Array<keyof GitHubPort> = ['botLogin', 'listRepos', 'listWorkItems', 'getWorkItem', 'getChecks', 'getPullRequestDiff', 'isBranchProtected', 'gitAccess', 'findOpenPrByHead', 'createDraftPr', 'markReadyForReview', 'upsertComment'];
     expect([...new Set(h.github.calls.map((c) => c.method))].filter((m) => !allowed.includes(m))).toEqual([]);
     expect(h.github.calls.some((c) => /merge/i.test(c.method))).toBe(false);
     await h.core.stop();
@@ -180,6 +180,57 @@ describe('issue → draft PR pipeline', () => {
     // an answer that does not match the schema is a failed attempt, retried after a backoff
     expect(h.task(3)).toMatchObject({ state: 'implementing', attempts: 1 });
     expect(h.detail(3).runs[0]).toMatchObject({ status: 'failed', failureClass: 'invalid_output' });
+    await h.core.stop();
+  });
+});
+
+describe('leaving draft', () => {
+  const marked = (h: ReturnType<typeof harness>) => h.github.calls.filter((c) => c.method === 'markReadyForReview').map((c) => c.args[1]);
+
+  it('marks its own pull request ready for review once it is ready for merge, once, and never a contributor pull request', async () => {
+    const h = harness();
+    await h.enable();
+    const number = h.issue('Add a zoom reset shortcut');
+    const community = h.pr('Fix ruler labels', { draft: false });
+    await h.settle();
+    const { prNumber, headSha } = h.task(number);
+    // still waiting for CI: it stays a draft
+    expect(h.github.item(REPO, prNumber!).draft).toBe(true);
+    expect(marked(h)).toEqual([]);
+
+    h.github.setChecks(REPO, headSha!, [{ name: 'build' }]);
+    await h.settle();
+    await h.round();
+    expect(h.task(number).state).toBe('ready_for_merge');
+    expect(h.task(community.number, 'pr_review').state).toBe('ready_for_merge');
+    expect(marked(h)).toEqual([prNumber]);
+    expect(h.github.item(REPO, prNumber!).draft).toBe(false);
+    expect(h.detail(number).timeline.map((e) => e.type)).toContain('publication.ready');
+    await h.core.stop();
+  });
+
+  it('says once when GitHub refuses, and tries again after a passing failure', async () => {
+    const h = harness();
+    await h.enable();
+    let failure: Error | null = Object.assign(new Error('socket hang up'), { status: 502 });
+    h.github.intercept.markReadyForReview = (phase) => {
+      if (phase === 'before' && failure) throw failure;
+    };
+    const number = h.issue('Add a zoom reset shortcut');
+    await h.settle();
+    h.github.setChecks(REPO, h.task(number).headSha!, [{ name: 'build' }]);
+    await h.settle();
+    await h.round();
+    // a passing failure is tried again on every pass
+    expect(marked(h).length).toBeGreaterThan(1);
+
+    failure = Object.assign(new Error('Resource not accessible'), { status: 403 });
+    await h.round();
+    const asked = marked(h).length;
+    await h.round();
+    expect(marked(h)).toHaveLength(asked);
+    expect(h.task(number).state).toBe('ready_for_merge');
+    expect(h.detail(number).timeline.filter((e) => e.type === 'publication.denied').map((e) => e.message)).toEqual([`Pull request #${h.task(number).prNumber} could not be marked ready for review (Resource not accessible). Do it on GitHub.`]);
     await h.core.stop();
   });
 });

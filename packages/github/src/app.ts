@@ -187,6 +187,11 @@ function createPort(identity: Identity): GitHubPort {
   const withPull = async (gh: Octokit, at: RepoParams, repo: RepoRef, issue: Issue) =>
     toWorkItem(repo, issue, issue.pull_request ? (await gh.rest.pulls.get({ ...at, pull_number: issue.number })).data : null);
 
+  /** Only the GraphQL API can take a pull request out of draft. */
+  const undraft = async (gh: Octokit, pr: Pick<Pull, 'draft' | 'node_id'>) => {
+    if (pr.draft) await gh.graphql('mutation ($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }', { id: pr.node_id });
+  };
+
   /** Status-check contexts the branch requires, from classic protection and from rulesets. */
   const requiredContexts = async (gh: Octokit, at: RepoParams, branch: string) => {
     const sources = await Promise.all([
@@ -260,11 +265,16 @@ function createPort(identity: Identity): GitHubPort {
       return { url: data.clone_url, authHeader: `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}` };
     },
 
+    async markReadyForReview(repo, number) {
+      const { gh, at } = await on(repo);
+      await undraft(gh, (await gh.rest.pulls.get({ ...at, pull_number: number })).data);
+    },
+
     async mergePullRequest(repo, number, sha) {
       const { gh, at } = await on(repo);
       const [{ data: pr }, { data: settings }] = await Promise.all([gh.rest.pulls.get({ ...at, pull_number: number }), gh.rest.repos.get(at)]);
-      // a draft cannot be merged, and only the GraphQL API can mark it ready
-      if (pr.draft) await gh.graphql('mutation ($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }', { id: pr.node_id });
+      // a draft cannot be merged
+      await undraft(gh, pr);
       // the first method the repository allows; `sha` makes GitHub refuse when the head is no longer the reviewed commit
       const merge_method = settings.allow_squash_merge !== false ? 'squash' : settings.allow_merge_commit !== false ? 'merge' : 'rebase';
       await gh.rest.pulls.merge({ ...at, pull_number: number, sha, merge_method });

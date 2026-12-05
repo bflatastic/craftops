@@ -500,7 +500,7 @@ export function TaskDetail({ id, expanded, onToggleExpand, onClose }: { id: stri
           <span>{repoNames.get(task.repoId) ?? task.repoId}</span>
           <span>{task.kind === 'pr_review' ? 'PR review' : 'Issue'}</span>
           <ExternalLink url={task.url}>{task.kind === 'pr_review' ? 'Pull request' : 'Issue'} on GitHub</ExternalLink>
-          {task.prUrl && task.prUrl !== task.url && <ExternalLink url={task.prUrl}>Draft PR #{task.prNumber}</ExternalLink>}
+          {task.prUrl && task.prUrl !== task.url && <ExternalLink url={task.prUrl}>Pull request #{task.prNumber}</ExternalLink>}
         </div>
         {task.stateReason && <p className={cn('break-words', needsAttention ? 'text-warning' : 'text-muted')}>{task.stateReason}</p>}
         {task.state === 'ready_for_merge' && task.prUrl && (

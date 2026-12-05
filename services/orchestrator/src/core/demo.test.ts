@@ -85,7 +85,7 @@ describe('demo mode', () => {
     expect(['ready_for_merge', 'changes_requested']).toContain(pr.state);
     // only bot branches were pushed, each exactly as reviewed; one draft PR per issue; the contributor PR was never written to
     expect(d.ports.workspace.pushes.every((p) => p.branch.startsWith('craftops/'))).toBe(true);
-    expect(d.ports.github.publications().map((c) => c.method)).toEqual(['createDraftPr', 'createDraftPr', 'createDraftPr', 'createDraftPr']);
+    expect(d.ports.github.publications().map((c) => c.method).filter((method) => method !== 'markReadyForReview')).toEqual(['createDraftPr', 'createDraftPr', 'createDraftPr', 'createDraftPr']);
     expect(d.ports.workspace.validations.every((v) => v.runner === 'host')).toBe(true);
     expect(logs.some((line) => line.startsWith('Editing src/area-2/export.ts'))).toBe(true);
     expect(d.core.events({ level: 'error', limit: 10 })).toEqual([]);
