@@ -7,7 +7,7 @@
 
 eligibility:
   # Issues are only picked up when a maintainer applies one of these labels.
-  trustedLabels: [craftops]
+  trustedLabels: [agent]
   blockedLabels: [wontfix, needs-discussion, security, needs-design]
 
 validation:
@@ -24,7 +24,7 @@ validation:
 
 branches:
   protected: [main, "release/*"]
-  botPrefix: craftops/
+  botPrefix: agent/
 
 paths:
   # A change touching these is parked for a human instead of published.

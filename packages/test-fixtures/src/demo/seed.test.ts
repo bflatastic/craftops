@@ -179,7 +179,7 @@ describe('buildDemoSeed', () => {
       }
       expect(t.contributorOwned).toBe(false);
       expect(t.scope.length > 0, `${t.id}: scope`).toBe(path.includes('triaged'));
-      expect(t.branch?.startsWith('craftops/') ?? false, `${t.id}: branch`).toBe(path.includes('implementing'));
+      expect(t.branch?.startsWith('agent/') ?? false, `${t.id}: branch`).toBe(path.includes('implementing'));
       // claimed at planning; released when the task leaves the pipeline (same rule as the store)
       const claimed = path.reduce((held, state) => state === 'planning' || (held && !(isTerminal(state) || state === 'blocked' || state === 'failed')), false);
       expect(locks.filter((l) => l.taskId === t.id), t.id).toEqual(claimed ? [{ taskId: t.id, repoId: t.repoId, paths: t.scope }] : []);
@@ -345,7 +345,7 @@ describe('buildDemoSeed', () => {
     expect(dirOf(fresh[0]!)).not.toBe(dirOf(fresh[1]!));
     expect(fresh.slice(0, 2).filter((w) => held.some((p) => w.changedFiles.some((f) => f.path.startsWith(p))))).toEqual([]);
     expect(fresh[2]!.changedFiles.every((f) => f.path.startsWith('src/canvas/'))).toBe(true);
-    expect(fresh.filter((w) => w.item.kind === 'issue').every((w) => w.item.labels.includes('craftops'))).toBe(true);
+    expect(fresh.filter((w) => w.item.kind === 'issue').every((w) => w.item.labels.includes('agent'))).toBe(true);
 
     const target = (kind: string) => incoming.flatMap((s) => (s.kind === kind && 'number' in s ? itemsAt(s.repoId, s.number) : []));
     const itemsAt = (repoId: string, number: number) => [...workItems, ...fresh].filter((w) => w.repoId === repoId && w.item.number === number);

@@ -159,7 +159,7 @@ function appIdentity(config: GitHubAppConfig): Identity {
 
 /**
  * The person signed in on this computer (the token of `gh auth token`). CraftOps then acts as that person:
- * GitHub no longer limits it to chosen repositories or to `craftops/*` branches, only CraftOps's own gate does.
+ * GitHub no longer limits it to chosen repositories or to `agent/*` branches, only CraftOps's own gate does.
  */
 function userIdentity(config: GitHubUserConfig): Identity {
   const gh = new (clientFor(config))({ auth: config.token });
@@ -224,7 +224,7 @@ function createPort(identity: Identity): GitHubPort {
       return issue && withPull(gh, at, repo, issue);
     },
 
-    async getChecks(repo, sha) {
+    async getChecks(repo, sha, baseRef) {
       const { gh, at } = await on(repo);
       const [runs, combined, pulls] = await Promise.all([
         gh.paginate(gh.rest.checks.listForRef, { ...at, ref: sha, per_page: 100 }),
@@ -236,7 +236,8 @@ function createPort(identity: Identity): GitHubPort {
         ...runs.map((run) => ({ name: run.name, status: toCheckStatus(run.status !== 'completed', run.conclusion), url: run.html_url ?? run.details_url ?? null })),
         ...combined.data.statuses.map((status) => ({ name: status.context, status: toCheckStatus(status.state === 'pending', status.state), url: status.target_url ?? null })),
       ];
-      const bases = [...new Set(pulls.map((pull) => pull.base.ref))];
+      // GitHub links a commit to its pull request only inside one repository: for a fork's commit the caller's base branch stands in
+      const bases = pulls.length ? [...new Set(pulls.map((pull) => pull.base.ref))] : baseRef ? [baseRef] : [];
       // shortcut: a required context is matched by name only, compare the reporting app too if look-alike checks ever matter
       const required = new Set(bases.length ? (await Promise.all(bases.map((branch) => requiredContexts(gh, at, branch)))).flat() : [REQUIRED_UNKNOWN_NO_PULL]);
       const names = new Set(reported.map((check) => check.name));
@@ -298,7 +299,8 @@ function createPort(identity: Identity): GitHubPort {
       const tag = `<!-- ${input.marker} -->`;
       const body = input.body.includes(tag) ? input.body : `${input.body}\n\n${tag}`;
       const [bot, comments] = await Promise.all([port.botLogin(), gh.paginate(gh.rest.issues.listComments, { ...at, issue_number: number, per_page: 100 })]);
-      const existing = comments.find((comment) => comment.user?.login === bot && comment.body?.includes(tag));
+      const tags = [tag, ...(input.oldMarkers ?? []).map((marker) => `<!-- ${marker} -->`)];
+      const existing = comments.find((comment) => comment.user?.login === bot && tags.some((known) => comment.body?.includes(known)));
       const { data } = existing
         ? await gh.rest.issues.updateComment({ ...at, comment_id: existing.id, body })
         : await gh.rest.issues.createComment({ ...at, issue_number: number, body, ...SEND_ONCE });

@@ -5,6 +5,17 @@ const TASK_COLUMNS = `
     head_sha TEXT, validated_sha TEXT, reviewed_sha TEXT, review_verdict TEXT, pr_number INTEGER, pr_url TEXT, revision INTEGER NOT NULL,
     attempts INTEGER NOT NULL, usage TEXT NOT NULL, policy_version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, version INTEGER NOT NULL`;
 
+/** SQL for a policy's YAML with the values that named the service replaced, in the forms the editors and a person write them. */
+const unnamedYaml = (column: string): string =>
+  [
+    ["'botPrefix: craftops/'", "'botPrefix: agent/'"],
+    ["'botPrefix: \"craftops/\"'", "'botPrefix: agent/'"],
+    ["'botPrefix: ''craftops/'''", "'botPrefix: agent/'"],
+    ["'    - craftops' || char(10)", "'    - agent' || char(10)"],
+    ["'\\n\\n_Opened as a draft by CraftOps after validation and an independent review._'", "''"],
+    ["'\\n\\n_Opened as a draft by CraftOps. A human must review and merge._'", "''"],
+  ].reduce((sql, [from, to]) => `REPLACE(${sql}, ${from}, ${to})`, column);
+
 /** Append-only (see ../db `migrate`). Column names are the snake_case of the contract field names. */
 export const MIGRATIONS: readonly string[] = [
   `
@@ -86,4 +97,10 @@ export const MIGRATIONS: readonly string[] = [
   `,
   // a repository's rule files, as JSON; versioned with its policy
   `ALTER TABLE policy_versions ADD COLUMN rule_files TEXT NOT NULL DEFAULT '[]';`,
+  // the service stopped naming itself on GitHub: stored policies move to the new branch prefix (the only one accepted),
+  // the new default label, and a pull request text without the name. Old versions too, so restoring one still validates.
+  `
+  UPDATE policy_versions SET yaml = ${unnamedYaml('yaml')}, workflow_md = REPLACE(REPLACE(workflow_md, '\`craftops\`', '\`agent\`'), '\`craftops/issue-', '\`agent/issue-');
+  UPDATE repos SET policy_override = ${unnamedYaml('policy_override')} WHERE policy_override IS NOT NULL;
+  `,
 ];

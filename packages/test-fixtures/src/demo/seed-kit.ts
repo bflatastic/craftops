@@ -346,7 +346,7 @@ export function createKit(now: number) {
         Object.assign(task, { prNumber, prUrl });
         botPr = workItem(repo, prNumber, `${title} (#${number})`, {
           author: DEMO_BOT_LOGIN, association: 'NONE', code: init.code, pr: { headRef: task.branch ?? '', linkedIssues: [number], draft: true },
-          body: `Closes #${number}\n\n${task.plan ?? title}\n\n_Opened as a draft by CraftOps. A human must review and merge._`,
+          body: `Closes #${number}\n\n${task.plan ?? title}`,
         }, iso(cursor));
         botPr.item.pr!.headSha = head();
         seed.workItems.push(botPr);

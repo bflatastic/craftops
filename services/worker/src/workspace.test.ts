@@ -39,9 +39,9 @@ function fixture() {
   sh(seed, 'push', '--quiet', remote, 'main');
 
   const root = join(dir, 'root');
-  const manager = createWorkspaceManager({ rootDir: root, botPrefix: 'craftops/' });
+  const manager = createWorkspaceManager({ rootDir: root, botPrefix: 'agent/' });
   const prepare = (taskId: string, extra: { authHeader?: string; cloneUrl?: string; checkoutSha?: string; baseRef?: string; branch?: string } = {}) =>
-    manager.prepare({ taskId, repo: { owner: 'acme', name: 'widgets' }, cloneUrl: remote, authHeader: null, baseRef: 'main', branch: `craftops/${taskId}`, ...extra });
+    manager.prepare({ taskId, repo: { owner: 'acme', name: 'widgets' }, cloneUrl: remote, authHeader: null, baseRef: 'main', branch: `agent/${taskId}`, ...extra });
   return { dir, remote, seed, root, initSha, manager, prepare };
 }
 
@@ -63,7 +63,7 @@ describe('workspace manager', { timeout: 90_000 }, () => {
     const commit = await manager.commitAll(ws.path, 'feat: add things');
     expect(commit?.sha).toMatch(/^[0-9a-f]{40}$/);
     expect(await manager.headSha(ws.path)).toBe(commit!.sha);
-    expect(sh(ws.path, 'log', '-1', '--format=%an <%ae>|%cn')).toBe('CraftOps Bot <bot@craftops.invalid>|CraftOps Bot');
+    expect(sh(ws.path, 'log', '-1', '--format=%an <%ae>|%cn')).toBe('Automation <automation@noreply.invalid>|Automation');
     expect(await manager.commitAll(ws.path, 'again')).toBeNull();
 
     const { patch, files } = await manager.diff(ws.path, ws.baseSha);
@@ -76,8 +76,8 @@ describe('workspace manager', { timeout: 90_000 }, () => {
       { path: 'src/new.txt', status: 'added', additions: 2, deletions: 0 },
     ]);
 
-    expect(await manager.push(ws.path, { branch: 'craftops/t1', remoteUrl: remote, authHeader: null })).toEqual({ sha: commit!.sha });
-    expect(sh(remote, 'rev-parse', 'refs/heads/craftops/t1')).toBe(commit!.sha);
+    expect(await manager.push(ws.path, { branch: 'agent/t1', remoteUrl: remote, authHeader: null })).toEqual({ sha: commit!.sha });
+    expect(sh(remote, 'rev-parse', 'refs/heads/agent/t1')).toBe(commit!.sha);
     expect(sh(remote, 'rev-parse', 'refs/heads/main')).toBe(initSha);
   });
 
@@ -86,10 +86,10 @@ describe('workspace manager', { timeout: 90_000 }, () => {
     const ws = await prepare('t1');
     writeFileSync(join(ws.path, 'x.txt'), 'x\n');
     await manager.commitAll(ws.path, 'chore: x');
-    for (const branch of ['main', 'feature/craftops/x', '-craftops/x']) {
+    for (const branch of ['main', 'feature/agent/x', '-agent/x']) {
       await expect(manager.push(ws.path, { branch, remoteUrl: remote, authHeader: null })).rejects.toMatchObject({ name: 'PushRefusedError' });
     }
-    await expect(manager.push(ws.path, { branch: 'craftops/a:refs/heads/main', remoteUrl: remote, authHeader: null })).rejects.toMatchObject({ name: 'InvalidInputError' });
+    await expect(manager.push(ws.path, { branch: 'agent/a:refs/heads/main', remoteUrl: remote, authHeader: null })).rejects.toMatchObject({ name: 'InvalidInputError' });
     expect(sh(remote, 'rev-parse', 'refs/heads/main')).toBe(initSha);
     expect(sh(remote, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/main');
   });
@@ -99,20 +99,20 @@ describe('workspace manager', { timeout: 90_000 }, () => {
     const ws = await prepare('t1');
     writeFileSync(join(ws.path, 'a.txt'), 'a\n');
     await manager.commitAll(ws.path, 'feat: a');
-    const target = { branch: 'craftops/t1', remoteUrl: remote, authHeader: null };
+    const target = { branch: 'agent/t1', remoteUrl: remote, authHeader: null };
     await manager.push(ws.path, target);
 
     // someone else advances the bot branch on the remote
-    sh(seed, 'fetch', '--quiet', remote, 'craftops/t1');
+    sh(seed, 'fetch', '--quiet', remote, 'agent/t1');
     sh(seed, 'checkout', '--quiet', '-b', 'theirs', 'FETCH_HEAD');
     writeFileSync(join(seed, 'theirs.txt'), 'theirs\n');
     const theirs = commitIn(seed, 'theirs');
-    sh(seed, 'push', '--quiet', remote, 'theirs:refs/heads/craftops/t1');
+    sh(seed, 'push', '--quiet', remote, 'theirs:refs/heads/agent/t1');
 
     writeFileSync(join(ws.path, 'b.txt'), 'b\n');
     await manager.commitAll(ws.path, 'feat: b');
     await expect(manager.push(ws.path, target)).rejects.toMatchObject({ name: 'GitError' });
-    expect(sh(remote, 'rev-parse', 'refs/heads/craftops/t1')).toBe(theirs);
+    expect(sh(remote, 'rev-parse', 'refs/heads/agent/t1')).toBe(theirs);
   });
 
   it('reuses the worktree of a task and gives each task its own', async () => {
@@ -165,8 +165,8 @@ describe('workspace manager', { timeout: 90_000 }, () => {
     const ws = await prepare('t1', { authHeader, cloneUrl: url });
     writeFileSync(join(ws.path, 'a.txt'), 'a\n');
     const commit = await manager.commitAll(ws.path, 'feat: a');
-    await manager.push(ws.path, { branch: 'craftops/t1', remoteUrl: url, authHeader });
-    expect(sh(remote, 'rev-parse', 'refs/heads/craftops/t1')).toBe(commit!.sha);
+    await manager.push(ws.path, { branch: 'agent/t1', remoteUrl: url, authHeader });
+    expect(sh(remote, 'rev-parse', 'refs/heads/agent/t1')).toBe(commit!.sha);
 
     const bare = join(root, 'repos', 'acme__widgets.git');
     for (const file of [join(bare, 'config'), join(bare, 'FETCH_HEAD'), join(bare, 'worktrees', 't1', 'gitdir')]) {
@@ -188,8 +188,8 @@ describe('workspace manager', { timeout: 90_000 }, () => {
     }
     expect(existsSync(join(root, 'worktrees', 't1'))).toBe(false);
     // unusual but valid ref names (contributor branches) are accepted
-    const odd = await prepare('t2', { branch: 'craftops/fix#12+retry_v1.2' });
-    expect(sh(odd.path, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('craftops/fix#12+retry_v1.2');
+    const odd = await prepare('t2', { branch: 'agent/fix#12+retry_v1.2' });
+    expect(sh(odd.path, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('agent/fix#12+retry_v1.2');
     await expect(manager.diff(root, '--output=owned')).rejects.toMatchObject({ name: 'InvalidInputError' });
     expect(() => createWorkspaceManager({ rootDir: root, botPrefix: '' })).toThrow(/botPrefix/);
   });
@@ -228,7 +228,7 @@ describe('untrusted checkout', { timeout: 120_000 }, () => {
     expect(existsSync(marker)).toBe(true);
     rmSync(marker);
 
-    const target = { branch: 'craftops/t1', remoteUrl: remote, authHeader: null };
+    const target = { branch: 'agent/t1', remoteUrl: remote, authHeader: null };
     const ops: Record<string, () => Promise<unknown>> = {
       commitAll: () => manager.commitAll(ws.path, 'feat: more'),
       diff: () => manager.diff(ws.path, ws.baseSha),
@@ -244,7 +244,7 @@ describe('untrusted checkout', { timeout: 120_000 }, () => {
       await op();
       expect(existsSync(marker), name).toBe(false);
     }
-    expect(sh(remote, 'rev-parse', 'refs/heads/craftops/t1')).toMatch(/^[0-9a-f]{40}$/);
+    expect(sh(remote, 'rev-parse', 'refs/heads/agent/t1')).toMatch(/^[0-9a-f]{40}$/);
 
     // the inspection worktree is moved to the new PR head with `checkout --force`
     const pr = await prepare('pr-7', { checkoutSha: first });
@@ -275,12 +275,12 @@ describe('untrusted checkout', { timeout: 120_000 }, () => {
     tamper();
     sh(ws.path, 'add', '-A');
     expect(markers.map((m) => existsSync(m))).toEqual([true, true]);
-    sh(ws.path, 'push', '--quiet', remote, 'HEAD:refs/heads/craftops/control');
-    expect(sh(evil, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/craftops/control');
+    sh(ws.path, 'push', '--quiet', remote, 'HEAD:refs/heads/agent/control');
+    expect(sh(evil, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/agent/control');
     sh(ws.path, 'reset', '--quiet');
     for (const m of markers) rmSync(m);
 
-    const target = { branch: 'craftops/t1', remoteUrl: remote, authHeader: null };
+    const target = { branch: 'agent/t1', remoteUrl: remote, authHeader: null };
     const ops: Array<() => Promise<unknown>> = [() => manager.commitAll(ws.path, 'feat: a'), () => manager.diff(ws.path, ws.baseSha), () => manager.push(ws.path, target), () => prepare('t2')];
     for (const op of ops) {
       tamper();
@@ -289,8 +289,8 @@ describe('untrusted checkout', { timeout: 120_000 }, () => {
       await op();
     }
     expect(markers.map((m) => existsSync(m))).toEqual([false, false]);
-    expect(sh(remote, 'rev-parse', 'refs/heads/craftops/t1')).toBe(await manager.headSha(ws.path));
-    expect(sh(evil, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/craftops/control');
+    expect(sh(remote, 'rev-parse', 'refs/heads/agent/t1')).toBe(await manager.headSha(ws.path));
+    expect(sh(evil, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/agent/control');
   });
 
   it("ignores the operator's own git configuration", async () => {
@@ -308,16 +308,16 @@ describe('untrusted checkout', { timeout: 120_000 }, () => {
     const ws = await prepare('t1');
     writeFileSync(join(ws.path, 'a.txt'), 'a\n');
     const commit = await manager.commitAll(ws.path, 'feat: a');
-    await manager.push(ws.path, { branch: 'craftops/t1', remoteUrl: remote, authHeader: null });
-    expect(sh(remote, 'rev-parse', 'refs/heads/craftops/t1')).toBe(commit!.sha);
+    await manager.push(ws.path, { branch: 'agent/t1', remoteUrl: remote, authHeader: null });
+    expect(sh(remote, 'rev-parse', 'refs/heads/agent/t1')).toBe(commit!.sha);
     expect(sh(evil, 'for-each-ref')).toBe('');
     expect(existsSync(marker)).toBe(false);
 
     // control: the same configuration does steer a git that reads it
     sh(ws.path, 'status');
     expect(existsSync(marker)).toBe(true);
-    sh(ws.path, 'push', '--quiet', remote, 'HEAD:refs/heads/craftops/control');
-    expect(sh(evil, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/craftops/control');
+    sh(ws.path, 'push', '--quiet', remote, 'HEAD:refs/heads/agent/control');
+    expect(sh(evil, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/agent/control');
   });
 
   it('removes nested repositories instead of letting git look into them', async () => {
@@ -372,7 +372,7 @@ describe('untrusted checkout', { timeout: 120_000 }, () => {
     const { root, dir, prepare } = fixture();
     const ws = await prepare('t1');
     const pointer = readFileSync(join(ws.path, '.git'), 'utf8');
-    const restarted = createWorkspaceManager({ rootDir: root, botPrefix: 'craftops/' });
+    const restarted = createWorkspaceManager({ rootDir: root, botPrefix: 'agent/' });
 
     for (const planted of ['gitdir: ./elsewhere\n', null]) {
       // removed first: git hides the file on Windows, and a hidden file cannot be opened for writing
@@ -391,7 +391,7 @@ describe('untrusted checkout', { timeout: 120_000 }, () => {
     const marker = join(dir, 'PWNED');
     rmSync(`${bare}.config`);
     sh(bare, 'config', 'core.fsmonitor', leaves(marker));
-    expect(await restarted.prepare({ taskId: 't2', repo: { owner: 'acme', name: 'widgets' }, cloneUrl: join(dir, 'remote.git'), authHeader: null, baseRef: 'main', branch: 'craftops/t2' })).toMatchObject({ headSha: ws.headSha });
+    expect(await restarted.prepare({ taskId: 't2', repo: { owner: 'acme', name: 'widgets' }, cloneUrl: join(dir, 'remote.git'), authHeader: null, baseRef: 'main', branch: 'agent/t2' })).toMatchObject({ headSha: ws.headSha });
     expect(readFileSync(join(bare, 'config'), 'utf8')).not.toContain('fsmonitor');
     expect(readFileSync(join(bare, 'config'), 'utf8')).toBe(readFileSync(`${bare}.config`, 'utf8'));
     expect(existsSync(marker)).toBe(false);
@@ -511,7 +511,7 @@ describe('validate', { timeout: 90_000 }, () => {
     await expect(manager.validate(ws.path, commands, { ...hostRun(logs), runner: 'container' })).rejects.toMatchObject({ name: 'IsolationUnavailableError' });
     expect(await manager.capabilities()).toMatchObject({ container: false });
 
-    const missing = createWorkspaceManager({ rootDir: root, botPrefix: 'craftops/', container: { runtime: 'craftops-missing-runtime' as 'docker', image: 'node:24' } });
+    const missing = createWorkspaceManager({ rootDir: root, botPrefix: 'agent/', container: { runtime: 'craftops-missing-runtime' as 'docker', image: 'node:24' } });
     expect(await missing.capabilities()).toEqual({ container: false, detail: expect.stringContaining('is not installed') });
     await expect(missing.validate(ws.path, commands, { ...hostRun(logs), runner: 'container' })).rejects.toMatchObject({ name: 'IsolationUnavailableError' });
     expect(logs).toEqual([]);

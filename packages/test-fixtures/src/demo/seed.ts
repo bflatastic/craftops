@@ -27,7 +27,7 @@ export function buildDemoSeed(now: number): DemoSeed {
 
   /** a FigCraft issue a maintainer labelled for the service */
   const issue = (number: number, title: string, init: Omit<StoryInit, 'author'> & { author?: string }) =>
-    kit.story(fig, 'issue', number, title, { author: 'halcyon-kit', ...init, labels: ['craftops', ...(init.labels ?? [])] });
+    kit.story(fig, 'issue', number, title, { author: 'halcyon-kit', ...init, labels: ['agent', ...(init.labels ?? [])] });
   const pull = (repo: Repo, number: number, title: string, init: StoryInit) => kit.story(repo, 'pr_review', number, title, { ci: ci('passed', CI[0], CI[1]), ...init });
 
   /* ───── two weeks of history ───── */
@@ -457,9 +457,9 @@ export function buildDemoSeed(now: number): DemoSeed {
   event(day(7, 3.2), 'github.webhook', 'Ignored a delivery with an invalid signature', { level: 'warn', actor: GITHUB, data: { reason: 'signature_mismatch' } });
   event(day(6, 17), 'server.paused', 'Automation paused: checking the rules before the weekend', { level: 'warn', actor: YOU, data: { reason: 'checking the rules before the weekend' } });
   event(day(5, 8.5), 'server.resumed', 'Automation resumed', { actor: YOU });
-  event(day(5, 10), 'admission.skipped', 'Skipped issue #119 "Dark mode for the export dialog": Needs a trusted label (craftops) applied by a maintainer', { ...figOnly, data: { number: 119, reason: 'missing_trusted_label' } });
+  event(day(5, 10), 'admission.skipped', 'Skipped issue #119 "Dark mode for the export dialog": Needs a trusted label (agent) applied by a maintainer', { ...figOnly, data: { number: 119, reason: 'missing_trusted_label' } });
   event(day(3, 9.8), 'notification.failed', 'Push notification to "Phone" was rejected: the device token expired', { level: 'error', data: { kind: 'prReady' } });
-  event(ago(44), 'admission.skipped', 'Skipped issue #144 "Support .sketch import": Needs a trusted label (craftops) applied by a maintainer', { ...figOnly, data: { number: 144, reason: 'missing_trusted_label' } });
+  event(ago(44), 'admission.skipped', 'Skipped issue #144 "Support .sketch import": Needs a trusted label (agent) applied by a maintainer', { ...figOnly, data: { number: 144, reason: 'missing_trusted_label' } });
   event(ago(38), 'github.webhook', `check_run.completed "${CI[0]}" on #137 in ${repoSlugOf(fig)}`, { ...figOnly, actor: GITHUB, data: { action: 'completed', number: 137 } });
 
   // the alert is derived from the runs, so the two cannot disagree
@@ -477,7 +477,7 @@ export function buildDemoSeed(now: number): DemoSeed {
   /* ───── what happens on GitHub after the demo starts ───── */
 
   const fresh = (number: number, title: string, init: Omit<StoryInit, 'at' | 'author'> & { author?: string }) =>
-    ({ kind: 'new_item', work: workItem(fig, number, title, { author: 'halcyon-kit', ...init, labels: init.pr ? [] : ['craftops', ...(init.labels ?? [])] }, iso(now)) }) as const;
+    ({ kind: 'new_item', work: workItem(fig, number, title, { author: 'halcyon-kit', ...init, labels: init.pr ? [] : ['agent', ...(init.labels ?? [])] }, iso(now)) }) as const;
   const tickPr = fresh(162, 'Fix off-by-one in ruler tick spacing', {
     author: 'nadir-loop', code: CODE.tickSpacing, ci: ci('passed', CI[0], CI[1]), pr: { headRef: 'fix/ruler-last-tick', fork: true },
     body: 'The last tick of a ruler is missing whenever the visible range ends exactly on a step.',

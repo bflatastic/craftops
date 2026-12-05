@@ -236,6 +236,11 @@ describe('getChecks', () => {
     expect(await requiredWith({ [`GET ${R}/commits/${SHA}/pulls`]: { body: [] } })).toEqual([pending('required checks unknown (no pull request found for this commit)')]);
   });
 
+  it("takes the base branch from the caller for a fork's commit, which GitHub links to no pull request", async () => {
+    const checks = await setup({ ...routes, [`GET ${R}/commits/${SHA}/pulls`]: { body: [] } }).github.getChecks(repo, SHA, 'main');
+    expect(checks.filter((check) => check.required).map((check) => check.name)).toEqual(['build', 'legacy-ci']);
+  });
+
   it('requires nothing when no protection is configured', async () => {
     const notFound: Reply = { status: 404, body: { message: 'Not Found' } };
     expect(await requiredWith({ [BRANCH]: notFound, [RULES]: notFound })).toEqual([]);
@@ -262,11 +267,11 @@ describe('reads', () => {
   it('reports branch protection and fails closed when it cannot be read', async () => {
     const { github } = setup({
       [`GET ${R}/branches/main`]: { body: { name: 'main', protected: true } },
-      [`GET ${R}/branches/craftops/issue-1`]: { body: { name: 'craftops/issue-1', protected: false } },
+      [`GET ${R}/branches/agent/issue-1`]: { body: { name: 'agent/issue-1', protected: false } },
       [`GET ${R}/branches/secret`]: { status: 403, body: { message: 'Resource not accessible by integration' } },
     });
     expect(await github.isBranchProtected(repo, 'main')).toBe(true);
-    expect(await github.isBranchProtected(repo, 'craftops/issue-1')).toBe(false);
+    expect(await github.isBranchProtected(repo, 'agent/issue-1')).toBe(false);
     expect(await github.isBranchProtected(repo, 'does-not-exist')).toBe(false);
     expect(await github.isBranchProtected(repo, 'secret')).toBe(true);
   });
@@ -359,18 +364,18 @@ describe('publication', () => {
 
   it('finds an open PR by head branch', async () => {
     const { github, calls } = setup({
-      [`GET ${R}/pulls`]: ({ url }) => ({ body: url.searchParams.get('head') === 'acme:craftops/issue-1' ? [{ number: 9, html_url: 'https://github.com/acme/widgets/pull/9', head: { sha: SHA } }] : [] }),
+      [`GET ${R}/pulls`]: ({ url }) => ({ body: url.searchParams.get('head') === 'acme:agent/issue-1' ? [{ number: 9, html_url: 'https://github.com/acme/widgets/pull/9', head: { sha: SHA } }] : [] }),
     });
-    expect(await github.findOpenPrByHead(repo, 'craftops/issue-1')).toEqual({ number: 9, url: 'https://github.com/acme/widgets/pull/9', headSha: SHA });
-    expect(await github.findOpenPrByHead(repo, 'craftops/issue-2')).toBeNull();
+    expect(await github.findOpenPrByHead(repo, 'agent/issue-1')).toEqual({ number: 9, url: 'https://github.com/acme/widgets/pull/9', headSha: SHA });
+    expect(await github.findOpenPrByHead(repo, 'agent/issue-2')).toBeNull();
     expect(calls.at(-1)?.url.searchParams.get('state')).toBe('open');
   });
 
   it('always opens pull requests as drafts', async () => {
     const { github, calls } = setup({ [`POST ${R}/pulls`]: { status: 201, body: { number: 9, html_url: 'https://github.com/acme/widgets/pull/9' } } });
-    const input = { head: 'craftops/issue-1', base: 'main', title: 'fix: thing', body: 'Fixes #1', draft: false };
+    const input = { head: 'agent/issue-1', base: 'main', title: 'fix: thing', body: 'Fixes #1', draft: false };
     expect(await github.createDraftPr(repo, input)).toEqual({ number: 9, url: 'https://github.com/acme/widgets/pull/9' });
-    expect(calls.at(-1)?.body).toEqual({ head: 'craftops/issue-1', base: 'main', title: 'fix: thing', body: 'Fixes #1', draft: true });
+    expect(calls.at(-1)?.body).toEqual({ head: 'agent/issue-1', base: 'main', title: 'fix: thing', body: 'Fixes #1', draft: true });
   });
 
   it('creates the marked comment once, then updates it', async () => {
@@ -395,5 +400,10 @@ describe('publication', () => {
     expect(comments.map((comment) => comment.body)).toEqual([`quoting ${tag}`, `second\n\n${tag}`]);
     expect(count(`POST ${R}/issues/9/comments`)).toBe(1);
     expect(count(`PATCH ${R}/issues/comments/2`)).toBe(1);
+
+    // a renamed marker still finds the comment written under the old one, and the old marker goes with the old body
+    expect(await github.upsertComment(repo, 9, { marker: 'review', oldMarkers: ['craftops:review'], body: 'third' })).toEqual(first);
+    expect(comments[1]?.body).toBe('third\n\n<!-- review -->');
+    expect(count(`POST ${R}/issues/9/comments`)).toBe(1);
   });
 });

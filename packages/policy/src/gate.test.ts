@@ -4,14 +4,14 @@ import type { PublicationRequest, Repo, Task } from '@craftops/contracts';
 import { checkPublication } from './index';
 
 const SHA = 'a1b2c3';
-const BRANCH = 'craftops/issue-7-fix-zoom';
+const BRANCH = 'agent/issue-7-fix-zoom';
 
 const repo = (over: Partial<Repo> = {}): Repo => ({
   id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null,
   ...over,
 });
 const task = (over: Partial<Task> = {}): Task => ({
-  id: 't1', repoId: 'r1', kind: 'issue', number: 7, title: 'Fix zoom', url: '', author: 'alice', contributorOwned: false, labels: ['craftops'],
+  id: 't1', repoId: 'r1', kind: 'issue', number: 7, title: 'Fix zoom', url: '', author: 'alice', contributorOwned: false, labels: ['agent'],
   state: 'reviewing', stateReason: null, pausedFrom: null, priority: 2, complexity: 'small', scope: ['src/canvas/'], dependsOn: [], plan: null,
   baseRef: 'main', baseSha: 'base', branch: BRANCH, headSha: SHA, validatedSha: SHA, reviewedSha: SHA, reviewVerdict: 'approve', prNumber: null, prUrl: null,
   revision: 0, attempts: 1, usage: ZERO_USAGE, policyVersion: 1, createdAt: '', updatedAt: '', version: 1,
@@ -56,8 +56,8 @@ describe('checkPublication: branch and draft PR', () => {
     expectDenied(request({ task: task({ reviewVerdict }) }), /has not approved/));
 
   it('denies a bot-prefixed branch matching a protected pattern', () => {
-    const policy = Policy.parse({ branches: { protected: ['main', 'craftops/stable/*'] } });
-    expectDenied(request({ policy, branch: 'craftops/stable/1' }), /"craftops\/stable\/1" is protected/);
+    const policy = Policy.parse({ branches: { protected: ['main', 'agent/stable/*'] } });
+    expectDenied(request({ policy, branch: 'agent/stable/1' }), /"agent\/stable\/1" is protected/);
   });
 
   it('cites the hard rule when asked to publish to the default branch', () => {

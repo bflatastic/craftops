@@ -22,7 +22,7 @@ Native desktop window: `pnpm --filter @craftops/desktop tauri dev` (needs Rust).
 | Policy | Typed YAML, global plus per-repository override, validated server-side, versioned. Fail-closed publication gate, re-checked immediately before each push, PR and comment. |
 | GitHub | The `gh` sign-in (default) or a dedicated GitHub App, through Octokit behind a port whose one merge operation is off unless the rules turn it on. Webhook signature check, reconciliation, required checks and rulesets. |
 | Agents | Claude Agent SDK (implement, triage) and Codex SDK (independent review) behind one adapter interface, with a tool policy, limits and failure classification. |
-| Worker | Isolated worktrees on `craftops/…` branches, hardened host git, validation commands, optional container isolation, secret redaction. |
+| Worker | Isolated worktrees on `agent/…` branches, hardened host git, validation commands, optional container isolation, secret redaction. |
 | HTTP | Fastify REST + WebSocket, device pairing with single-use codes, hashed revocable tokens, roles, rate limiting, TLS or trusted-private-network rule, Expo push notifier. |
 | Desktop | Tauri v2 + React 19 + Base UI + Tailwind. Overview, Tasks (virtualized table and board, saved views, bulk actions), task detail (timeline, live logs, diff, checks, findings), Pull Requests, Agents, Repositories, Activity, Usage, Rules (form and raw YAML), Settings, pairing and setup. Command palette, shortcuts, context menus, tray, notifications, autostart, updater wiring. App-drawn title bar on Windows and Linux (macOS keeps its native one). Figtree, `#5E6AD2` accent, faint top-down lighting, 100–160ms motion. |
 | Mobile | Expo SDK 58, expo-router. Overview, Tasks, Activity, Settings, task detail, pairing, offline snapshot cache, push registration and preferences. |
@@ -79,7 +79,7 @@ A regression introduced by that pass was caught in the demo and fixed: a ready t
 
 ## Security model in one paragraph
 
-The control plane is deterministic code; models never decide what is published. Agents work in an isolated worktree with a filtered environment and a tool policy. Publication goes through one gate that fails closed and can only push `craftops/…` branches and open draft PRs. Community PR code is not executed on the host. Clients hold a revocable per-device token (OS keychain on desktop, SecureStore on iOS); provider and GitHub credentials stay on the server. Details and the list of what is a guard rail rather than a boundary: [security.md](security.md).
+The control plane is deterministic code; models never decide what is published. Agents work in an isolated worktree with a filtered environment and a tool policy. Publication goes through one gate that fails closed and can only push `agent/…` branches and open draft PRs. Community PR code is not executed on the host. Clients hold a revocable per-device token (OS keychain on desktop, SecureStore on iOS); provider and GitHub credentials stay on the server. Details and the list of what is a guard rail rather than a boundary: [security.md](security.md).
 
 ## Known limitations
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Snapshot, TaskDetail, isTerminal } from '@craftops/contracts';
+import { DEFAULT_POLICY, Snapshot, TaskDetail, isTerminal } from '@craftops/contracts';
 import type { Policy } from '@craftops/contracts';
 import { buildDemoSeed, createDemoPorts, tinyDemoSeed } from '@craftops/test-fixtures';
 import type { DemoSeed } from '@craftops/test-fixtures';
@@ -84,7 +84,7 @@ describe('demo mode', () => {
     expect(pr).toMatchObject({ reviewedSha: d.ports.github.item('artcraft-demo/tinycraft', 4).pr!.headSha, contributorOwned: true });
     expect(['ready_for_merge', 'changes_requested']).toContain(pr.state);
     // only bot branches were pushed, each exactly as reviewed; one draft PR per issue; the contributor PR was never written to
-    expect(d.ports.workspace.pushes.every((p) => p.branch.startsWith('craftops/'))).toBe(true);
+    expect(d.ports.workspace.pushes.every((p) => p.branch.startsWith(DEFAULT_POLICY.branches.botPrefix))).toBe(true);
     expect(d.ports.github.publications().map((c) => c.method).filter((method) => method !== 'markReadyForReview')).toEqual(['createDraftPr', 'createDraftPr', 'createDraftPr', 'createDraftPr']);
     expect(d.ports.workspace.validations.every((v) => v.runner === 'host')).toBe(true);
     expect(logs.some((line) => line.startsWith('Editing src/area-2/export.ts'))).toBe(true);

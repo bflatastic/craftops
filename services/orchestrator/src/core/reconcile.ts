@@ -187,7 +187,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
       if (task.state === 'draft_pr') task = store.transition(task.id, requireCi ? 'waiting_ci' : 'ready_for_merge', { reason: requireCi ? 'Waiting for CI' : 'The pull request is ready for a human to review and merge' });
       const sha = task.headSha;
       if (sha === null || (task.state !== 'waiting_ci' && !(requireCi && task.state === 'ready_for_merge'))) continue;
-      engine.settleCi(task.id, sha, requireCi ? cleanCi(await github.getChecks(repo, sha)) : []);
+      engine.settleCi(task.id, sha, requireCi ? cleanCi(await github.getChecks(repo, sha, task.baseRef ?? undefined)) : []);
     }
     // straight after CI was read again: leaving draft and a merge never rest on a check result older than this pass
     for (const task of store.tasksIn(repo.id)) {

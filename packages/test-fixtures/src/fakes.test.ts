@@ -36,21 +36,21 @@ describe('fake GitHub', () => {
     const gh = createFakeGitHub({ repos: [REPO], botLogin: 'bot[bot]' });
     const url = (await gh.gitAccess(REPO)).url;
     expect(url).toBe('https://github.invalid/acme/app.git');
-    expect(await gh.findOpenPrByHead(REPO, 'craftops/x')).toBeNull();
-    gh.recordPush(url, 'craftops/x', 'abc123');
-    const pr = await gh.createDraftPr(REPO, { head: 'craftops/x', base: 'main', title: 'T', body: 'Closes #4' });
-    expect(gh.item(REPO, pr.number)).toMatchObject({ draft: true, author: 'bot[bot]', pr: { headRef: 'craftops/x', headSha: 'abc123', linkedIssues: [4] } });
-    gh.recordPush(url, 'craftops/x', 'def456');
-    expect(await gh.findOpenPrByHead(REPO, 'craftops/x')).toEqual({ number: pr.number, url: pr.url, headSha: 'def456' });
+    expect(await gh.findOpenPrByHead(REPO, 'agent/x')).toBeNull();
+    gh.recordPush(url, 'agent/x', 'abc123');
+    const pr = await gh.createDraftPr(REPO, { head: 'agent/x', base: 'main', title: 'T', body: 'Closes #4' });
+    expect(gh.item(REPO, pr.number)).toMatchObject({ draft: true, author: 'bot[bot]', pr: { headRef: 'agent/x', headSha: 'abc123', linkedIssues: [4] } });
+    gh.recordPush(url, 'agent/x', 'def456');
+    expect(await gh.findOpenPrByHead(REPO, 'agent/x')).toEqual({ number: pr.number, url: pr.url, headSha: 'def456' });
 
     await gh.upsertComment(REPO, pr.number, { marker: 'm', body: 'one' });
     await gh.upsertComment(REPO, pr.number, { marker: 'm', body: 'two' });
     expect(gh.publications().map((c) => c.method)).toEqual(['createDraftPr', 'upsertComment', 'upsertComment']);
     expect(gh.calls.map((c) => c.method)).toEqual(['gitAccess', 'findOpenPrByHead', 'createDraftPr', 'findOpenPrByHead', 'upsertComment', 'upsertComment']);
     expect(await gh.isBranchProtected(REPO, 'main')).toBe(true);
-    expect(await gh.isBranchProtected(REPO, 'craftops/x')).toBe(false);
-    gh.protectBranch(REPO, 'craftops/x');
-    expect(await gh.isBranchProtected(REPO, 'craftops/x')).toBe(true);
+    expect(await gh.isBranchProtected(REPO, 'agent/x')).toBe(false);
+    gh.protectBranch(REPO, 'agent/x');
+    expect(await gh.isBranchProtected(REPO, 'agent/x')).toBe(true);
   });
 
   it('reports CI for pushed commits, plays its timeline, and lets a test break a call', async () => {
@@ -119,7 +119,7 @@ describe('fake adapter', () => {
 describe('fake workspace', () => {
   it('keeps a worktree per task, commits scripted changes and records validations and pushes', async () => {
     const ws = createFakeWorkspace();
-    const input = { taskId: 't1', repo: REPO, cloneUrl: 'u', authHeader: null, baseRef: 'main', branch: 'craftops/issue-3-x' };
+    const input = { taskId: 't1', repo: REPO, cloneUrl: 'u', authHeader: null, baseRef: 'main', branch: 'agent/issue-3-x' };
     const opened = await ws.prepare(input);
     expect(opened.headSha).toBe(opened.baseSha);
     // like git: nothing to commit until something edits the worktree
@@ -232,7 +232,7 @@ describe('fakes work together like the real parts', () => {
 
   it('leaves edits in the worktree only after a run that may write and succeeded', async () => {
     const ws = createFakeWorkspace();
-    const opened = await ws.prepare({ taskId: 't1', repo: REPO, cloneUrl: 'u', authHeader: null, baseRef: 'main', branch: 'craftops/issue-3-x' });
+    const opened = await ws.prepare({ taskId: 't1', repo: REPO, cloneUrl: 'u', authHeader: null, baseRef: 'main', branch: 'agent/issue-3-x' });
     const adapter = createFakeAdapter('mock', { implement: [{ fail: { failureClass: 'timeout' } }, {}] }, ws);
     const run = (over: Partial<AgentRunRequest>) => adapter.run({ ...request('implement'), cwd: opened.path, ...over }, context().ctx);
 

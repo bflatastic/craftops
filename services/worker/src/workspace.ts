@@ -64,7 +64,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   const emptyFile = join(root, 'empty');
   const worktree = (taskId: string) => join(root, 'worktrees', taskId);
   const stateFile = (taskId: string) => join(root, 'state', `${taskId}.json`);
-  const identity = opts.botIdentity ?? { name: 'CraftOps Bot', email: 'bot@craftops.invalid' };
+  const identity = opts.botIdentity ?? { name: 'Automation', email: 'automation@noreply.invalid' };
   const container = opts.container ?? null;
 
   // the checkout is untrusted and the operator's git setup must not leak in: nothing may start a program (hooks, fsmonitor, ssh,

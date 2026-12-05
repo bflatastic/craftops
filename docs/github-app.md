@@ -7,7 +7,7 @@ With no GitHub App configured, live mode uses the account the GitHub CLI is sign
 What this means:
 
 - **CraftOps acts as you.** Its commits, pull requests and comments are authored by your account. Commits carry your GitHub name and your GitHub no-reply address, so no private email ends up in them. If a branch rule requires an approving review, GitHub does not let you approve your own pull request, so someone else has to.
-- **GitHub no longer fences it in.** Your sign-in can reach every repository you can, and push any branch you can. Only CraftOps's own rules keep it to enabled repositories, `craftops/*` branches and draft pull requests. It merges nothing unless you turn on `publishing.autoMerge`, and then only its own reviewed pull requests.
+- **GitHub no longer fences it in.** Your sign-in can reach every repository you can, and push any branch you can. Only CraftOps's own rules keep it to enabled repositories, `agent/*` branches and draft pull requests. It merges nothing unless you turn on `publishing.autoMerge`, and then only its own reviewed pull requests.
 - **No webhooks.** CraftOps checks GitHub on a timer instead, so changes are picked up a little later.
 - CraftOps tells its own pull requests apart from ones you opened by hand by their `craftops/` branch, since both carry your login.
 
@@ -15,7 +15,7 @@ For a shared or unattended server, use a dedicated GitHub App instead: GitHub it
 
 ## Optional: a dedicated GitHub App
 
-The app reads issues, pull requests and CI results, pushes `craftops/*` branches and opens **draft** pull requests. A human reviews and merges.
+The app reads issues, pull requests and CI results, pushes `agent/*` branches and opens **draft** pull requests. A human reviews and merges.
 
 Use a new app for CraftOps only. Do not reuse an app that has other duties.
 
@@ -41,7 +41,7 @@ Repository permissions, and nothing else:
 | Permission | Access | Why |
 |---|---|---|
 | Metadata | Read | mandatory for every app |
-| Contents | Read & write | clone the repository; write is needed only to push `craftops/*` bot branches |
+| Contents | Read & write | clone the repository; write is needed only to push `agent/*` bot branches |
 | Pull requests | Read & write | read PRs and diffs, open draft PRs |
 | Issues | Read & write if review comments are enabled, otherwise Read | read issues; post the single CraftOps comment |
 | Checks | Read | CI check runs |
@@ -49,7 +49,7 @@ Repository permissions, and nothing else:
 
 Leave every other repository permission at **No access**, in particular Administration, Workflows, Actions, Secrets and Environments. Grant no organization or account permissions.
 
-GitHub cannot limit Contents write access to a branch prefix. The `craftops/*` restriction is enforced by CraftOps itself, and the branch protection in section 6 is what stops a write to `main` on the GitHub side.
+GitHub cannot limit Contents write access to a branch prefix. The `agent/*` restriction is enforced by CraftOps itself, and the branch protection in section 6 is what stops a write to `main` on the GitHub side.
 
 ## 3. Webhook events
 

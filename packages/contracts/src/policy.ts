@@ -33,7 +33,7 @@ export const Policy = z.object({
           myPrs: z.boolean().default(true).describe('When reviewing pull requests, also review the ones you opened yourself. Only matters when CraftOps is signed in to GitHub as you.'),
         })
         .prefault({}),
-      trustedLabels: z.array(z.string()).default(['craftops']).describe('Issues are only picked up when they carry one of these labels. GitHub lets only people with triage access apply labels.'),
+      trustedLabels: z.array(z.string()).default(['agent']).describe('Issues are only picked up when they carry one of these labels. GitHub lets only people with triage access apply labels.'),
       blockedLabels: z.array(z.string()).default(['wontfix', 'needs-discussion', 'security']).describe('Work carrying any of these labels is never picked up.'),
       prioritizeCommunityPrs: z.boolean().default(true).describe('Review contributor pull requests before starting new issue work of the same priority.'),
       priorityLabels: z.record(z.string(), z.number().int().min(0).max(3)).default({ 'priority: urgent': 0, 'priority: high': 1, 'priority: low': 3 }).describe('Label → priority (0 urgent … 3 low). Unlabelled work is Medium.'),
@@ -60,7 +60,7 @@ export const Policy = z.object({
   branches: z
     .object({
       protected: z.array(z.string()).default(['main', 'master', 'release/*']).describe('Branches the service can never push to. The repository default branch is always protected.'),
-      botPrefix: z.string().default('craftops/').describe('Prefix for branches the service owns. It only ever pushes to branches with this prefix.'),
+      botPrefix: z.string().default('agent/').describe('Prefix for branches the service owns. It only ever pushes to branches with this prefix.'),
     })
     .prefault({}),
   paths: z
@@ -108,7 +108,7 @@ export const Policy = z.object({
     .object({
       commitFormat: z.string().default('{type}: {summary} (#{issue})').describe('Commit message template.'),
       prTitle: z.string().default('{summary} (#{issue})').describe('Draft PR title template.'),
-      prBodyTemplate: z.string().default('Closes #{issue}\n\n{summary}\n\n## Validation\n{validation}\n\n## Review\n{review}\n\n_Opened as a draft by CraftOps after validation and an independent review._').describe('Draft PR body template.'),
+      prBodyTemplate: z.string().default('Closes #{issue}\n\n{summary}\n\n## Validation\n{validation}\n\n## Review\n{review}').describe('Draft PR body template.'),
       autoMerge: z
         .boolean()
         .default(false)
