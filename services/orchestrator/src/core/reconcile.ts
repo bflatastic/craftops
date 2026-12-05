@@ -21,7 +21,7 @@ const login = (name: string) => name.replace(/\[bot\]$/i, '').toLowerCase();
 const sameLabels = (a: string[], b: string[]) => a.length === b.length && a.every((label) => b.includes(label));
 
 /** Deterministic reconciliation with GitHub: no model is involved in anything here. */
-export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | 'settleCi'>) {
+export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | 'settleCi' | 'autoMerge'>) {
   const { store } = ctx;
   const { github } = ctx.ports;
   let lastRun = -Infinity;
@@ -189,6 +189,8 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
       if (sha === null || (task.state !== 'waiting_ci' && !(requireCi && task.state === 'ready_for_merge'))) continue;
       engine.settleCi(task.id, sha, requireCi ? cleanCi(await github.getChecks(repo, sha)) : []);
     }
+    // straight after CI was read again: a merge never rests on a check result older than this pass
+    for (const task of store.tasksIn(repo.id)) if (task.state === 'ready_for_merge') await engine.autoMerge(task.id);
   }
 
   async function reconcileRepo(repo: Repo): Promise<void> {

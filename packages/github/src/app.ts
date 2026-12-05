@@ -260,6 +260,16 @@ function createPort(identity: Identity): GitHubPort {
       return { url: data.clone_url, authHeader: `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}` };
     },
 
+    async mergePullRequest(repo, number, sha) {
+      const { gh, at } = await on(repo);
+      const [{ data: pr }, { data: settings }] = await Promise.all([gh.rest.pulls.get({ ...at, pull_number: number }), gh.rest.repos.get(at)]);
+      // a draft cannot be merged, and only the GraphQL API can mark it ready
+      if (pr.draft) await gh.graphql('mutation ($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }', { id: pr.node_id });
+      // the first method the repository allows; `sha` makes GitHub refuse when the head is no longer the reviewed commit
+      const merge_method = settings.allow_squash_merge !== false ? 'squash' : settings.allow_merge_commit !== false ? 'merge' : 'rebase';
+      await gh.rest.pulls.merge({ ...at, pull_number: number, sha, merge_method });
+    },
+
     async findOpenPrByHead(repo, headBranch) {
       const { gh, at } = await on(repo);
       const { data } = await gh.rest.pulls.list({ ...at, state: 'open', head: `${repo.owner}:${headBranch}`, per_page: 1 });

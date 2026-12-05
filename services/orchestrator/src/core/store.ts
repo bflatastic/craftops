@@ -89,7 +89,7 @@ export interface TransitionInput {
  * covered_by: number of the maintainer PR this task was set aside for.
  * foreign_head: a commit on the bot's branch that CraftOps did not make; it is inspected read-only, never built on.
  */
-export type TaskNote = 'item_closed' | 'covered_by' | 'foreign_head';
+export type TaskNote = 'item_closed' | 'covered_by' | 'foreign_head' | 'merge_refused';
 
 export type Store = ReturnType<typeof createStore>;
 

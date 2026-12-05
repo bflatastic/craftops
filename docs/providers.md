@@ -113,7 +113,7 @@ that talks to a remote, `gh`, `curl`, `wget`, `ssh`, `scp`, `nc`, `sudo`, packag
 workspace, and writing a `.git` entry at any depth (`Write`, `Edit`, and any Bash command that names one).
 It is a deny list over command text: a strong guard rail, not a sandbox. Code from people you do not trust belongs
 in the container runner (see the validation settings), and nothing an agent produces is published without the
-publication gate and a human merge.
+publication gate and a merge (by a human, unless `publishing.autoMerge` is on).
 
 The service does not rely on that guard rail for its own git commands. They never look for a repository inside the
 checkout: git is pointed at the service's own mirror outside the worktree, with hooks, fsmonitor, ssh, `ext::`

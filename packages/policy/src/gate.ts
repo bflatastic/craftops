@@ -3,7 +3,8 @@ import { isBotBranch, isProtectedBranch, matchesAny } from './rules';
 
 /**
  * The only decision point for anything that leaves the service. Fails closed: every rule must hold,
- * and an operation it does not know (there is no "merge") is denied.
+ * and an operation it does not know is denied. A merge needs everything a draft needs, the rules switched on, and
+ * always an approving review of that exact commit.
  */
 export function checkPublication(req: PublicationRequest): GateResult {
   const { repo, policy, operation, branch, base, task } = req;
@@ -21,8 +22,13 @@ export function checkPublication(req: PublicationRequest): GateResult {
   if (operation === 'comment') {
     need(policy.publishing.postReviewComments, 'Posting review comments is turned off in the rules.');
     need(reviewed, STALE_REVIEW);
-  } else if (operation === 'push_branch' || operation === 'create_draft_pr') {
-    need(task.kind === 'issue' && !task.contributorOwned, "This task reviews a contributor's pull request: CraftOps never writes to a contributor's branch (hard rule).");
+  } else if (operation === 'push_branch' || operation === 'create_draft_pr' || operation === 'merge') {
+    const merge = operation === 'merge';
+    if (merge) need(policy.publishing.autoMerge, 'Merging by itself is turned off in the rules (publishing.autoMerge).');
+    need(
+      task.kind === 'issue' && !task.contributorOwned,
+      merge ? "CraftOps never merges a contributor's pull request (hard rule)." : "This task reviews a contributor's pull request: CraftOps never writes to a contributor's branch (hard rule).",
+    );
     if (branch === null) reasons.push('There is no branch to publish.');
     else {
       need(isBotBranch(branch, policy), `Branch "${branch}" is not a CraftOps branch: it must start with "${policy.branches.botPrefix}".`);
@@ -36,12 +42,12 @@ export function checkPublication(req: PublicationRequest): GateResult {
     for (const file of req.changedFiles) need(!matchesAny(file, policy.paths.restricted), `Change touches restricted path "${file}" — needs human review.`);
     need(req.requiredChecksPassed, 'Required validation checks have not passed.');
     need(task.headSha !== null && task.validatedSha === task.headSha, 'Validation evidence is missing or was produced on an older commit.');
-    if (policy.review.required) {
+    if (policy.review.required || merge) {
       need(reviewed, STALE_REVIEW);
       need(task.reviewVerdict === 'approve', 'The review has not approved this change.');
     }
   } else {
-    reasons.push(`"${String(operation)}" is not something CraftOps publishes. It never merges (hard rule).`);
+    reasons.push(`"${String(operation)}" is not something CraftOps publishes.`);
   }
   return { allowed: reasons.length === 0, reasons };
 }

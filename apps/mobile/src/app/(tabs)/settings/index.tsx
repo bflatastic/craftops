@@ -169,7 +169,7 @@ export default function SettingsScreen() {
       <SectionHeader title="About" />
       <Field label="App version" value={Constants.expoConfig?.version ?? 'Unknown'} />
       <View style={styles.block}>
-        <Note>CraftOps opens draft pull requests. Only a person can merge them, on GitHub — nothing in this app can.</Note>
+        <Note>CraftOps opens draft pull requests. A person merges them on GitHub, unless the server’s rules let CraftOps merge its own. Nothing in this app can merge.</Note>
       </View>
     </ScrollView>
   );

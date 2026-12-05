@@ -494,6 +494,44 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     }
   }
 
+  /**
+   * Merges the bot's own pull request when the rules ask for it (`publishing.autoMerge`), at exactly the commit that is
+   * ready: GitHub refuses if the head moved. The gate decides first. A refusal by the gate or by GitHub (branch rules,
+   * a conflict) is reported once per commit and the pull request is left for a human; anything else is tried again.
+   */
+  async function autoMerge(taskId: string): Promise<void> {
+    const task = store.mustTask(taskId);
+    const { headSha: head, prNumber } = task;
+    const repo = repoOf(task);
+    const policy = ctx.policy(repo.id);
+    if (task.state !== 'ready_for_merge' || task.kind !== 'issue' || prNumber === null || head === null || !policy.publishing.autoMerge) return;
+    if (ctx.paused() || rt.busy.has(taskId) || store.note.get('merge_refused', taskId) === head) return;
+    const leaveToHuman = (why: string, data: Record<string, unknown>) =>
+      store.write(() => {
+        store.note.set('merge_refused', taskId, head);
+        store.event({ type: 'publication.denied', level: 'warn', repoId: repo.id, taskId, message: `Pull request #${prNumber} was not merged: ${why}`, data: { ...data, sha: head, prNumber } });
+        store.updateTask(taskId, { stateReason: `Not merged by CraftOps: ${why} Merge it yourself.` });
+      });
+    const { reasons } = checkPublication(publicationRequest(task, repo, policy, 'merge', false));
+    if (reasons.length) return leaveToHuman(reasons.join(' '), { gate: 'denied', reasons });
+
+    rt.busy.add(taskId);
+    try {
+      await github.mergePullRequest(repo, prNumber, head);
+      store.write(() => {
+        store.event({ type: 'publication.merged', repoId: repo.id, taskId, message: `Merged pull request #${prNumber} for #${task.number} at ${short(head)}`, data: { prNumber, sha: head } });
+        // a crash before this line is repaired by reconciliation, which sees the pull request as merged
+        if (store.task(taskId)?.state === 'ready_for_merge') store.transition(taskId, 'completed', { reason: `Pull request #${prNumber} was merged by CraftOps`, data: { sha: head } });
+      });
+    } catch (error) {
+      const refused = [405, 409, 422].includes((error as { status?: number }).status ?? 0);
+      if (refused) leaveToHuman(`GitHub refused (${errorText(error)}).`, { github: 'refused' });
+      else store.event({ type: 'publication.failed', level: 'warn', repoId: repo.id, taskId, message: `Merging pull request #${prNumber} failed, it is tried again: ${errorText(error)}`, data: { prNumber, sha: head } });
+    } finally {
+      rt.busy.delete(taskId);
+    }
+  }
+
   const stages: Record<AgentRole, (stage: StageContext) => Promise<void>> = { triage, implement, validate, review };
-  return { stages, conclude, reviewDone, settleCi, postReviewComment };
+  return { stages, conclude, reviewDone, settleCi, postReviewComment, autoMerge };
 }

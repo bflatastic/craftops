@@ -77,7 +77,9 @@ describe('parsePolicyYaml', () => {
   });
 
   it('has no setting that could switch a hard rule on', () => {
-    expect(HARD_RULES).toMatchObject({ autoMerge: false, pushToProtectedBranch: false, forcePush: false, writeToContributorBranch: false, workerCanPublish: false, expandRepositoryPermissions: false });
+    // merging by itself is a rule that ships switched off, not a hard rule
+    expect(DEFAULT_POLICY.publishing.autoMerge).toBe(false);
+    expect(HARD_RULES).toMatchObject({ pushToProtectedBranch: false, forcePush: false, writeToContributorBranch: false, workerCanPublish: false, expandRepositoryPermissions: false });
     expect(issuesOf(parsePolicyYaml('autoMerge: true\nforcePush: true\n')).map((i) => i.path)).toEqual(['autoMerge', 'forcePush']);
   });
 });

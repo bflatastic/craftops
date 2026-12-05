@@ -518,6 +518,7 @@ export function createEngine(ctx: Ctx) {
   return {
     schedule, idle, recover, cancelRuns, occupied,
     settleCi: pipeline.settleCi,
+    autoMerge: pipeline.autoMerge,
     /** Posts review comments whose intent was recorded before the process ended. */
     replay(): void {
       for (const pending of store.publications.pending('comment')) track(pipeline.postReviewComment(pending.taskId));

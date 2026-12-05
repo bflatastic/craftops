@@ -32,7 +32,7 @@ function Permission({ name, mode }: { name: string; mode: Repo['mode'] }) {
         <li>run AI agents and validation in isolated workspaces (this spends budget)</li>
         {mode === 'draft_pr' ? <li>push branches that carry the bot prefix and open DRAFT pull requests</li> : <li>report its findings here — it does not push branches or open pull requests</li>}
       </ul>
-      <p>It never merges, never pushes to protected branches and never writes to a contributor’s branch. Only a human merges, on GitHub.</p>
+      <p>It never pushes to protected branches and never writes to a contributor’s branch. A human merges, on GitHub, unless you let CraftOps merge its own pull requests in Rules.</p>
     </div>
   );
 }

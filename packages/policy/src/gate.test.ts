@@ -113,12 +113,30 @@ describe('checkPublication: comment', () => {
   it('denies a comment with no reviewed commit', () => expectDenied(comment({ task: prReview({ headSha: null, reviewedSha: null }) }), /review is missing/));
 });
 
+describe('checkPublication: merge', () => {
+  const merging = Policy.parse({ publishing: { autoMerge: true } });
+  const merge = (over: Partial<PublicationRequest> = {}) => request({ operation: 'merge', policy: merging, ...over });
+
+  it('allows merging its own validated and approved pull request once the rules switch it on', () => expect(checkPublication(merge())).toEqual({ allowed: true, reasons: [] }));
+  it('denies a merge while the option is off (the default)', () => expectDenied(merge({ policy: DEFAULT_POLICY }), /turned off in the rules/));
+  it('denies a merge on a read-only repository', () => expectDenied(merge({ repo: repo({ mode: 'read_only' }) }), /read-only/));
+  it('never merges a contributor pull request', () => expectDenied(merge({ task: prReview({ branch: BRANCH, validatedSha: SHA }) }), /never merges a contributor's pull request \(hard rule\)/));
+  it('denies a merge of a commit that was not validated', () => expectDenied(merge({ task: task({ validatedSha: 'older' }) }), /older commit/));
+  it('denies a merge of a change the review did not approve', () => expectDenied(merge({ task: task({ reviewVerdict: 'request_changes' }) }), /has not approved/));
+  it('needs an approving review of that commit even when drafts do not need one', () => {
+    const noReview = Policy.parse({ publishing: { autoMerge: true }, review: { required: false } });
+    const unreviewed = task({ reviewedSha: null, reviewVerdict: null });
+    expect(checkPublication(request({ policy: noReview, task: unreviewed })).allowed).toBe(true);
+    expect(checkPublication(merge({ policy: noReview, task: unreviewed })).reasons).toEqual(['The review is missing or was made on an older commit.', 'The review has not approved this change.']);
+  });
+});
+
 describe('checkPublication: fail closed', () => {
-  it('has no merge operation', () => {
-    for (const operation of ['merge', 'force_push', 'approve', undefined]) {
+  it('denies every operation it does not know', () => {
+    for (const operation of ['force_push', 'approve', undefined]) {
       const result = checkPublication(request({ operation: operation as PublicationRequest['operation'] }));
       expect(result.allowed).toBe(false);
-      expect(result.reasons.join(' ')).toMatch(/never merges \(hard rule\)/);
+      expect(result.reasons.join(' ')).toMatch(/is not something CraftOps publishes/);
     }
   });
 

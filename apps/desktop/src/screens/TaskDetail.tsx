@@ -505,7 +505,7 @@ export function TaskDetail({ id, expanded, onToggleExpand, onClose }: { id: stri
         {task.stateReason && <p className={cn('break-words', needsAttention ? 'text-warning' : 'text-muted')}>{task.stateReason}</p>}
         {task.state === 'ready_for_merge' && task.prUrl && (
           <div>
-            {/* the app never merges: the human does, on GitHub */}
+            {/* merging happens on GitHub: by the human, or by the server when the rules turn it on */}
             <Button variant="primary" icon={<ExternalIcon size={14} aria-hidden />} onClick={() => openLink(task.prUrl!)}>
               Open on GitHub to merge
             </Button>
