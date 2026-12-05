@@ -109,7 +109,6 @@ export const Policy = z.object({
     .object({
       commitFormat: z.string().default('{type}: {summary} (#{issue})').describe('Commit message template.'),
       prTitle: z.string().default('{summary} (#{issue})').describe('Draft PR title template.'),
-      firstContactNote: z.string().default('').describe('A line added to the posted review of a pull request whose author you have never replied to before, for example an invitation to your community chat. Empty = nothing is added.'),
       prBodyTemplate: z.string().default('Closes #{issue}\n\n{summary}\n\n## Validation\n{validation}\n\n## Review\n{review}').describe('Draft PR body template.'),
       autoMerge: z
         .boolean()
@@ -122,6 +121,7 @@ export const Policy = z.object({
           'Merge a pull request it reviewed (someone else’s) by itself once the review approved that exact commit and, where CI is required, its checks passed. Off = a maintainer merges. Where CI is not required the review alone decides, so leave this off for repositories that take pull requests from strangers. A change to a restricted path is always left to a human.',
         ),
       postReviewComments: z.boolean().default(false).describe('Post review feedback on contributor PRs as a single comment. Off = feedback stays in CraftOps.'),
+      firstContactNote: z.string().default('').describe('A line added to the posted review of a pull request whose author you have never replied to before, for example an invitation to your community chat. Empty = nothing is added.'),
     })
     .prefault({}),
   notifications: z
