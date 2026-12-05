@@ -1,5 +1,5 @@
 import { ApiRequestError } from '@craftops/api-client';
-import { HARD_RULE_ITEMS, RULE_FILE_LIMITS, getAt, humanize, isMap, isPreference, newRuleFile, parseDraft, policySections, ruleFilesHelp, ruleFilesProblem, setAt, structuredYaml, toDraft, toYaml, type FieldDef, type PolicyDocument, type PolicyValidation, type PolicyVersion, type RuleFile } from '@craftops/contracts';
+import { HARD_RULE_ITEMS, RULE_FILE_LIMITS, RULE_FILE_SCOPE_LABELS, getAt, humanize, isMap, isPreference, newRuleFile, parseDraft, policySections, ruleFilesHelp, ruleFilesProblem, setAt, structuredYaml, toDraft, toYaml, type FieldDef, type PolicyDocument, type PolicyValidation, type PolicyVersion, type RuleFile, type RuleFileScope } from '@craftops/contracts';
 import { CircleCheck, CircleX, Info, ShieldCheck, TriangleAlert, X } from 'lucide-react';
 import { memo, useCallback, useMemo, useState } from 'react';
 import { useSession } from '../app/session';
@@ -224,6 +224,7 @@ function History({ repoId, currentVersion, onRestore }: { repoId: string; curren
 /* ───────────── a repository's rule files ───────────── */
 
 type SetRuleFiles = (update: (files: RuleFile[]) => RuleFile[]) => void;
+const SCOPE_OPTIONS = (Object.keys(RULE_FILE_SCOPE_LABELS) as RuleFileScope[]).map((value) => ({ value, label: RULE_FILE_SCOPE_LABELS[value] }));
 
 /** Memoized: typing in one file leaves the others alone (an untouched file keeps its identity). */
 const RuleFileFields = memo(function RuleFileFields({ index, file, onChange }: { index: number; file: RuleFile; onChange: SetRuleFiles }) {
@@ -232,6 +233,7 @@ const RuleFileFields = memo(function RuleFileFields({ index, file, onChange }: {
     <li className="flex max-w-[40rem] flex-col gap-2 py-3">
       <div className="flex items-end gap-2">
         <TextField label="Name" value={file.name} onChange={(name) => edit({ name })} maxLength={RULE_FILE_LIMITS.name} placeholder="For example: Testing" className="flex-1" />
+        <Select label="Applies to" value={file.appliesTo} onChange={(appliesTo) => edit({ appliesTo })} options={SCOPE_OPTIONS} className="w-52" />
         <IconButton label={`Remove ${file.name.trim() || 'this rule file'}`} onClick={() => onChange((files) => files.filter((_, i) => i !== index))}>
           <X size={14} aria-hidden />
         </IconButton>

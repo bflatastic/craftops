@@ -1,5 +1,5 @@
 import { ApiRequestError } from '@craftops/api-client';
-import { HARD_RULE_ITEMS, RULE_FILE_LIMITS, getAt, humanize, isMap, newRuleFile, parseDraft, policySections, ruleFilesHelp, ruleFilesProblem, setAt, structuredYaml, toDraft, type FieldDef, type PolicyDocument, type PolicyIssue, type RuleFile } from '@craftops/contracts';
+import { HARD_RULE_ITEMS, RULE_FILE_LIMITS, RULE_FILE_SCOPE_LABELS, getAt, humanize, isMap, newRuleFile, parseDraft, policySections, ruleFilesHelp, ruleFilesProblem, setAt, structuredYaml, toDraft, type FieldDef, type PolicyDocument, type PolicyIssue, type RuleFile, type RuleFileScope } from '@craftops/contracts';
 import { space } from '@craftops/design-tokens';
 import { useNavigation, usePreventRemove } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
@@ -7,7 +7,7 @@ import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { StatusStrip } from '@/components/StatusStrip';
-import { ActionSheet, Button, Field, Input, ListPlaceholder, NavRow, Note, PickerSheet, Row, SectionHeader, SwitchRow, T, type ChipOption } from '@/components/ui';
+import { ActionSheet, Button, Chips, Field, Input, ListPlaceholder, NavRow, Note, PickerSheet, Row, SectionHeader, SwitchRow, T, type ChipOption } from '@/components/ui';
 import { controlBlock } from '@/lib/actions';
 import { announce } from '@/lib/announce';
 import { confirm, haptic } from '@/lib/perform';
@@ -113,6 +113,7 @@ const Setting = memo(function Setting({ def, value, issue, disabled, onChange, o
 /* ───────────── one rule file of a repository ───────────── */
 
 type SetRuleFiles = (update: (files: RuleFile[]) => RuleFile[]) => void;
+const SCOPE_OPTIONS: ChipOption<RuleFileScope>[] = (Object.keys(RULE_FILE_SCOPE_LABELS) as RuleFileScope[]).map((id) => ({ id, label: RULE_FILE_SCOPE_LABELS[id] }));
 
 /** Memoized: typing in one file leaves the others alone (an untouched file keeps its identity). */
 const RuleFileFields = memo(function RuleFileFields({ index, file, disabled, onChange }: { index: number; file: RuleFile; disabled: boolean; onChange: SetRuleFiles }) {
@@ -121,6 +122,15 @@ const RuleFileFields = memo(function RuleFileFields({ index, file, disabled, onC
   return (
     <View style={[styles.field, styles.file, { borderBottomColor: c.border }]}>
       <Input label="Name" value={file.name} onChangeText={(name) => edit({ name })} editable={!disabled} maxLength={RULE_FILE_LIMITS.name} placeholder="For example: Testing" />
+      <View style={styles.input}>
+        <T variant="secondary" weight="medium">
+          Applies to
+        </T>
+        {/* the chips bring their own side padding */}
+        <View style={styles.scope}>
+          <Chips label="Applies to" options={SCOPE_OPTIONS} value={file.appliesTo} onChange={(appliesTo) => edit({ appliesTo })} disabled={disabled} />
+        </View>
+      </View>
       {/* grows with its text; the screen scrolls, not the field */}
       <Input label="Rules" value={file.text} onChangeText={(text) => edit({ text })} editable={!disabled} maxLength={RULE_FILE_LIMITS.text} multiline scrollEnabled={false} style={styles.multiline} />
       <Button label={`Remove ${file.name.trim() || 'this rule file'}`} disabled={disabled} onPress={() => onChange((files) => files.filter((_, i) => i !== index))} />
@@ -348,6 +358,8 @@ const styles = StyleSheet.create({
   field: { paddingHorizontal: space[6], paddingVertical: space[5], borderBottomWidth: StyleSheet.hairlineWidth },
   multiline: { textAlignVertical: 'top' },
   file: { gap: space[5] },
+  input: { gap: space[3] },
+  scope: { marginHorizontal: -space[5] },
   bar: { gap: space[4], paddingHorizontal: space[6], paddingTop: space[5], borderTopWidth: StyleSheet.hairlineWidth },
   barButtons: { flexDirection: 'row', gap: space[5] },
 });
