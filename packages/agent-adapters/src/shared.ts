@@ -1,0 +1,172 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { AgentEvent, AgentRunRequest, AgentRunResult, FailureClass, Usage } from '@craftops/contracts';
+import { ZERO_USAGE } from '@craftops/contracts';
+
+/* What the Claude and Codex adapters share: env allowlist, deadline and cancellation, failure classification, JSON extraction. */
+
+const ENV_ALLOW = ['PATH', 'HOME', 'USERPROFILE', 'TEMP', 'TMP', 'TMPDIR', 'SystemRoot', 'ComSpec', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'LANG'];
+
+/** Environment for the provider process: an allowlist plus `extra`, never the whole `process.env`. */
+export function agentEnv(extra: Record<string, string | undefined>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of [...ENV_ALLOW.map((k) => [k, process.env[k]] as const), ...Object.entries(extra)]) {
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
+
+/** `default` means "whatever the provider CLI is configured to use". */
+export const modelOf = (req: AgentRunRequest) => (req.model === 'default' ? undefined : req.model);
+
+export function classifyFailure(text: string, status?: number | null): { failureClass: Extract<FailureClass, 'rate_limit' | 'quota' | 'auth' | 'provider_error'>; retryAfterMs: number | null } {
+  const code = status ?? Number(/\bstatus(?: code)?\D{0,3}(\d{3})\b/i.exec(text)?.[1] ?? /\b(40[123]|429|529)\b/.exec(text)?.[1]);
+  const failureClass =
+    code === 401 || code === 403 || /unauthori[sz]ed|authenticat|invalid[\w -]{0,12}api[- _]?key|incorrect api key|not logged in/i.test(text)
+      ? 'auth'
+      : code === 402 || /quota|billing|credit balance|usage limit|payment/i.test(text)
+        ? 'quota'
+        : code === 429 || code === 529 || /rate[- _]?limit|too many requests|overloaded/i.test(text)
+          ? 'rate_limit'
+          : 'provider_error';
+  const hint = /(?:retry[- _]after|try again in)\D{0,3}(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec|m|min|h)?/i.exec(text);
+  const unit = hint?.[2]?.toLowerCase() ?? 's';
+  const factor = unit.startsWith('ms') || unit.startsWith('mil') ? 1 : unit.startsWith('m') ? 60_000 : unit.startsWith('h') ? 3_600_000 : 1000;
+  return { failureClass, retryAfterMs: hint ? Math.round(Number(hint[1]) * factor) : null };
+}
+
+/** The final answer as a JSON value: the whole text, a fenced block, or the outermost `{…}`. */
+export function extractJson(text: string): { ok: true; value: unknown } | { ok: false } {
+  const trimmed = text.trim();
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed)?.[1];
+  const braces = trimmed.slice(trimmed.indexOf('{'), trimmed.lastIndexOf('}') + 1);
+  for (const candidate of [trimmed, fenced, braces]) {
+    if (!candidate) continue;
+    try {
+      const value: unknown = JSON.parse(candidate);
+      if (typeof value === 'object' && value !== null) return { ok: true, value };
+    } catch {
+      // try the next candidate
+    }
+  }
+  return { ok: false };
+}
+
+/** Yields from `source` until `signal` aborts, then throws: a hung provider stream can never outlive the deadline. */
+export async function* untilAborted<T>(source: AsyncIterable<T>, signal: AbortSignal): AsyncGenerator<T> {
+  const it = source[Symbol.asyncIterator]();
+  let onAbort = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new Error('aborted'));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  });
+  aborted.catch(() => {});
+  try {
+    for (;;) {
+      const next = await Promise.race([it.next(), aborted]);
+      if (next.done) return;
+      yield next.value;
+    }
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    void Promise.resolve(it.return?.()).catch(() => {});
+  }
+}
+
+type StopReason = 'cancelled' | 'timeout' | 'budget';
+
+/** The longest wait a provider's retry hint may impose: it is parsed from error text nobody vouches for, and retrying after this costs one cheap call. */
+export const MAX_RETRY_AFTER_MS = 3_600_000;
+
+export interface AgentRun {
+  /** the request's workspace, or an empty temporary directory for runs without one (triage) */
+  cwd: string;
+  /** aborts on external cancellation, on the deadline and on `stop()`; hand it to the provider SDK */
+  controller: AbortController;
+  /** updated by the adapter as the provider reports them; included in every result */
+  state: { usage: Usage; sessionRef: string | null; retryAfterMs: number | null };
+  stop(reason: StopReason): void;
+  log(text: string): void;
+  tool(name: string, summary: string): void;
+  usage(usage: Usage): void;
+  fail(failureClass: FailureClass, detail: string, retryAfterMs?: number | null): AgentRunResult;
+  /** `raw` is the provider's final answer: an object, or text that must contain one JSON object */
+  succeed(raw: unknown): AgentRunResult;
+}
+
+/** Runs `body` under the deadline and the caller's signal; a throw becomes a classified result; `secret` is masked in all output. */
+export async function runAgent(
+  req: AgentRunRequest,
+  ctx: { signal: AbortSignal; onEvent(e: AgentEvent): void },
+  secret: string,
+  body: (run: AgentRun) => Promise<AgentRunResult>,
+): Promise<AgentRunResult> {
+  const state: AgentRun['state'] = { usage: ZERO_USAGE, sessionRef: req.resumeSession, retryAfterMs: null };
+  const controller = new AbortController();
+  const clean = (text: string, max: number) => (secret ? text.split(secret).join('[REDACTED]') : text).replace(/\s+/g, ' ').trim().slice(0, max);
+
+  let stopReason: StopReason | null = null;
+  const stop = (reason: StopReason) => {
+    stopReason ??= reason;
+    controller.abort();
+  };
+  const onCancel = () => stop('cancelled');
+  if (ctx.signal.aborted) onCancel();
+  else ctx.signal.addEventListener('abort', onCancel, { once: true });
+  const timer = setTimeout(() => stop('timeout'), req.limits.timeoutMs);
+
+  const fail: AgentRun['fail'] = (failureClass, detail, retryAfterMs) => {
+    const hint = failureClass === 'rate_limit' || failureClass === 'quota' ? (retryAfterMs ?? state.retryAfterMs) : null;
+    if (hint !== null && hint > MAX_RETRY_AFTER_MS) ctx.onEvent({ type: 'log', line: `The provider asked to wait ${hint} ms before retrying; capped at ${MAX_RETRY_AFTER_MS} ms.` });
+    return {
+      status: failureClass === 'cancelled' ? 'cancelled' : failureClass === 'timeout' ? 'timeout' : 'failed',
+      failureClass,
+      failureDetail: clean(detail, 500),
+      retryAfterMs: hint === null ? null : Math.min(hint, MAX_RETRY_AFTER_MS),
+      output: null,
+      usage: state.usage,
+      sessionRef: state.sessionRef,
+    };
+  };
+  const stopped = (reason: StopReason) =>
+    fail(reason, reason === 'cancelled' ? 'The run was cancelled.' : reason === 'timeout' ? `No result within ${req.limits.timeoutMs} ms.` : `The cost limit of $${req.limits.maxCostUsd} was reached.`);
+
+  const cwd = req.cwd ?? (await mkdtemp(join(tmpdir(), 'craftops-agent-')));
+  try {
+    const result = await body({
+      cwd,
+      controller,
+      state,
+      stop,
+      fail,
+      log: (text) => {
+        for (const line of text.split('\n')) if (line.trim()) ctx.onEvent({ type: 'log', line: clean(line, 500) });
+      },
+      tool: (name, summary) => ctx.onEvent({ type: 'tool', name, summary: clean(summary.split('\n')[0] ?? '', 160) }),
+      usage: (usage) => {
+        state.usage = usage;
+        ctx.onEvent({ type: 'usage', usage });
+      },
+      succeed: (raw) => {
+        const parsed = typeof raw === 'string' ? extractJson(raw) : { ok: typeof raw === 'object' && raw !== null, value: raw };
+        if (!parsed.ok) return fail('invalid_output', 'The final answer was not a JSON object.');
+        return { status: 'succeeded', failureClass: null, failureDetail: null, retryAfterMs: null, output: parsed.value, usage: state.usage, sessionRef: state.sessionRef };
+      },
+    });
+    // a complete answer wins over a deadline that fired while it was being delivered
+    return stopReason && result.status !== 'succeeded' ? stopped(stopReason) : result;
+  } catch (err) {
+    if (stopReason) return stopped(stopReason);
+    const detail = err instanceof Error ? err.message : String(err);
+    const { failureClass, retryAfterMs } = classifyFailure(detail);
+    return fail(failureClass, detail, retryAfterMs);
+  } finally {
+    clearTimeout(timer);
+    ctx.signal.removeEventListener('abort', onCancel);
+    // whatever the outcome, no provider process outlives the run
+    controller.abort();
+    if (req.cwd === null) await rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
+  }
+}

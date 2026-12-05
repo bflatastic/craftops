@@ -1,0 +1,130 @@
+@import 'tailwindcss';
+@import '@craftops/design-tokens/tokens.css';
+@import '@fontsource-variable/inter';
+
+/* Only token-backed values exist as utilities: the default palette, type scale and shadows are removed. */
+@theme {
+  --color-*: initial;
+  --text-*: initial;
+  --shadow-*: initial;
+  --radius-*: initial;
+  --spacing: 4px;
+}
+@theme inline {
+  --color-bg: var(--co-bg);
+  --color-surface: var(--co-surface);
+  --color-raised: var(--co-surface-raised);
+  --color-active: var(--co-surface-active);
+  --color-line: var(--co-border);
+  --color-line-strong: var(--co-border-strong);
+  --color-fg: var(--co-text);
+  --color-muted: var(--co-text-muted);
+  --color-faint: var(--co-text-faint);
+  --color-accent: var(--co-accent);
+  --color-on-accent: var(--co-on-accent);
+  --color-accent-subtle: var(--co-accent-subtle);
+  --color-ring: var(--co-focus-ring);
+  --color-success: var(--co-success);
+  --color-warning: var(--co-warning);
+  --color-danger: var(--co-danger);
+  --color-info: var(--co-info);
+  --color-success-subtle: var(--co-success-subtle);
+  --color-warning-subtle: var(--co-warning-subtle);
+  --color-danger-subtle: var(--co-danger-subtle);
+  --color-info-subtle: var(--co-info-subtle);
+  --color-diff-add: var(--co-diff-add);
+  --color-diff-remove: var(--co-diff-remove);
+  --color-overlay: var(--co-overlay);
+  --color-transparent: transparent;
+  --font-sans: var(--co-font-sans);
+  --font-mono: var(--co-font-mono);
+  --text-xs: var(--co-text-xs);
+  --text-sm: var(--co-text-sm);
+  --text-base: var(--co-text-base);
+  --text-md: var(--co-text-md);
+  --text-lg: var(--co-text-lg);
+  --text-xl: var(--co-text-xl);
+  --radius-sm: var(--co-radius-sm);
+  --radius-md: var(--co-radius-md);
+  --radius-lg: var(--co-radius-lg);
+  --radius-full: var(--co-radius-full);
+  /* the single shadow, for floating layers only */
+  --shadow-float: 0 12px 32px -12px var(--co-overlay), 0 0 0 1px var(--co-border);
+  --animate-spin: spin 1.2s linear infinite;
+  --animate-pulse: pulse 1.6s ease-in-out infinite;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    position: relative;
+    margin: 0;
+    overflow: hidden;
+    background: var(--co-bg);
+    color: var(--co-text);
+    font-family: var(--co-font-sans);
+    font-size: var(--co-text-base);
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    scrollbar-color: var(--co-border-strong) transparent;
+    scrollbar-width: thin;
+  }
+  #root {
+    isolation: isolate;
+    /* contain visually hidden absolutely positioned nodes (sr-only text, hidden form inputs): left to the body they
+       grow the document, and focusing one scrolls the whole app out of place. clip also refuses programmatic scroll. */
+    position: relative;
+    overflow: hidden;
+    overflow: clip;
+  }
+  :focus-visible {
+    outline: 2px solid var(--co-focus-ring);
+    outline-offset: 2px;
+  }
+  button,
+  [role='button'],
+  [role='tab'],
+  [role='menuitem'],
+  [role='option'],
+  a {
+    cursor: pointer;
+  }
+  [aria-disabled='true'],
+  :disabled {
+    cursor: not-allowed;
+  }
+  ::selection {
+    background: var(--co-accent-subtle);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0s !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0s !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* focus ring drawn inside the element, for rows and items inside clipped scrollers */
+@utility focus-inset {
+  &:focus-visible {
+    outline-offset: -2px;
+  }
+}
+/* open/close transition shared by every floating layer */
+@utility float-in {
+  transition: opacity var(--co-motion-fast) var(--co-ease), transform var(--co-motion-fast) var(--co-ease);
+  &[data-starting-style],
+  &[data-ending-style] {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}

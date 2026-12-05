@@ -1,0 +1,43 @@
+# CraftOps orchestrator as a systemd service.
+# UNVERIFIED: written on a Windows host; never loaded by systemd. Check with `systemd-analyze verify` before use.
+#
+# Assumes: a checkout with dependencies installed at /opt/craftops, the bundle built with
+# `pnpm --filter @craftops/orchestrator build`, a system user `craftops` whose home is /var/lib/craftops,
+# and /etc/craftops/craftops.env (see infra/env.example) readable only by root and that user (chmod 640).
+[Unit]
+Description=CraftOps orchestrator
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=craftops
+Group=craftops
+EnvironmentFile=/etc/craftops/craftops.env
+Environment=NODE_ENV=production CRAFTOPS_DATA_DIR=/var/lib/craftops
+WorkingDirectory=/opt/craftops
+ExecStart=/usr/bin/node /opt/craftops/services/orchestrator/dist/craftops-server.mjs
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+
+# Hardening. Not set on purpose: MemoryDenyWriteExecute (breaks the Node JIT) and
+# RestrictNamespaces (breaks rootless Podman validation containers).
+StateDirectory=craftops
+ReadWritePaths=/var/lib/craftops
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+UMask=0077
+# Docker validation containers need access to the daemon socket:
+# SupplementaryGroups=docker
+
+[Install]
+WantedBy=multi-user.target

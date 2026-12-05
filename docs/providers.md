@@ -1,0 +1,128 @@
+# AI providers
+
+CraftOps runs agents through two adapters in `packages/agent-adapters`: **Claude** (the Claude Agent SDK) and
+**Codex** (the OpenAI Codex SDK). Both drive the provider's own CLI, which ships inside the SDK package, so the
+server does not need a separate CLI install.
+
+## Authentication for unattended use
+
+The server authenticates with **API keys set in its own environment**. Nothing is read from a browser session or
+an interactive login.
+
+| Provider | Environment variable | Where the key comes from |
+|---|---|---|
+| Claude | `ANTHROPIC_API_KEY` | An API key from the Anthropic Console |
+| Codex | `CODEX_API_KEY`, or `OPENAI_API_KEY` if that is not set | An API key from the OpenAI platform |
+
+Set them in the service's environment (systemd unit, container secret, `.env` that is not committed), then check
+the setup checklist: each adapter reports whether its key is present without spending tokens.
+
+Things to know:
+
+- **Consumer chat subscriptions may not cover this.** A personal ChatGPT or Claude subscription is a different
+  product from metered API access, and its terms may not allow automated or unattended use. CraftOps does not
+  decide this for you: before you run it, check each provider's current terms of service and billing pages and make
+  sure the account you use is one that permits, and bills for, automated API usage.
+- **No silent fallback to a personal login.** If the key is missing or empty, the adapter fails the run with an
+  `auth` error instead of starting the CLI. This is deliberate: the CLIs would otherwise use whatever login is
+  stored in the service user's home directory (`~/.claude`, `~/.codex`).
+- **A rejected key fails the run** as `auth`; an unpaid or exhausted account is reported as `quota`. Rate limits
+  and overload are reported as `rate_limit`, with the provider's retry delay when it gives one. The CLIs retry
+  transient errors themselves first, so a `rate_limit` failure means those retries were already used up.
+- Keys are never logged. The adapters mask the key in log lines, tool summaries and error details.
+- Codex keeps its session files under `CODEX_HOME` (default `~/.codex`); set `CODEX_HOME` to move them. Claude
+  keeps sessions under `~/.claude`. Sessions are what lets a revision continue the implementer's earlier run.
+
+## Models and reasoning effort
+
+Models are policy, not code. Each role has an entry under `models` in the policy (global, or per repository):
+
+```yaml
+models:
+  triage:           { provider: claude, model: claude-haiku-5-5 }
+  implement:        { provider: claude, model: claude-sonnet-5-5 }
+  implementComplex: { provider: claude, model: claude-opus-5-5 }
+  review:           { provider: codex, model: default, reasoningEffort: medium }
+  reviewComplex:    { provider: codex, model: default, reasoningEffort: high }
+  allowComplexEscalation: false
+```
+
+- `provider` is `claude` or `codex`.
+- `model` is passed to the provider unchanged. Model ids change over time: set the ids your account has access to
+  when you set the server up, and update them here when the provider retires one.
+- `model: default` means "do not name a model": the provider CLI picks its own default. This works for both
+  providers. Note that the default can change when the SDK packages are updated.
+- `reasoningEffort` is optional: `low`, `medium` or `high`. It maps to the Claude SDK's `effort` and to Codex's
+  `modelReasoningEffort`. Leave it out to use the model's default.
+- Turn, time and cost limits for a run come from `budgets` (`perRunTurns`, `perRunMinutes`, `perTaskUsd`).
+
+## Limits on a run
+
+| Limit | Claude | Codex |
+|---|---|---|
+| Time | Enforced by CraftOps: the run is aborted at the deadline | Same |
+| Turns | Passed to the CLI (`maxTurns`); reported as a `budget` failure | **Not enforced.** The Codex SDK has no turn limit option; only the time and cost limits bound a Codex run |
+| Cost | Passed to the CLI (`maxBudgetUsd`), which stops the run; reported as a `budget` failure | Checked **when the turn ends**, because that is the only moment Codex reports tokens. A run over the limit is reported as a `budget` failure with its spend recorded, but the turn has already been paid for: one turn can overshoot the limit |
+
+Because a Codex turn cannot be stopped on cost while it is running, keep `perRunMinutes` tight for Codex roles: the
+time limit is what bounds a turn in progress.
+
+## How cost is measured
+
+| | Claude | Codex |
+|---|---|---|
+| Tokens | Reported by the provider, summed over every model the run used | Reported by the provider when the turn ends |
+| Cost | **Reported**: the CLI's own total for the run (`estimated: false`) | **Estimated**: tokens × your price table (`estimated: true`) |
+
+Claude's figure is the CLI's own calculation from list prices. It is an estimate of the bill, not an invoice;
+reconcile against the Anthropic Console.
+
+Codex reports token counts only, so CraftOps multiplies them by a price table you supply in the environment, in
+USD per million tokens, keyed by the same model id you use in policy:
+
+```sh
+# placeholder numbers: copy the current prices from the provider's pricing page
+CRAFTOPS_CODEX_PRICES='{"default":{"inputPerMTok":0.00,"outputPerMTok":0.00,"cachedInputPerMTok":0.00}}'
+```
+
+- Cached input tokens are billed at `cachedInputPerMTok` when it is set, otherwise at `inputPerMTok`. Reasoning
+  tokens are part of the output tokens.
+- A model with **no entry is charged at a fallback price** (`CODEX_FALLBACK_PRICE` in
+  `packages/agent-adapters/src/codex.ts`: $20 per million input tokens, $80 per million output tokens, no cache
+  discount). It is deliberately high and is not any model's real price: spend on an unpriced model is over-counted
+  so the budget caps stop it early, and each such run logs one line saying the fallback was used. Add an entry for
+  every Codex model you configure, including `default`, to get realistic figures.
+- A table that is not valid JSON in this shape stops the server at startup rather than being ignored.
+- Prices are not shipped with CraftOps because they change. Take them from the provider's pricing page.
+- A provider's "try again in …" hint is honoured up to one hour; a longer one is capped and the original is logged.
+
+## What a run can touch
+
+Both adapters start the provider CLI with an allowlisted environment (`PATH`, home and temp directories, locale,
+and that provider's key). GitHub tokens and every other secret of the service stay out of the agent's reach.
+
+| Run | Claude | Codex |
+|---|---|---|
+| Triage (no workspace) | No tools; empty temporary directory | Read-only sandbox, no network; empty temporary directory |
+| Review (read-only) | `Read`, `Grep`, `Glob` inside the workspace | Read-only sandbox, no network, no web search |
+| Implement | Adds `Edit`, `Write`, `Bash`, each call checked by `checkToolUse` | Workspace-write sandbox, no network, no web search |
+
+Configuration from the checkout is not loaded: no `CLAUDE.md`, settings, hooks, plugins or MCP servers for Claude;
+no `AGENTS.md` for Codex. The orchestrator's instructions are the only system prompt.
+
+For Claude, `checkToolUse` denies `git push`/`remote`/`config`/`credential`/`init`/`worktree` and every git command
+that talks to a remote, `gh`, `curl`, `wget`, `ssh`, `scp`, `nc`, `sudo`, package publishing, any path outside the
+workspace, and writing a `.git` entry at any depth (`Write`, `Edit`, and any Bash command that names one).
+It is a deny list over command text: a strong guard rail, not a sandbox. Code from people you do not trust belongs
+in the container runner (see the validation settings), and nothing an agent produces is published without the
+publication gate and a human merge.
+
+The service does not rely on that guard rail for its own git commands. They never look for a repository inside the
+checkout: git is pointed at the service's own mirror outside the worktree, with hooks, fsmonitor, ssh, `ext::`
+transports, credential helpers, and the system and per-user git configuration switched off (so SSH remotes do not
+work: use HTTPS). Before it commits, diffs or pushes, the service checks that the worktree's `.git` entry and the mirror's
+configuration are exactly what it wrote, and that the checkout holds no nested repository. If not, it puts them
+back (or removes the nested `.git`) and stops the task with `WorktreeTamperedError` instead of continuing. The
+container runner mounts the worktree only, never the mirror.
+
+After a timeout or cancellation the Claude CLI can take a few seconds to exit (the SDK shuts it down gracefully).

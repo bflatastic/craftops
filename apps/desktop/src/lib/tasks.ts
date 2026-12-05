@@ -1,0 +1,169 @@
+import { ATTENTION_STATES, canTransition, isTerminal, TASK_STATES, type ActionResult, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
+import { STATE_GROUPS, STATE_META, type StateMeta } from '@craftops/design-tokens';
+
+/* ───────────── view (filter + sort + layout), mirrored in the URL hash and localStorage ───────────── */
+
+const SORT_KEYS = ['state', 'priority', 'age', 'updated', 'cost'] as const;
+export type SortKey = (typeof SORT_KEYS)[number];
+/** status filter for what the Overview calls "Needs your attention": the contracts' `ATTENTION_STATES` */
+export const NEEDS_YOU = 'needs-you';
+export interface TaskView {
+  view: 'table' | 'board';
+  q: string;
+  /** repo id, '' = all */
+  repo: string;
+  /** '' = all open work, `NEEDS_YOU`, `g:<group>` or a single state */
+  status: string;
+  kind: '' | Task['kind'];
+  /** '' = all, or '0'…'3' */
+  priority: string;
+  blocker: boolean;
+  /** list finished work too; without it the done group shows only when the status filter names it */
+  done: boolean;
+  sort: SortKey;
+  dir: 'asc' | 'desc';
+}
+
+export const DEFAULT_VIEW: TaskView = { view: 'table', q: '', repo: '', status: '', kind: '', priority: '', blocker: false, done: false, sort: 'state', dir: 'asc' };
+/** the direction a column sorts in when first chosen */
+export const DEFAULT_DIR: Record<SortKey, TaskView['dir']> = { state: 'asc', priority: 'asc', age: 'desc', updated: 'desc', cost: 'desc' };
+
+const oneOf = <T extends string>(value: string | null, allowed: readonly T[], fallback: T): T => (allowed.includes(value as T) ? (value as T) : fallback);
+
+/** Unknown or malformed parameters fall back to the default, so a stale link never breaks the screen. */
+export function parseView(search: string): TaskView {
+  const p = new URLSearchParams(search);
+  const status = p.get('status') ?? '';
+  const sort = oneOf(p.get('sort'), SORT_KEYS, DEFAULT_VIEW.sort);
+  return {
+    view: oneOf(p.get('view'), ['table', 'board'], 'table'),
+    q: p.get('q') ?? '',
+    repo: p.get('repo') ?? '',
+    status: status === NEEDS_YOU || (TASK_STATES as readonly string[]).includes(status) || STATE_GROUPS.some((g) => `g:${g.id}` === status) ? status : '',
+    kind: oneOf(p.get('kind'), ['', 'issue', 'pr_review'], ''),
+    priority: oneOf(p.get('priority'), ['', '0', '1', '2', '3'], ''),
+    blocker: p.get('blocker') === '1',
+    done: p.get('done') === '1',
+    sort,
+    dir: oneOf(p.get('dir'), ['asc', 'desc'], DEFAULT_DIR[sort]),
+  };
+}
+
+/** Only non-default values are written, so the default view is a clean `#/tasks`. */
+export function serializeView(view: TaskView): string {
+  const p = new URLSearchParams();
+  if (view.view !== 'table') p.set('view', view.view);
+  for (const key of ['q', 'repo', 'status', 'kind', 'priority'] as const) if (view[key]) p.set(key, view[key]);
+  if (view.blocker) p.set('blocker', '1');
+  if (view.done) p.set('done', '1');
+  if (view.sort !== DEFAULT_VIEW.sort) p.set('sort', view.sort);
+  if (view.dir !== DEFAULT_DIR[view.sort]) p.set('dir', view.dir);
+  return p.toString();
+}
+
+export const groupOf = (state: TaskState): StateMeta['group'] => STATE_META[state].group;
+/** The one definition of "needs your attention": blocked, failed and ready for merge review. */
+export const needsYou = (task: Task) => (ATTENTION_STATES as readonly TaskState[]).includes(task.state);
+/** The badge label for a state id that arrives as data (events); an id this build does not know is shown as sent. */
+export { eventMessage, stateLabel } from '@craftops/design-tokens';
+/** A task row untruncated — number, title and cause — for the line under a list. A pull request row passes its PR number. */
+export const fullText = (task: Task, number = task.number) => `#${number} ${task.title}${task.stateReason ? ` — ${task.stateReason}` : ''}`;
+/** Something other than a free slot is holding the task back. */
+export const hasBlocker = (task: Task) => groupOf(task.state) === 'waiting' || groupOf(task.state) === 'attention';
+
+export function filterTasks(tasks: readonly Task[], view: TaskView, repoNames: ReadonlyMap<string, string>): Task[] {
+  const terms = view.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const group = view.status.startsWith('g:') ? view.status.slice(2) : null;
+  return tasks.filter((t) => {
+    if (view.repo && t.repoId !== view.repo) return false;
+    if (view.status === NEEDS_YOU ? !needsYou(t) : group ? groupOf(t.state) !== group : view.status && t.state !== view.status) return false;
+    // finished work is listed on request only: the toggle, or a status filter that names it
+    if (!view.done && !view.status && groupOf(t.state) === 'done') return false;
+    if (view.kind && t.kind !== view.kind) return false;
+    if (view.priority && t.priority !== Number(view.priority)) return false;
+    if (view.blocker && !hasBlocker(t)) return false;
+    if (!terms.length) return true;
+    const haystack = `${t.title} #${t.number} ${repoNames.get(t.repoId) ?? ''}`.toLowerCase();
+    return terms.every((term) => haystack.includes(term));
+  });
+}
+
+const GROUP_RANK = Object.fromEntries(STATE_GROUPS.map((g, i) => [g.id, i])) as Record<StateMeta['group'], number>;
+const SORT_VALUE: Record<SortKey, (t: Task) => number> = {
+  // the order of `STATE_GROUPS`, then priority (0–3) within a group
+  state: (t) => GROUP_RANK[groupOf(t.state)] * 10 + t.priority,
+  priority: (t) => t.priority,
+  // age grows as createdAt shrinks
+  age: (t) => -Date.parse(t.createdAt),
+  updated: (t) => Date.parse(t.updatedAt),
+  cost: (t) => t.usage.costUsd,
+};
+
+/** Stable: ties fall back to oldest first, then id. */
+export function sortTasks(tasks: readonly Task[], sort: SortKey, dir: TaskView['dir']): Task[] {
+  const value = SORT_VALUE[sort];
+  const sign = dir === 'asc' ? 1 : -1;
+  return [...tasks].sort((a, b) => sign * (value(a) - value(b)) || Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id));
+}
+
+/** Not yet started work in the order the scheduler considers it: priority, then age. */
+export const upcomingTasks = (tasks: readonly Task[]) =>
+  sortTasks(
+    tasks.filter((t) => groupOf(t.state) === 'backlog' || (groupOf(t.state) === 'waiting' && t.state !== 'paused')),
+    'priority',
+    'asc',
+  );
+
+/* ───────────── actions ───────────── */
+
+export type TaskActionName = TaskAction['action'];
+export const ACTION_LABEL: Record<TaskActionName, string> = { pause: 'Pause', resume: 'Resume', cancel: 'Cancel', retry: 'Retry', reprioritize: 'Set priority' };
+export const ACTION_DONE: Record<TaskActionName, string> = { pause: 'paused', resume: 'resumed', cancel: 'cancelled', retry: 'queued for retry', reprioritize: 'reprioritized' };
+
+/** Mirrors the state machine in contracts; the server remains the authority and answers per task. */
+export function isLegal(task: Task, action: TaskActionName): boolean {
+  switch (action) {
+    case 'pause':
+      return canTransition(task.state, 'paused');
+    case 'resume':
+      return task.state === 'paused';
+    case 'cancel':
+      return canTransition(task.state, 'cancelled');
+    case 'retry':
+      return task.state === 'failed' || task.state === 'blocked';
+    case 'reprioritize':
+      return !isTerminal(task.state);
+  }
+}
+
+export const legalTargets = (tasks: readonly Task[], action: TaskActionName) => tasks.filter((t) => isLegal(t, action));
+/** Actions worth offering for a selection: legal for at least one selected task. */
+export const legalActions = (tasks: readonly Task[]): TaskActionName[] => (Object.keys(ACTION_LABEL) as TaskActionName[]).filter((a) => tasks.some((t) => isLegal(t, a)));
+
+/** Honest per-task outcome of a bulk action: what succeeded, and each failure with its reason. */
+export function summarizeResults(action: TaskActionName, results: readonly ActionResult[], tasks: readonly Task[]) {
+  const failures = results
+    .filter((r) => !r.ok)
+    .map((r) => {
+      const task = tasks.find((t) => t.id === r.taskId);
+      return `${task ? `#${task.number}` : r.taskId}: ${r.error ?? 'rejected'}`;
+    });
+  const ok = results.length - failures.length;
+  return { ok, failures, text: `${ok} ${ACTION_DONE[action]}${failures.length ? `, ${failures.length} failed` : ''}` };
+}
+
+/* ───────────── selection ───────────── */
+
+/**
+ * Toggle `id`. With shift and an anchor, select the whole range between the anchor and `id` in the visible order.
+ */
+export function toggleSelection(selected: ReadonlySet<string>, orderedIds: readonly string[], id: string, anchor: string | null, shift: boolean): Set<string> {
+  const next = new Set(selected);
+  const from = shift && anchor ? orderedIds.indexOf(anchor) : -1;
+  const to = orderedIds.indexOf(id);
+  if (from !== -1 && to !== -1) {
+    for (let i = Math.min(from, to); i <= Math.max(from, to); i++) next.add(orderedIds[i]!);
+  } else if (next.has(id)) next.delete(id);
+  else next.add(id);
+  return next;
+}

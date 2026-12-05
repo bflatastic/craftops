@@ -1,0 +1,364 @@
+import { mkdir, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { backup as sqliteBackup } from 'node:sqlite';
+import { canTransition, isTerminal, repoSlug, resumeTarget } from '@craftops/contracts';
+import type { ActionResult, Actor, Change, Policy, PolicyDocument, PolicyIssue, Repo, ServerStatus, SetupItem, Task, TaskAction } from '@craftops/contracts';
+import { DEFAULT_POLICY_YAML, DEFAULT_WORKFLOW_MD, resolvePolicy } from '@craftops/policy';
+import { scopesOverlap } from '@craftops/scheduler';
+import { DEMO_POLICY_YAML, buildDemoSeed } from '@craftops/test-fixtures';
+import type { DemoSeed } from '@craftops/test-fixtures';
+import { migrate, openDb } from '../db';
+import { createEngine, errorText } from './engine';
+import { mergedEarly } from './pipeline';
+import type { Ctx } from './engine';
+import { MIGRATIONS } from './migrations';
+import { INELIGIBLE, createReconciler } from './reconcile';
+import { createStore } from './store';
+import type { Core, CoreOptions } from './types';
+import { usageReport, usageSummary } from './usage';
+
+export type { Core, CoreOptions, ChangeBatch, Ports } from './types';
+
+export class PolicyError extends Error {
+  constructor(readonly issues: PolicyIssue[]) {
+    super(`Invalid policy: ${issues.map((i) => (i.path ? `${i.path}: ${i.message}` : i.message)).join('; ')}`);
+    this.name = 'PolicyError';
+  }
+}
+
+const DEFAULT_TICK_MS = 2_000;
+const SNAPSHOT_FINISHED_TASKS = 200;
+const SNAPSHOT_FINISHED_RUNS = 50;
+const SNAPSHOT_EVENTS = 100;
+const TIMELINE_EVENTS = 500;
+const words = (state: string) => state.replaceAll('_', ' ');
+
+export function createCore(opts: CoreOptions): Core {
+  const now = opts.now ?? Date.now;
+  const startedAt = new Date(now()).toISOString();
+  const db = openDb(opts.dbPath);
+  migrate(db, 'core', MIGRATIONS);
+  const store = createStore(db, now);
+  const { github, workspace, adapters } = opts.ports;
+  let stopped = false;
+
+  /* ───── policy ───── */
+  const effective = new Map<string | null, Policy>();
+  const resolved = (overrideYaml: string | null) => resolvePolicy(store.policies.latest(null)?.yaml ?? DEFAULT_POLICY_YAML, overrideYaml);
+  function policy(repoId: string | null): Policy {
+    let found = effective.get(repoId);
+    if (!found) {
+      const result = resolved(repoId === null ? null : (store.repo(repoId)?.policyOverride ?? null));
+      // every stored version was validated when it was written; an override that no longer merges falls back to the global policy
+      if (!result.ok && repoId === null) throw new PolicyError(result.issues);
+      effective.set(repoId, (found = result.ok ? result.policy : policy(null)));
+    }
+    return found;
+  }
+  const policyVersion = () => store.policies.latest(null)?.version ?? 0;
+  const paused = () => store.meta.get('paused') === '1';
+
+  const ctx: Ctx = {
+    opts, store, now, policy, policyVersion, paused, ports: opts.ports,
+    workflowMd: () => store.policies.latest(null)?.workflowMd ?? DEFAULT_WORKFLOW_MD,
+    spend: () => usageSummary(store, policy(null), now()),
+  };
+  const engine = createEngine(ctx);
+  // a finished task's worktree is no longer needed; the branch on GitHub, if any, is left alone
+  store.feed.subscribe(({ changes }) => {
+    for (const change of changes) if (change.entity === 'task' && isTerminal(change.data.state)) engine.removeWorkspace(change.data.id);
+  });
+  const reconciler = createReconciler(ctx, engine);
+
+  const serverStatus = (): ServerStatus => {
+    const { concurrency } = policy(null);
+    // a cancelled run whose worker is still exiting keeps its slot
+    const holding = engine.occupied();
+    const validationActive = holding.filter((r) => r.role === 'validate').length;
+    return {
+      version: opts.version, mode: opts.mode, paused: paused(), pausedReason: paused() ? store.meta.get('paused_reason') || null : null, startedAt, policyVersion: policyVersion(),
+      slots: { aiLimit: concurrency.global, aiActive: holding.length - validationActive, validationLimit: concurrency.validation, validationActive },
+    };
+  };
+  const serverChanged = () => store.changed({ entity: 'server', data: serverStatus() });
+  // slot counts and spend move whenever a run starts or ends
+  store.feed.derived = (changes): Change[] =>
+    changes.some((c) => c.entity === 'run') ? [{ entity: 'server', data: serverStatus() }, { entity: 'usage', data: usageSummary(store, policy(null), now()) }] : [];
+
+  /* ───── first start ───── */
+  function loadDemoSeed(seed: DemoSeed): void {
+    store.write(() => {
+      seed.repos.forEach(store.seed.repo);
+      seed.tasks.forEach(store.seed.task);
+      // a seeded "running" run has no process behind it: leave it out and the scheduler dispatches that stage for real
+      seed.runs.filter((run) => run.status !== 'running').forEach(store.seed.run);
+      seed.checks.forEach(store.seed.check);
+      seed.findings.forEach(store.seed.finding);
+      // seq is handed out in insert order: oldest first, whatever order the seed lists them in
+      [...seed.events].sort((a, b) => a.ts.localeCompare(b.ts)).forEach(store.seed.event);
+      for (const [taskId, artifact] of Object.entries(seed.artifacts)) store.setArtifact(taskId, artifact);
+      for (const lock of seed.locks) store.lock({ id: lock.taskId, repoId: lock.repoId }, lock.paths);
+    });
+  }
+  store.write(() => {
+    if (!store.policies.latest(null)) {
+      const demo = opts.mode === 'demo' && resolvePolicy(DEMO_POLICY_YAML, null).ok;
+      store.policies.add({ repoId: null, yaml: demo ? DEMO_POLICY_YAML : DEFAULT_POLICY_YAML, workflowMd: DEFAULT_WORKFLOW_MD, author: 'system', note: demo ? 'Demo preset' : 'Shipped defaults' });
+    }
+    if (store.meta.get('paused') === null) store.meta.set('paused', (opts.startPaused ?? opts.mode === 'live') ? '1' : '0');
+  });
+  if (opts.mode === 'demo' && !store.repos().length && !store.taskCount()) loadDemoSeed(opts.ports.demoSeed ?? buildDemoSeed(now()));
+  // whatever was running when the previous process ended has no worker any more
+  engine.recover(true);
+  engine.replay();
+
+  /* ───── policy API ───── */
+  function policyDocument(repoId: string | null): PolicyDocument {
+    const row = store.policies.latest(repoId);
+    return { repoId, version: row?.version ?? 0, yaml: row?.yaml ?? '', effective: policy(repoId), workflowMd: ctx.workflowMd() };
+  }
+  function updatePolicy(input: { repoId: string | null; yaml: string; workflowMd?: string; note?: string }, actor: Actor): PolicyDocument {
+    const { repoId, yaml } = input;
+    const repo = repoId === null ? null : store.repo(repoId);
+    if (repoId !== null && !repo) throw new PolicyError([{ path: 'repoId', message: 'This repository is not known to CraftOps.' }]);
+    const result = repoId === null ? resolvePolicy(yaml, null) : resolved(yaml);
+    if (!result.ok) throw new PolicyError(result.issues);
+    store.write(() => {
+      const row = store.policies.add({ repoId, yaml, workflowMd: repoId === null ? (input.workflowMd ?? ctx.workflowMd()) : null, author: actor.id, note: input.note ?? null });
+      if (repo) store.saveRepo({ ...repo, policyOverride: yaml.trim() ? yaml : null });
+      effective.clear();
+      store.event({ type: 'policy.updated', repoId, actor, message: `${repo ? `Policy override for ${repoSlug(repo)}` : 'Global policy'} updated to version ${row.version}`, data: { version: row.version, note: row.note } });
+      serverChanged();
+    });
+    return policyDocument(repoId);
+  }
+
+  /* ───── task actions ───── */
+  function act(task: Task, action: TaskAction, actor: Actor): string | null {
+    const already = `Task is already ${words(task.state)}`;
+    const cancelRun = (detail: string) => engine.cancelRuns(detail, (run) => run.taskId === task.id);
+    switch (action.action) {
+      case 'pause':
+        if (!canTransition(task.state, 'paused')) return already;
+        cancelRun('Paused by an operator');
+        store.transition(task.id, 'paused', { actor, reason: `Paused by ${actor.id}` });
+        return null;
+      case 'resume':
+        if (task.state !== 'paused') return 'Task is not paused';
+        store.transition(task.id, resumeTarget(task.pausedFrom), { actor, reason: `Resumed by ${actor.id}` });
+        return null;
+      case 'cancel':
+        if (!canTransition(task.state, 'cancelled')) return already;
+        cancelRun('Cancelled by an operator');
+        store.transition(task.id, 'cancelled', { actor, reason: `Cancelled by ${actor.id}` });
+        return null;
+      case 'retry':
+        if (task.state !== 'failed' && task.state !== 'blocked') return `Only failed or blocked tasks can be retried; this task is ${words(task.state)}`;
+        // parked by reconciliation, which also releases it: a retry must not put ineligible work back in the queue
+        if (task.stateReason?.startsWith(INELIGIBLE)) return `${task.stateReason}. It continues by itself once that changes.`;
+        // a fresh attempt budget and no leftover backoff, or the scheduler would park it again at once.
+        // An issue that never got a scope is triaged first: the scheduler sends it there from the queue.
+        store.backoffs.clear('task', task.id);
+        store.transition(task.id, 'queued', { actor, reason: `Retry requested by ${actor.id}`, patch: { attempts: 0 } });
+        return null;
+      case 'reprioritize':
+        if (isTerminal(task.state)) return already;
+        store.updateTask(task.id, { priority: action.priority });
+        store.event({ type: 'task.reprioritized', repoId: task.repoId, taskId: task.id, actor, message: `#${task.number} priority changed from ${task.priority} to ${action.priority}`, data: { from: task.priority, to: action.priority } });
+        return null;
+    }
+  }
+  function taskAction(id: string, action: TaskAction, actor: Actor): ActionResult {
+    try {
+      const error = store.write(() => {
+        const task = store.task(id);
+        return task ? act(task, action, actor) : 'Task not found';
+      });
+      return { taskId: id, ok: error === null, error };
+    } catch (error) {
+      return { taskId: id, ok: false, error: errorText(error) };
+    }
+  }
+
+  /* ───── setup checklist ───── */
+  async function setupHealth() {
+    const repos = store.repos();
+    const enabled = repos.filter((r) => r.enabled);
+    const models = policy(null).models;
+    const needed = new Set<string>([models.triage, models.implement, models.review].map((m) => m.provider));
+    const item = (id: SetupItem['id'], label: string, status: SetupItem['status'], detail: string, action: string | null = null): SetupItem => ({ id, label, status, detail, action: status === 'ok' ? null : action });
+
+    const githubItem = await github.botLogin().then(
+      (login) => item('github', 'GitHub connection', 'ok', opts.mode === 'demo' ? `Simulated GitHub as ${login}` : `Connected as ${login}`),
+      (error) => item('github', 'GitHub connection', 'error', `GitHub cannot be reached: ${errorText(error)}`, 'Check the GitHub App id, private key and installation in the server settings.'),
+    );
+    const provider = async (id: 'claude' | 'codex', label: string): Promise<SetupItem> => {
+      const adapter = adapters[id];
+      const required = needed.has(id);
+      if (!adapter) return item(id, label, required ? 'error' : 'not_configured', `${label} is not configured.`, required ? `The rules assign work to ${label}: configure it, or change the models in the rules.` : `Optional: configure ${label} if you want to use it.`);
+      const probe = await adapter.available().catch((error) => ({ ok: false, detail: errorText(error) }));
+      return item(id, label, probe.ok ? 'ok' : required ? 'error' : 'warn', probe.detail, `Sign in to ${label} on the server, then check again.`);
+    };
+    const isolation = await workspace.capabilities().catch((error) => ({ container: false, detail: errorText(error) }));
+    const commands = policy(null).validation.commands.length;
+    const publishing = enabled.filter((r) => r.mode === 'draft_pr');
+
+    const items: SetupItem[] = [
+      item('server', 'Server', 'ok', `Running in ${opts.mode} mode${paused() ? ', automation paused' : ''}.`),
+      githubItem,
+      !repos.length
+        ? item('repositories', 'Repositories', 'not_configured', 'No repositories are known yet.', 'Sync repositories from GitHub, then enable the ones CraftOps should work on.')
+        : item('repositories', 'Repositories', enabled.length ? 'ok' : 'warn', `${enabled.length} of ${repos.length} repositories enabled.`, 'Enable at least one repository. Nothing is discovered or run until you do.'),
+      await provider('claude', 'Claude'),
+      await provider('codex', 'Codex'),
+      item('isolation', 'Isolated validation', isolation.container ? 'ok' : 'warn', isolation.detail, 'Install Docker or Podman to validate contributor code in a container. Without it, community pull requests are inspected read-only.'),
+      item('policy', 'Rules', commands ? 'ok' : 'warn', commands ? `Policy version ${policyVersion()} with ${commands} validation command${commands === 1 ? '' : 's'}.` : `Policy version ${policyVersion()} has no validation commands.`, 'Add your build and test commands under validation.commands in the rules, so changes are checked before review.'),
+      item('push', 'Draft PR publishing', publishing.length ? 'ok' : 'warn', publishing.length ? `${publishing.length} enabled ${publishing.length === 1 ? 'repository allows' : 'repositories allow'} draft pull requests.` : 'Every enabled repository is read-only.', 'Switch a repository to "draft PR" mode to let CraftOps push its own branches and open draft pull requests.'),
+    ];
+    const ok = (id: SetupItem['id']) => items.find((i) => i.id === id)?.status === 'ok';
+    const providersReady = items.every((i) => (i.id !== 'claude' && i.id !== 'codex') || !needed.has(i.id) || i.status === 'ok');
+    return { items, liveReady: opts.mode === 'live' && ok('github') && ok('repositories') && providersReady };
+  }
+
+  /* ───── loop ───── */
+  let ticking: Promise<void> | null = null;
+  let timer: NodeJS.Timeout | null = null;
+  const tick = (): Promise<void> =>
+    stopped
+      ? Promise.resolve()
+      : (ticking ??= (async () => {
+          await reconciler.ifDue();
+          engine.schedule();
+        })().finally(() => {
+          ticking = null;
+        }));
+  const report = (error: unknown) => {
+    if (!stopped) store.event({ type: 'core.error', level: 'error', message: `Scheduler pass failed: ${errorText(error)}` });
+  };
+
+  return {
+    db,
+
+    snapshot: () => {
+      // read seq first: anything committed while reading is at worst replayed, never lost
+      const seq = store.feed.seq();
+      return {
+        seq, server: serverStatus(), repos: store.repos(), tasks: [...store.openTasks(), ...store.recentlyFinishedTasks(SNAPSHOT_FINISHED_TASKS)],
+        runs: [...store.runningRuns(), ...store.recentRuns(SNAPSHOT_FINISHED_RUNS)], usage: usageSummary(store, policy(null), now()), recentEvents: store.events({ limit: SNAPSHOT_EVENTS }),
+      };
+    },
+    taskDetail(id) {
+      const task = store.task(id);
+      if (!task) return null;
+      const artifact = store.artifact(id);
+      const stale = (sha: string | null) => sha !== null && sha !== task.headSha;
+      const blockedBy =
+        task.state === 'waiting_scope_lock' ? store.locks().filter((l) => l.taskId !== id && l.repoId === task.repoId && scopesOverlap(task.scope, l.paths)).map((l) => l.taskId)
+        : task.state === 'waiting_dependency' ? task.dependsOn.filter((dep) => {
+            const on = store.task(dep);
+            return on !== null && on.state !== 'completed' && !mergedEarly(on);
+          })
+        : [];
+      return {
+        task, timeline: store.events({ taskId: id, limit: TIMELINE_EVENTS }).reverse(), runs: store.runsOf(id), checks: store.checksOf(id), findings: store.findingsOf(id),
+        changedFiles: artifact.changedFiles, diff: artifact.diff, logTail: engine.liveTail(id) ?? artifact.logTail, blockedByTaskIds: blockedBy,
+        reviewStale: task.headSha !== null && (stale(task.reviewedSha) || stale(task.validatedSha)),
+      };
+    },
+    taskAction,
+    setPaused(next, reason, actor) {
+      store.write(() => {
+        store.meta.set('paused', next ? '1' : '0');
+        store.meta.set('paused_reason', reason ?? '');
+        // the kill switch: runs end now, their tasks stay where they are and are dispatched again on resume
+        if (next) engine.cancelRuns('Automation was paused');
+        else engine.replay();
+        store.event({ type: next ? 'server.paused' : 'server.resumed', level: next ? 'warn' : 'info', actor, message: next ? `Automation paused by ${actor.id}${reason ? `: ${reason}` : ''}` : `Automation resumed by ${actor.id}`, data: { reason } });
+        serverChanged();
+      });
+      return serverStatus();
+    },
+
+    events: (query) => store.events(query),
+    usage: (days) => usageReport(store, policy(null), now(), days),
+
+    policy: policyDocument,
+    validatePolicy(repoId, yaml) {
+      const result = repoId === null ? resolvePolicy(yaml, null) : resolved(yaml);
+      return result.ok ? { ok: true, issues: [], effective: result.policy } : { ok: false, issues: result.issues, effective: null };
+    },
+    updatePolicy,
+    policyHistory: (repoId) => store.policies.history(repoId).map(({ workflowMd: _workflowMd, ...version }) => version),
+
+    repos: () => store.repos(),
+    patchRepo(id, patch, actor) {
+      const repo = store.repo(id);
+      if (!repo) return null;
+      return store.write(() => {
+        const { policyOverride, ...rest } = patch;
+        // an override is policy: validated and versioned like any other policy change
+        if (policyOverride !== undefined && (policyOverride ?? '') !== (repo.policyOverride ?? '')) updatePolicy({ repoId: id, yaml: policyOverride ?? '' }, actor);
+        const next = store.saveRepo({ ...store.repo(id)!, ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)) });
+        if (repo.enabled && !next.enabled) engine.cancelRuns('Repository was disabled', (run) => run.repoId === id);
+        if (next.enabled) reconciler.markDirty(id);
+        store.event({ type: 'repo.updated', repoId: id, actor, message: `${repoSlug(next)} settings changed`, data: { enabled: next.enabled, mode: next.mode, priority: next.priority } });
+        return next;
+      });
+    },
+    async syncRepos(actor) {
+      const listed = await github.listRepos();
+      store.write(() => {
+        const known = store.repos();
+        for (const { owner, name, defaultBranch } of listed) {
+          const existing = known.find((r) => r.owner === owner && r.name === name);
+          if (existing?.defaultBranch === defaultBranch) continue;
+          // new repositories start disabled and read-only: activation is always an explicit human step
+          const added: Repo = { id: `${owner}--${name}`.toLowerCase(), owner, name, defaultBranch, enabled: false, mode: 'read_only', priority: 2, policyOverride: null, health: 'unknown', healthDetail: null, lastSyncedAt: null };
+          store.saveRepo(existing ? { ...existing, defaultBranch } : added);
+        }
+        store.event({ type: 'repos.synced', actor, message: `Repository list synced from GitHub (${listed.length} visible)`, data: { count: listed.length } });
+      });
+      return store.repos();
+    },
+
+    setupHealth,
+    ingestWebhook(event) {
+      return store.write(() => {
+        if (!store.recordDelivery(event.deliveryId)) return false;
+        const repo = store.repos().find((r) => r.owner === event.repo.owner && r.name === event.repo.name);
+        store.event({ type: 'github.webhook', repoId: repo?.id ?? null, actor: { kind: 'github', id: repoSlug(event.repo) }, message: `GitHub: ${event.kind} ${event.action}${event.number === null ? '' : ` #${event.number}`}`, data: { ...event }, correlationId: event.deliveryId });
+        if (repo) reconciler.markDirty(repo.id);
+        return true;
+      });
+    },
+    audit: (event) => void store.event({ ...event, data: event.data ?? {} }),
+    async backup(destDir) {
+      await mkdir(destDir, { recursive: true });
+      const path = join(destDir, `craftops-${new Date(now()).toISOString().replace(/[-:]|\.\d+/g, '')}.db`);
+      await sqliteBackup(db, path);
+      return { path, bytes: (await stat(path)).size };
+    },
+
+    onChange: store.feed.subscribe,
+    changesSince: store.feed.since,
+    onLog: engine.onLog,
+
+    tick,
+    idle: engine.idle,
+    start() {
+      const every = opts.tickMs ?? DEFAULT_TICK_MS;
+      if (stopped || timer || every <= 0) return;
+      timer = setInterval(() => void tick().catch(report), every);
+      timer.unref();
+      void tick().catch(report);
+    },
+    async stop() {
+      if (stopped) return;
+      if (timer) clearInterval(timer);
+      await ticking?.catch(() => {});
+      await engine.stop();
+      stopped = true;
+      db.close();
+    },
+  };
+}

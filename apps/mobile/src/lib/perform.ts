@@ -1,0 +1,73 @@
+import { isActive, type Task, type TaskAction } from '@craftops/contracts';
+import * as Haptics from 'expo-haptics';
+import * as Linking from 'expo-linking';
+import { Alert } from 'react-native';
+
+import { ACTION_LABELS } from './actions';
+import { announce } from './announce';
+import { errorMessage, getActive, until } from './session';
+
+const quiet = () => {};
+/** Haptics mark outcomes only: a server-confirmed action, or an error. Routine updates stay silent. */
+export const haptic = {
+  confirmed: () => void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(quiet),
+  error: () => void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(quiet),
+};
+
+/** Native confirmation. Resolves true only when the person chose `confirmLabel`. */
+export function confirm(title: string, message: string, confirmLabel: string, dismissLabel: string, destructive = false): Promise<boolean> {
+  return new Promise((resolve) =>
+    Alert.alert(
+      title,
+      message,
+      [
+        { text: dismissLabel, style: 'cancel', onPress: () => resolve(false) },
+        { text: confirmLabel, style: destructive ? 'destructive' : 'default', onPress: () => resolve(true) },
+      ],
+      { cancelable: true, onDismiss: () => resolve(false) },
+    ),
+  );
+}
+
+/**
+ * Runs a server call and reports its outcome: haptics, and `done` spoken to a screen reader once the server confirmed.
+ * Resolves to the error message (the caller shows it, which also speaks it), or null on success.
+ */
+export async function confirmed(call: () => Promise<unknown>, done?: string): Promise<string | null> {
+  try {
+    await call();
+    haptic.confirmed();
+    if (done) announce(done);
+    return null;
+  } catch (err) {
+    haptic.error();
+    return errorMessage(err, 'The server did not confirm the action.');
+  }
+}
+
+/** Asks before the two actions that throw work away. Resolves false when the person backed out. */
+export async function confirmTaskAction(task: Pick<Task, 'number' | 'state'>, action: TaskAction): Promise<boolean> {
+  if (action.action === 'cancel') return confirm(`Cancel #${task.number}?`, 'The task stops and is marked cancelled. A cancelled task cannot be restarted.', 'Cancel task', 'Keep task', true);
+  // pausing mid-run discards that run
+  if (action.action === 'pause' && isActive(task.state)) return confirm(`Pause #${task.number}?`, 'The running agent is stopped. The task goes back to the queue when you resume it.', 'Pause', 'Keep running');
+  return true;
+}
+
+/**
+ * Sends one task action and resolves to the error message, or null. On success it resolves only when the
+ * server's own update of the task has arrived, so a control can stay pending until what it shows is true.
+ */
+export async function performTaskAction(task: Pick<Task, 'id' | 'number' | 'version'>, action: TaskAction): Promise<string | null> {
+  const failure = await confirmed(async () => {
+    const result = await getActive().client.api.taskAction(task.id, action);
+    if (!result.ok) throw new Error(result.error ?? 'The server refused the action.');
+  }, `Task ${task.number}: ${ACTION_LABELS[action.action].toLowerCase()} accepted by the server.`);
+  if (!failure) await until((s) => s.status !== 'live' || (s.snapshot?.tasks.find((t) => t.id === task.id)?.version ?? task.version) > task.version);
+  return failure;
+}
+
+/** Task and PR links come from the server; only https is ever handed to the system. */
+export function openExternal(url: string | null) {
+  if (!url || !/^https:\/\//i.test(url)) return Alert.alert('Cannot open link', 'This item has no valid GitHub link.');
+  Linking.openURL(url).catch(() => Alert.alert('Cannot open link', url));
+}

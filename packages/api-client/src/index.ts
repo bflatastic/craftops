@@ -1,0 +1,307 @@
+import {
+  API_PREFIX,
+  ROUTES,
+  ServerMessage,
+  type ActionResult,
+  type ActivityEvent,
+  type Change,
+  type ClientMessage,
+  type Device,
+  type DeviceRole,
+  type EventQuery,
+  type PairRequest,
+  type PairResponse,
+  type PairingCode,
+  type PolicyDocument,
+  type PolicyIssue,
+  type PolicyValidation,
+  type PolicyVersion,
+  type Repo,
+  type RepoPatch,
+  type ServerStatus,
+  type SetupHealth,
+  type Snapshot,
+  type TaskAction,
+  type TaskDetail,
+  type UsageReport,
+} from '@craftops/contracts';
+
+export class ApiRequestError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    /** per-field problems, sent with a 422 from PUT /policy */
+    readonly issues: PolicyIssue[] = [],
+  ) {
+    super(message);
+    this.name = 'ApiRequestError';
+  }
+  /** the request never reached the server (offline, DNS, refused) */
+  get network() {
+    return this.status === 0;
+  }
+}
+
+export interface ClientOptions {
+  /** server origin, e.g. http://127.0.0.1:7420 — no trailing path */
+  baseUrl: string;
+  /** read on every request so a re-pair takes effect immediately */
+  getToken: () => string | null;
+  fetch?: typeof fetch;
+  WebSocket?: typeof WebSocket;
+  /** called when the server rejects the token; the app should return to pairing */
+  onUnauthorized?: () => void;
+}
+
+export type ConnectionStatus = 'idle' | 'connecting' | 'live' | 'offline' | 'unauthorized';
+
+export interface RealtimeState {
+  status: ConnectionStatus;
+  /** authoritative state plus applied changes; null until the first sync (or the cached copy when offline) */
+  snapshot: Snapshot | null;
+  /** epoch ms of the last successful sync with the server */
+  syncedAt: number | null;
+  /** true when `snapshot` may be out of date: not live, or loaded from a cache */
+  stale: boolean;
+  /** last connection problem in plain language, null when live */
+  error: string | null;
+}
+
+const RUNS_KEPT = 200;
+const EVENTS_KEPT = 200;
+
+const upsert = <T extends { id: string }>(list: T[], item: T): T[] => {
+  const i = list.findIndex((x) => x.id === item.id);
+  if (i === -1) return [...list, item];
+  const next = list.slice();
+  next[i] = item;
+  return next;
+};
+
+/** Pure reducer: exported for tests and for clients that keep their own store. */
+export function applyChanges(snapshot: Snapshot, seq: number, changes: Change[]): Snapshot {
+  const next = { ...snapshot, seq };
+  for (const c of changes) {
+    switch (c.entity) {
+      case 'task': {
+        const current = next.tasks.find((t) => t.id === c.data.id);
+        // a late duplicate must never roll a task back
+        if (!current || current.version <= c.data.version) next.tasks = upsert(next.tasks, c.data);
+        break;
+      }
+      case 'run':
+        next.runs = upsert(next.runs, c.data).slice(-RUNS_KEPT);
+        break;
+      case 'repo':
+        next.repos = upsert(next.repos, c.data);
+        break;
+      case 'server':
+        next.server = c.data;
+        break;
+      case 'usage':
+        next.usage = c.data;
+        break;
+      case 'event':
+        next.recentEvents = [c.data, ...next.recentEvents].slice(0, EVENTS_KEPT);
+        break;
+    }
+  }
+  return next;
+}
+
+export function createClient(opts: ClientOptions) {
+  const doFetch = opts.fetch ?? globalThis.fetch.bind(globalThis);
+  const WS = opts.WebSocket ?? globalThis.WebSocket;
+  const base = opts.baseUrl.replace(/\/+$/, '') + API_PREFIX;
+
+  async function request<T>(method: string, path: string, body?: unknown, query?: Record<string, unknown>): Promise<T> {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(query ?? {})) if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
+    const token = opts.getToken();
+    let res: Response;
+    try {
+      res = await doFetch(base + path + (qs.size ? `?${qs}` : ''), {
+        method,
+        headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...(token ? { authorization: `Bearer ${token}` } : {}) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch (err) {
+      throw new ApiRequestError(0, 'network', err instanceof Error ? err.message : 'Network request failed');
+    }
+    if (res.status === 204) return undefined as T;
+    const json = (await res.json().catch(() => null)) as { error?: { code?: string; message?: string }; issues?: PolicyIssue[] } | null;
+    if (!res.ok) {
+      if (res.status === 401 && token) opts.onUnauthorized?.();
+      throw new ApiRequestError(res.status, json?.error?.code ?? 'error', json?.error?.message ?? `Request failed (${res.status})`, json?.issues);
+    }
+    return json as T;
+  }
+
+  const api = {
+    health: () => request<{ ok: boolean; version: string; mode: 'demo' | 'live' }>('GET', ROUTES.health),
+    pair: (body: PairRequest) => request<PairResponse>('POST', ROUTES.pair, body),
+    snapshot: () => request<Snapshot>('GET', ROUTES.snapshot),
+    task: (id: string) => request<TaskDetail>('GET', ROUTES.task(id)),
+    taskAction: (id: string, action: TaskAction) => request<ActionResult>('POST', ROUTES.taskActions(id), action),
+    bulkAction: (taskIds: string[], action: TaskAction) => request<ActionResult[]>('POST', ROUTES.tasksBulk, { taskIds, action }),
+    pause: (reason?: string) => request<ServerStatus>('POST', ROUTES.serverPause, { reason }),
+    resume: () => request<ServerStatus>('POST', ROUTES.serverResume, {}),
+    events: (query: Partial<EventQuery> = {}) => request<ActivityEvent[]>('GET', ROUTES.events, undefined, query),
+    usage: (days = 30) => request<UsageReport>('GET', ROUTES.usage, undefined, { days }),
+    policy: (repoId: string | null = null) => request<PolicyDocument>('GET', ROUTES.policy, undefined, { repoId }),
+    validatePolicy: (repoId: string | null, yaml: string) => request<PolicyValidation>('POST', ROUTES.policyValidate, { repoId, yaml }),
+    updatePolicy: (input: { repoId: string | null; yaml: string; workflowMd?: string; note?: string }) => request<PolicyDocument>('PUT', ROUTES.policy, input),
+    policyHistory: (repoId: string | null = null) => request<PolicyVersion[]>('GET', ROUTES.policyHistory, undefined, { repoId }),
+    repos: () => request<Repo[]>('GET', ROUTES.repos),
+    patchRepo: (id: string, patch: RepoPatch) => request<Repo>('PATCH', ROUTES.repo(id), patch),
+    syncRepos: () => request<Repo[]>('POST', ROUTES.reposSync, {}),
+    setupHealth: () => request<SetupHealth>('GET', ROUTES.setupHealth),
+    devices: () => request<Device[]>('GET', ROUTES.devices),
+    createPairingCode: (role: DeviceRole) => request<PairingCode>('POST', ROUTES.pairingCodes, { role }),
+    revokeDevice: (id: string) => request<void>('DELETE', ROUTES.device(id)),
+    registerPushToken: (expoPushToken: string) => request<void>('POST', ROUTES.pushToken, { expoPushToken }),
+    backup: () => request<{ path: string; bytes: number }>('POST', ROUTES.backup, {}),
+  };
+
+  /* ───────────── realtime store (useSyncExternalStore-compatible) ───────────── */
+
+  let state: RealtimeState = { status: 'idle', snapshot: null, syncedAt: null, stale: true, error: null };
+  const listeners = new Set<() => void>();
+  const logListeners = new Map<string, Set<(lines: string[]) => void>>();
+  let socket: WebSocket | null = null;
+  let retry: ReturnType<typeof setTimeout> | null = null;
+  let attempt = 0;
+  let wanted = false;
+  /** false while the snapshot came from a local cache: its seq cannot be replayed from */
+  let canReplay = false;
+
+  const set = (patch: Partial<RealtimeState>) => {
+    state = { ...state, ...patch };
+    listeners.forEach((l) => l());
+  };
+  const send = (msg: ClientMessage) => {
+    if (socket?.readyState === 1) socket.send(JSON.stringify(msg));
+  };
+
+  async function resync() {
+    try {
+      const snapshot = await api.snapshot();
+      canReplay = true;
+      set({ snapshot, syncedAt: Date.now(), status: 'live', stale: false, error: null });
+    } catch (err) {
+      // the socket is up but the snapshot failed: drop it so the normal backoff path retries both
+      set({ stale: true, error: err instanceof Error ? err.message : 'Sync failed' });
+      socket?.close();
+    }
+  }
+
+  function scheduleReconnect() {
+    if (!wanted || retry) return;
+    // exponential backoff with jitter, capped at 30s
+    const delay = Math.min(30_000, 500 * 2 ** attempt++) * (0.5 + Math.random() / 2);
+    retry = setTimeout(() => {
+      retry = null;
+      open();
+    }, delay);
+  }
+
+  function open() {
+    const token = opts.getToken();
+    if (!wanted || socket) return;
+    if (!token) return set({ status: 'unauthorized', stale: true, error: 'Not paired with a server' });
+    set({ status: state.status === 'live' ? 'live' : 'connecting' });
+    const ws = new WS(base.replace(/^http/, 'ws') + ROUTES.ws);
+    socket = ws;
+    // the token travels in the first frame, never in the URL
+    ws.onopen = () => send({ type: 'auth', token, lastSeq: canReplay && state.snapshot ? state.snapshot.seq : null });
+    ws.onmessage = (ev) => {
+      const parsed = ServerMessage.safeParse(JSON.parse(String(ev.data)));
+      if (!parsed.success) return;
+      const msg = parsed.data;
+      if (msg.type === 'ready') {
+        attempt = 0;
+        for (const taskId of logListeners.keys()) send({ type: 'subscribe_logs', taskId });
+        if (msg.resync || !state.snapshot) void resync();
+        else set({ status: 'live', stale: false, error: null, syncedAt: Date.now() });
+      } else if (msg.type === 'change') {
+        const snap = state.snapshot;
+        if (!snap || msg.seq <= snap.seq) return;
+        // a gap means we missed a batch: discard and reload authoritative state
+        if (msg.seq !== snap.seq + 1) return void resync();
+        set({ snapshot: applyChanges(snap, msg.seq, msg.changes), syncedAt: Date.now() });
+      } else if (msg.type === 'log') {
+        logListeners.get(msg.taskId)?.forEach((l) => l(msg.lines));
+      } else if (msg.type === 'error' && msg.code === 'unauthorized') {
+        wanted = false;
+        set({ status: 'unauthorized', stale: true, error: msg.message });
+        opts.onUnauthorized?.();
+      }
+    };
+    ws.onclose = () => {
+      if (socket !== ws) return;
+      socket = null;
+      if (state.status !== 'unauthorized') set({ status: wanted ? 'offline' : 'idle', stale: true, error: wanted ? 'Connection lost — retrying' : null });
+      scheduleReconnect();
+    };
+    ws.onerror = () => ws.close();
+  }
+
+  const realtime = {
+    getState: () => state,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    /** Show a locally cached snapshot (marked stale) until the server answers. */
+    hydrate(snapshot: Snapshot, syncedAt: number) {
+      if (!state.snapshot) set({ snapshot, syncedAt, stale: true });
+    },
+    connect() {
+      wanted = true;
+      attempt = 0;
+      open();
+    },
+    disconnect() {
+      wanted = false;
+      if (retry) clearTimeout(retry);
+      retry = null;
+      socket?.close();
+      socket = null;
+      set({ status: 'idle', stale: true });
+    },
+    /** Manual refresh (pull-to-refresh): refetch the snapshot when connected, otherwise retry the connection now. */
+    async refresh() {
+      if (socket?.readyState === 1) await resync();
+      else realtime.retryNow();
+    },
+    /** Reconnect immediately (app foregrounded, network came back). */
+    retryNow() {
+      if (!wanted || socket) return;
+      if (retry) clearTimeout(retry);
+      retry = null;
+      attempt = 0;
+      open();
+    },
+    /** Live sanitized log lines for one task. Returns the unsubscribe function. */
+    subscribeLogs(taskId: string, listener: (lines: string[]) => void) {
+      let set_ = logListeners.get(taskId);
+      if (!set_) {
+        logListeners.set(taskId, (set_ = new Set()));
+        send({ type: 'subscribe_logs', taskId });
+      }
+      set_.add(listener);
+      return () => {
+        set_.delete(listener);
+        if (set_.size === 0) {
+          logListeners.delete(taskId);
+          send({ type: 'unsubscribe_logs', taskId });
+        }
+      };
+    },
+  };
+
+  return { api, realtime };
+}
+
+export type CraftOpsClient = ReturnType<typeof createClient>;

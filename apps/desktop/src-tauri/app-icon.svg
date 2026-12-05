@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Placeholder mark. Regenerate icons/ after editing: tauri icon src-tauri/app-icon.svg -->
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="#191A1D"/>
+  <path d="M700 380A230 230 0 1 0 700 644" fill="none" stroke="#EDEDEF" stroke-width="96" stroke-linecap="round"/>
+</svg>

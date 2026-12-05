@@ -1,0 +1,41 @@
+# Security model
+
+CraftOps is for ordinary, authorized software development and defensive code review on repositories you explicitly enable. Offensive security work, exploit development and testing against third-party systems are out of scope and are not implemented.
+
+## Rules that live in code, not prompts
+
+`HARD_RULES` (`packages/contracts/src/policy.ts`) are constants. No policy file, issue, PR, comment, file or tool output can change them.
+
+| Rule | Where it is enforced |
+|---|---|
+| Never merge | There is no merge operation on `GitHubPort`. A source test in `packages/github` fails if one appears. |
+| Never push to a protected or default branch | Publication gate (`checkPublication`), worker `push` (bot-prefix only; policy validation rejects any prefix other than `craftops/`), and GitHub branch protection |
+| Never force-push | Worker `push` has no force flag; non-fast-forward is an error |
+| Never write to a contributor's branch | Gate + worker prefix check. Community PRs are inspected read-only. |
+| Workers cannot publish | Only the orchestrator calls publication methods; agent tool policy denies `git push`, `gh`, network tools |
+| No permission expansion | The GitHub package contains no settings, collaborator or protection calls |
+| Evidence is bound to a commit | Checks, findings and verdicts store the SHA; the gate requires `validatedSha == reviewedSha == headSha`. After publication, a commit on the CraftOps branch that CraftOps did not make takes the task out of `ready_for_merge`: it is validated and reviewed read-only, never built on. A checkout holding changes that are not part of the commit is never validated or reviewed as that commit: a CraftOps branch is parked, an inspection checkout is recreated. |
+| Fail closed | Missing authorization, unknown state or unavailable isolation → the task is parked with its reason. CI counts as green only on positive evidence for that commit: at least one deciding check passed, none failed, none pending. A required check that has not reported counts as pending. This holds for CraftOps branches and community PRs alike, and is re-checked while a task sits in `ready_for_merge`. Publication without any passed check is denied (no validation commands and `requireCi: false`). |
+| Git metadata is off limits to agents | Tool policy denies writes that name a `.git` component; the worker runs git with an explicit git-dir and restores a planted `.git`, a mirror-config edit or a nested repository. The run is discarded, the task parked `blocked`, an error-level audit event written. |
+
+## Trust boundaries
+
+- **Control plane (trusted):** orchestrator process, SQLite database, GitHub App credentials, provider API keys.
+- **Untrusted input:** every issue/PR title, body, comment, label, CI check name, diff, repository file, dependency script and tool output, and everything a model returns (plan, scope, findings). It reaches models only inside data blocks whose delimiter carries a fresh random value per block, so content cannot close one, and it is never interpreted as instructions, policy or authorization. A triage scope that is not a plain path prefix locks the whole repository instead of nothing. Model text on its way to GitHub (PR body, review comment, commit subject) is length-bounded and stripped of closing keywords, live mentions and HTML.
+- **Workers:** one git worktree per task. Validation commands come only from policy. They run with a scrubbed environment (no tokens); on the host runner they still share the service account's filesystem and network (see Limits). Contributor code is executed only inside a container runner (`--network none`, all capabilities dropped, non-root, no Docker socket), and only when policy allows it; the default is read-only inspection plus the repository's own CI results. The container mounts the worktree read-write, so what it leaves there is treated as untrusted: host git never reads configuration or hooks from the worktree.
+- **Agents:** an environment allowlist (no GitHub credentials), a tool allowlist per role (reviews and triage are read-only), repository-provided agent configuration is not loaded.
+- **Secrets:** git credentials are passed per invocation through environment config — never in argv, URLs or `.git/config`. Logs pass through `redactSecrets` before storage or streaming, and so does every text field a model returns before it is stored, shown or sent to GitHub. Redaction matches known token formats and the service's own configured credentials; the diff stored for clients is masked the same way, but the commit is not rewritten, so a secret an agent writes into a file still reaches the branch and the pull request on GitHub.
+
+## Clients and remote access
+
+- No unauthenticated API. Devices pair with a single-use code that expires in 10 minutes and receive a revocable token (stored hashed on the server, in the OS keychain / SecureStore on the client).
+- Roles: `viewer` (read), `operator` (task controls, pause/resume), `admin` (policy, repositories, devices, backups). Checked server-side on every request.
+- The server refuses to bind a non-loopback address without TLS unless you declare the interface a trusted private network (Tailscale/WireGuard).
+- Recommended remote setup: Tailscale. Alternative: TLS endpoint with a real certificate.
+- Pairing, revocation, policy changes and every external mutation are written to the audit log (Activity).
+
+## Limits of this release
+
+- The container runner is implemented but **not exercised on the development machine** (no Docker/WSL distribution installed). Until it is verified on your host, keep `validation.runContributorCode: never`.
+- Host-runner validation executes your repository's own commands on the machine running the orchestrator. Run the service on a dedicated Linux host or VM for anything beyond trusted first-party code.
+- Prompt injection is mitigated structurally, not eliminated. Triage and review are read-only, and nothing a model returns reaches GitHub without the gate. The implement role edits files and runs shell commands in its worktree; the command filter is a text guard, not a sandbox, so on the host runner an injected instruction can do whatever the service account can. Human review of every PR remains mandatory — which is also why merge is human-only.

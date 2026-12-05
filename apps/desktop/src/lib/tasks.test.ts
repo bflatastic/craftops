@@ -1,0 +1,115 @@
+import { describe, expect, it } from 'vitest';
+import { makeTask } from '../test/fixtures';
+import { DEFAULT_VIEW, NEEDS_YOU, eventMessage, filterTasks, isLegal, legalActions, legalTargets, parseView, serializeView, sortTasks, summarizeResults, toggleSelection, upcomingTasks } from './tasks';
+
+const repos = new Map([
+  ['r1', 'acme/app'],
+  ['r2', 'acme/docs'],
+]);
+const tasks = [
+  makeTask({ id: 'a', number: 1, title: 'Fix zoom', state: 'queued', priority: 2, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-04T00:00:00Z' }),
+  makeTask({ id: 'b', number: 2, title: 'Export dialog', state: 'implementing', priority: 1, createdAt: '2026-12-02T00:00:00Z', updatedAt: '2026-12-03T00:00:00Z', usage: { ...makeTask().usage, costUsd: 2 } }),
+  makeTask({ id: 'c', number: 3, title: 'Flaky test', state: 'failed', stateReason: 'Tests failed', priority: 0, repoId: 'r2', createdAt: '2026-12-03T00:00:00Z', updatedAt: '2026-12-05T00:00:00Z' }),
+  makeTask({ id: 'd', number: 4, title: 'Typo', kind: 'pr_review', state: 'paused', pausedFrom: 'queued', priority: 2, createdAt: '2026-11-30T00:00:00Z' }),
+  makeTask({ id: 'e', number: 5, title: 'Old work', state: 'completed', priority: 3 }),
+];
+const ids = (list: readonly { id: string }[]) => list.map((t) => t.id).join('');
+const view = (patch: Partial<typeof DEFAULT_VIEW>) => ({ ...DEFAULT_VIEW, ...patch });
+
+describe('task view', () => {
+  it('round-trips through the URL and writes only non-defaults', () => {
+    expect(serializeView(DEFAULT_VIEW)).toBe('');
+    const v = view({ view: 'board', q: 'zoom fix', repo: 'r2', status: 'g:attention', kind: 'issue', priority: '0', blocker: true, done: true, sort: 'cost', dir: 'asc' });
+    expect(parseView(serializeView(v))).toEqual(v);
+  });
+  it('falls back to defaults for unknown parameters', () => {
+    expect(parseView('view=grid&status=nope&sort=name&priority=9&dir=sideways')).toEqual(DEFAULT_VIEW);
+    expect(parseView('sort=cost').dir).toBe('desc');
+    expect(parseView(`status=${NEEDS_YOU}`).status).toBe(NEEDS_YOU);
+  });
+});
+
+describe('eventMessage', () => {
+  it('shows state labels for a transition and leaves every other event as sent', () => {
+    expect(eventMessage({ type: 'task.transition', message: '#12 waiting_ci → ready_for_merge: checks passed', data: { from: 'waiting_ci', to: 'ready_for_merge' } })).toBe('#12 Waiting for CI → Ready for merge review: checks passed');
+    expect(eventMessage({ type: 'task.reprioritized', message: '#12 priority 2 → 0', data: { from: 2, to: 0 } })).toBe('#12 priority 2 → 0');
+  });
+});
+
+describe('filterTasks', () => {
+  it('searches title, #number and repository, requiring every term', () => {
+    expect(ids(filterTasks(tasks, view({ q: 'zoom' }), repos))).toBe('a');
+    expect(ids(filterTasks(tasks, view({ q: '#3' }), repos))).toBe('c');
+    expect(ids(filterTasks(tasks, view({ q: 'acme/docs' }), repos))).toBe('c');
+    expect(ids(filterTasks(tasks, view({ q: 'fix docs' }), repos))).toBe('');
+  });
+  it('filters by repo, state, group, kind, priority and blocker', () => {
+    expect(ids(filterTasks(tasks, view({ repo: 'r2' }), repos))).toBe('c');
+    expect(ids(filterTasks(tasks, view({ status: 'paused' }), repos))).toBe('d');
+    expect(ids(filterTasks(tasks, view({ status: 'g:attention' }), repos))).toBe('c');
+    expect(ids(filterTasks(tasks, view({ kind: 'pr_review' }), repos))).toBe('d');
+    expect(ids(filterTasks(tasks, view({ priority: '2' }), repos))).toBe('ad');
+    expect(ids(filterTasks(tasks, view({ blocker: true }), repos))).toBe('cd');
+  });
+  it('hides finished work unless it is asked for', () => {
+    expect(ids(filterTasks(tasks, DEFAULT_VIEW, repos))).toBe('abcd');
+    expect(ids(filterTasks(tasks, view({ done: true }), repos))).toBe('abcde');
+    expect(ids(filterTasks(tasks, view({ status: 'g:done' }), repos))).toBe('e');
+    expect(ids(filterTasks(tasks, view({ status: 'completed' }), repos))).toBe('e');
+  });
+  it('filters to what needs the user: blocked, failed and ready for merge review', () => {
+    const ready = makeTask({ id: 'f', state: 'ready_for_merge' });
+    expect(ids(filterTasks([...tasks, ready], view({ status: NEEDS_YOU }), repos))).toBe('cf');
+  });
+});
+
+describe('sortTasks', () => {
+  it('sorts by each key in both directions with a stable tiebreak', () => {
+    // the default: state group (attention, active, …, done), then priority, then age
+    expect(ids(sortTasks(tasks, 'state', 'asc'))).toBe('cbdae');
+    expect(ids(sortTasks(tasks.slice(0, 4), 'priority', 'asc'))).toBe('cbda');
+    expect(ids(sortTasks(tasks.slice(0, 4), 'age', 'desc'))).toBe('dabc');
+    expect(ids(sortTasks(tasks.slice(0, 3), 'updated', 'desc'))).toBe('cab');
+    expect(ids(sortTasks(tasks.slice(0, 3), 'cost', 'desc'))).toBe('bac');
+  });
+  it('lists upcoming work in dispatch order without paused or active tasks', () => {
+    expect(ids(upcomingTasks(tasks))).toBe('a');
+  });
+});
+
+describe('legal actions', () => {
+  const [queued, active, failed, paused, done] = tasks as [(typeof tasks)[0], (typeof tasks)[0], (typeof tasks)[0], (typeof tasks)[0], (typeof tasks)[0]];
+  it('follows the state machine for a single task', () => {
+    expect(legalActions([queued])).toEqual(['pause', 'cancel', 'reprioritize']);
+    expect(legalActions([failed])).toEqual(['pause', 'cancel', 'retry', 'reprioritize']);
+    expect(legalActions([paused])).toEqual(['resume', 'cancel', 'reprioritize']);
+    expect(legalActions([done])).toEqual([]);
+    expect(isLegal(active, 'retry')).toBe(false);
+  });
+  it('offers a bulk action when it is legal for at least one selected task and targets only those', () => {
+    expect(legalActions([queued, paused, done])).toEqual(['pause', 'resume', 'cancel', 'reprioritize']);
+    expect(ids(legalTargets([queued, paused, done], 'pause'))).toBe('a');
+    expect(ids(legalTargets([queued, failed, done], 'retry'))).toBe('c');
+    expect(legalActions([])).toEqual([]);
+  });
+  it('reports bulk results per task', () => {
+    const summary = summarizeResults('pause', [{ taskId: 'a', ok: true, error: null }, { taskId: 'c', ok: false, error: 'Already terminal' }], tasks);
+    expect(summary).toEqual({ ok: 1, failures: ['#3: Already terminal'], text: '1 paused, 1 failed' });
+  });
+});
+
+describe('toggleSelection', () => {
+  const order = ['a', 'b', 'c', 'd'];
+  it('toggles one id', () => {
+    const one = toggleSelection(new Set(), order, 'b', null, false);
+    expect([...one]).toEqual(['b']);
+    expect([...toggleSelection(one, order, 'b', 'b', false)]).toEqual([]);
+  });
+  it('selects the range from the anchor with shift, in either direction', () => {
+    expect([...toggleSelection(new Set(['a']), order, 'c', 'a', true)].sort()).toEqual(['a', 'b', 'c']);
+    expect([...toggleSelection(new Set(['d']), order, 'b', 'd', true)].sort()).toEqual(['b', 'c', 'd']);
+  });
+  it('falls back to a plain toggle when the anchor is no longer visible', () => {
+    expect([...toggleSelection(new Set(), order, 'c', 'gone', true)]).toEqual(['c']);
+  });
+});

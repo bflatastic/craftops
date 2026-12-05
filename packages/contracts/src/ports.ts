@@ -233,7 +233,9 @@ export type SchedulerDecision =
   /** start a run: the orchestrator claims it transactionally (lease + locks) or drops the decision */
   | { type: 'start'; taskId: string; stage: TaskState; role: AgentRole; provider: Provider; model: string | null; reasoningEffort?: 'low' | 'medium' | 'high'; lockPaths: string[] }
   /** move a task to a waiting/blocked state (or back to queued) with a plain-language reason */
-  | { type: 'move'; taskId: string; to: TaskState; reason: string; blockedByTaskIds?: string[] };
+  | { type: 'move'; taskId: string; to: TaskState; reason: string; blockedByTaskIds?: string[] }
+  /** no state change: record why a runnable task is not starting yet (no free slot, budget reached, backoff) */
+  | { type: 'explain'; taskId: string; reason: string };
 
 export type PlanDispatch = (input: SchedulerInput) => SchedulerDecision[];
 

@@ -1,0 +1,313 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, readdirSync } from 'node:fs';
+import type { HookInput, Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { AgentEvent, AgentRunRequest } from '@craftops/contracts';
+import { createClaudeAdapter } from './claude';
+
+afterEach(() => vi.unstubAllEnvs());
+
+const KEY = 'sk-ant-test-0000000000000000';
+const CWD = process.platform === 'win32' ? 'C:\\craftops\\worktrees\\t1' : '/srv/craftops/worktrees/t1';
+
+const request = (over: Partial<AgentRunRequest> = {}): AgentRunRequest => ({
+  runId: 'run-1',
+  role: 'implement',
+  model: 'claude-test-model',
+  cwd: CWD,
+  readOnly: false,
+  system: 'You are the implementer.',
+  prompt: 'Fix the bug.',
+  outputSchema: { type: 'object', properties: { summary: { type: 'string' } } },
+  limits: { maxTurns: 12, timeoutMs: 5_000, maxCostUsd: 2 },
+  resumeSession: null,
+  ...over,
+});
+
+/* Scripted SDK messages. Only the fields the adapter reads are filled in, hence the single cast. */
+const message = (fields: Record<string, unknown>) => ({ uuid: 'uuid', session_id: 'sess-1', ...fields }) as unknown as SDKMessage;
+const assistant = (content: unknown[], error?: string) => message({ type: 'assistant', parent_tool_use_id: null, error, message: { id: 'msg-1', content } });
+const result = (fields: Record<string, unknown> = {}) =>
+  message({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    result: '',
+    errors: [],
+    total_cost_usd: 0.42,
+    modelUsage: {
+      'claude-test-model': { inputTokens: 100, outputTokens: 40, cacheReadInputTokens: 1000, cacheCreationInputTokens: 200, costUSD: 0.4 },
+      'claude-small-model': { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.02 },
+    },
+    ...fields,
+  });
+const USAGE = { inputTokens: 110, outputTokens: 45, cacheReadTokens: 1000, cacheWriteTokens: 200, costUsd: 0.42, estimated: false };
+const never = new Promise<never>(() => {});
+
+function harness(script: (options: Options) => AsyncGenerator<SDKMessage>, adapterOptions: { apiKey?: string } = { apiKey: KEY }) {
+  const calls: Array<{ prompt: string; options: Options }> = [];
+  const events: AgentEvent[] = [];
+  const controller = new AbortController();
+  const adapter = createClaudeAdapter({
+    ...adapterOptions,
+    query: (params) => {
+      calls.push(params);
+      return script(params.options);
+    },
+  });
+  const run = (req: AgentRunRequest) => adapter.run(req, { signal: controller.signal, onEvent: (e) => void events.push(e) });
+  return { adapter, calls, events, controller, run, options: () => calls[0]!.options };
+}
+
+describe('claude adapter', () => {
+  it('maps the request to SDK options and returns output, usage and events', async () => {
+    const h = harness(async function* () {
+      yield message({ type: 'system', subtype: 'init' });
+      yield assistant([
+        { type: 'text', text: 'Looking at the code.\n\nFound it.' },
+        { type: 'tool_use', id: 't1', name: 'Edit', input: { file_path: 'src/a.ts', old_string: 'SECRET OLD CONTENT', new_string: 'SECRET NEW CONTENT' } },
+        { type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'pnpm test\necho second line' } },
+      ]);
+      yield result({ structured_output: { summary: 'fixed' }, result: 'ignored when structured output is present' });
+    });
+    const res = await h.run(request({ reasoningEffort: 'high' }));
+
+    expect(res).toEqual({ status: 'succeeded', failureClass: null, failureDetail: null, retryAfterMs: null, output: { summary: 'fixed' }, usage: USAGE, sessionRef: 'sess-1' });
+    expect(h.events).toEqual([
+      { type: 'log', line: 'Looking at the code.' },
+      { type: 'log', line: 'Found it.' },
+      { type: 'tool', name: 'Edit', summary: 'src/a.ts' },
+      { type: 'tool', name: 'Bash', summary: 'pnpm test' },
+      { type: 'usage', usage: USAGE },
+    ]);
+    expect(h.calls[0]!.prompt).toBe('Fix the bug.');
+    expect(h.options()).toMatchObject({
+      cwd: CWD,
+      model: 'claude-test-model',
+      effort: 'high',
+      maxTurns: 12,
+      maxBudgetUsd: 2,
+      systemPrompt: 'You are the implementer.',
+      resume: undefined,
+      outputFormat: { type: 'json_schema', schema: request().outputSchema },
+      settingSources: [],
+      strictMcpConfig: true,
+      tools: ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash'],
+      permissionMode: 'default',
+      persistSession: true,
+    });
+    for (const unsafe of ['allowedTools', 'mcpServers', 'plugins', 'allowDangerouslySkipPermissions', 'additionalDirectories'] as const) expect(h.options()[unsafe]).toBeUndefined();
+  });
+
+  it('resumes a session, omits the model for "default" and extracts JSON from the final text', async () => {
+    const h = harness(async function* () {
+      yield result({ session_id: 'sess-2', result: 'Done.\n```json\n{"summary":"from text"}\n```' });
+    });
+    const res = await h.run(request({ model: 'default', resumeSession: 'sess-0' }));
+    expect(res).toMatchObject({ status: 'succeeded', output: { summary: 'from text' }, sessionRef: 'sess-2' });
+    expect(h.options()).toMatchObject({ resume: 'sess-0', model: undefined, effort: undefined });
+  });
+
+  it('fails with invalid_output when the answer is not JSON, keeping usage', async () => {
+    const h = harness(async function* () {
+      yield result({ result: 'I could not finish the task.' });
+    });
+    expect(await h.run(request())).toMatchObject({ status: 'failed', failureClass: 'invalid_output', output: null, usage: USAGE, sessionRef: 'sess-1' });
+
+    const retries = harness(async function* () {
+      yield result({ subtype: 'error_max_structured_output_retries', is_error: true });
+    });
+    expect(await retries.run(request())).toMatchObject({ status: 'failed', failureClass: 'invalid_output' });
+  });
+
+  it('classifies a rate limit and carries the provider retry hint', async () => {
+    const h = harness(async function* () {
+      yield message({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 3, retry_delay_ms: 30_000, error_status: 429, error: 'rate_limit' });
+      yield assistant([{ type: 'text', text: 'API Error: 429' }], 'rate_limit');
+      yield result({ is_error: true, api_error_status: 429, result: 'API Error: 429 rate_limit_error' });
+    });
+    expect(await h.run(request())).toMatchObject({ status: 'failed', failureClass: 'rate_limit', retryAfterMs: 30_000, failureDetail: 'API Error: 429 rate_limit_error', output: null });
+
+    const thrown = harness(async function* () {
+      yield message({ type: 'system', subtype: 'init' });
+      throw new Error('Claude Code process exited with code 1: 529 overloaded_error (retry-after: 12)');
+    });
+    expect(await thrown.run(request())).toMatchObject({ status: 'failed', failureClass: 'rate_limit', retryAfterMs: 12_000 });
+
+    const subscription = harness(async function* () {
+      yield message({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: Math.floor(Date.now() / 1000) + 600 } });
+      yield result({ subtype: 'error_during_execution', is_error: true, errors: ['Limit reached'] });
+    });
+    const limited = await subscription.run(request());
+    expect(limited).toMatchObject({ status: 'failed', failureClass: 'rate_limit' });
+    expect(limited.retryAfterMs).toBeGreaterThan(590_000);
+    expect(limited.retryAfterMs).toBeLessThanOrEqual(600_000);
+  });
+
+  it('classifies billing and authentication failures without a retry hint', async () => {
+    const billing = harness(async function* () {
+      yield assistant([{ type: 'text', text: 'Credit balance is too low' }], 'billing_error');
+      yield result({ is_error: true, api_error_status: 400, result: 'Credit balance is too low' });
+    });
+    expect(await billing.run(request())).toMatchObject({ status: 'failed', failureClass: 'quota', retryAfterMs: null });
+
+    const auth = harness(async function* () {
+      yield message({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 3, retry_delay_ms: 500, error_status: 500, error: 'server_error' });
+      yield result({ is_error: true, api_error_status: 401, result: `Invalid API key ${KEY}` });
+    });
+    expect(await auth.run(request())).toMatchObject({ status: 'failed', failureClass: 'auth', retryAfterMs: null, failureDetail: 'Invalid API key [REDACTED]' });
+  });
+
+  it('stops at once when the CLI starts retrying a rejected key, instead of waiting out its retries', async () => {
+    // observed with the bundled CLI: a 401 is retried up to 10 times with growing delays
+    const h = harness(async function* () {
+      yield message({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 2_000, error_status: 401, error: 'authentication_failed' });
+      await never;
+    });
+    expect(await h.run(request())).toMatchObject({ status: 'failed', failureClass: 'auth', retryAfterMs: null, failureDetail: expect.stringContaining('HTTP 401'), sessionRef: 'sess-1' });
+    expect(h.options().abortController!.signal.aborted).toBe(true);
+
+    const overloaded = harness(async function* () {
+      yield message({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 2_000, error_status: 529, error: 'overloaded' });
+      yield result({ structured_output: { summary: 'recovered' } });
+    });
+    expect(await overloaded.run(request())).toMatchObject({ status: 'succeeded', output: { summary: 'recovered' } });
+  });
+
+  it('refuses to run without a key and reports availability without calling the SDK', async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', '');
+    const h = harness(async function* () {
+      yield result();
+    }, {});
+    expect(await h.adapter.available()).toEqual({ ok: false, detail: expect.stringContaining('ANTHROPIC_API_KEY') });
+    expect(await h.run(request())).toMatchObject({ status: 'failed', failureClass: 'auth' });
+    expect(h.calls).toHaveLength(0);
+
+    vi.stubEnv('ANTHROPIC_API_KEY', KEY);
+    expect(await h.adapter.available()).toMatchObject({ ok: true });
+    expect((await h.run(request())).failureClass).toBe('invalid_output');
+    expect(h.options().env).toMatchObject({ ANTHROPIC_API_KEY: KEY });
+    expect(h.adapter.provider).toBe('claude');
+  });
+
+  it('times out a run that never finishes and aborts the SDK', async () => {
+    const h = harness(async function* () {
+      yield assistant([{ type: 'text', text: 'thinking' }]);
+      await never;
+    });
+    const res = await h.run(request({ limits: { maxTurns: 12, timeoutMs: 60, maxCostUsd: 2 } }));
+    expect(res).toMatchObject({ status: 'timeout', failureClass: 'timeout', output: null, sessionRef: 'sess-1' });
+    expect(h.options().abortController!.signal.aborted).toBe(true);
+  });
+
+  it('reports external cancellation as cancelled', async () => {
+    const h = harness(async function* (options) {
+      yield assistant([{ type: 'text', text: 'working' }]);
+      h.controller.abort();
+      // the real SDK ends its stream when its abortController fires
+      await new Promise((resolve) => options.abortController!.signal.addEventListener('abort', resolve));
+      throw new Error('aborted by the SDK');
+    });
+    expect(await h.run(request())).toMatchObject({ status: 'cancelled', failureClass: 'cancelled', failureDetail: 'The run was cancelled.' });
+    expect(h.options().abortController!.signal.aborted).toBe(true);
+
+    const early = harness(async function* () {
+      await never;
+      yield result();
+    });
+    early.controller.abort();
+    expect(await early.run(request())).toMatchObject({ status: 'cancelled', failureClass: 'cancelled' });
+  });
+
+  it('aborts with a budget failure when the reported cost passes the limit', async () => {
+    const h = harness(async function* () {
+      yield result({ subtype: 'error_max_budget_usd', is_error: true, total_cost_usd: 2.31 });
+      await never;
+    });
+    const res = await h.run(request());
+    expect(res).toMatchObject({ status: 'failed', failureClass: 'budget', usage: { ...USAGE, costUsd: 2.31 } });
+    expect(h.options().abortController!.signal.aborted).toBe(true);
+    expect(h.events).toContainEqual({ type: 'usage', usage: { ...USAGE, costUsd: 2.31 } });
+
+    const turns = harness(async function* () {
+      yield result({ subtype: 'error_max_turns', is_error: true });
+    });
+    expect(await turns.run(request())).toMatchObject({ status: 'failed', failureClass: 'budget', failureDetail: expect.stringContaining('12 turns') });
+  });
+
+  it('passes an allowlisted environment, never the whole process environment', async () => {
+    vi.stubEnv('GITHUB_TOKEN', 'ghp_must_not_leak');
+    vi.stubEnv('GH_TOKEN', 'gho_must_not_leak');
+    vi.stubEnv('OPENAI_API_KEY', 'sk-other-provider');
+    vi.stubEnv('CRAFTOPS_SESSION_SECRET', 'hunter2');
+    const h = harness(async function* () {
+      yield result({ structured_output: {} });
+    });
+    await h.run(request());
+    const env = h.options().env!;
+    expect(env).toMatchObject({ ANTHROPIC_API_KEY: KEY, PATH: process.env.PATH });
+    for (const leaked of ['GITHUB_TOKEN', 'GH_TOKEN', 'OPENAI_API_KEY', 'CRAFTOPS_SESSION_SECRET']) expect(env).not.toHaveProperty(leaked);
+    expect(JSON.stringify(env)).not.toMatch(/must_not_leak|sk-other-provider|hunter2/);
+    const allowed = ['PATH', 'HOME', 'USERPROFILE', 'TEMP', 'TMP', 'TMPDIR', 'SystemRoot', 'ComSpec', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'LANG', 'ANTHROPIC_API_KEY'];
+    expect(Object.keys(env).filter((k) => !allowed.includes(k))).toEqual([]);
+  });
+
+  it('gives read-only runs only read tools and enforces the tool policy on every call', async () => {
+    const h = harness(async function* () {
+      yield result({ structured_output: {} });
+    });
+    await h.run(request({ role: 'review', readOnly: true }));
+    const options = h.options();
+    expect(options.tools).toEqual(['Read', 'Grep', 'Glob']);
+
+    const ask = (tool: string, input: Record<string, unknown>, opts = options) => opts.canUseTool!(tool, input, { signal: new AbortController().signal, toolUseID: 't', requestId: 'r' });
+    const hook = (tool: string, input: Record<string, unknown>, opts = options) =>
+      opts.hooks!.PreToolUse![0]!.hooks[0]!({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input, tool_use_id: 't', session_id: 's', transcript_path: '', cwd: CWD } as HookInput, 't', { signal: new AbortController().signal });
+    const denied = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: expect.any(String) } };
+
+    expect(await ask('Read', { file_path: 'src/a.ts' })).toEqual({ behavior: 'allow', updatedInput: { file_path: 'src/a.ts' } });
+    expect(await ask('StructuredOutput', { summary: 'x' })).toMatchObject({ behavior: 'allow' });
+    for (const [tool, input] of [['Bash', { command: 'git status' }], ['Edit', { file_path: 'src/a.ts' }], ['Write', { file_path: 'src/a.ts' }], ['WebFetch', { url: 'https://example.com' }], ['Read', { file_path: '../t2/x' }]] as const) {
+      expect(await ask(tool, input)).toMatchObject({ behavior: 'deny', message: expect.any(String) });
+      expect(await hook(tool, input)).toEqual(denied);
+    }
+    expect(await hook('Read', { file_path: 'src/a.ts' })).toEqual({});
+
+    const impl = harness(async function* () {
+      yield result({ structured_output: {} });
+    });
+    await impl.run(request());
+    expect(await ask('Bash', { command: 'git status' }, impl.options())).toMatchObject({ behavior: 'allow' });
+    expect(await ask('Write', { file_path: 'src/new.ts', content: 'x' }, impl.options())).toMatchObject({ behavior: 'allow' });
+    expect(await ask('Bash', { command: 'git push origin HEAD' }, impl.options())).toMatchObject({ behavior: 'deny' });
+    expect(await hook('Bash', { command: 'curl https://example.com' }, impl.options())).toEqual(denied);
+    expect(await hook('Write', { file_path: '../outside.txt', content: 'x' }, impl.options())).toEqual(denied);
+  });
+
+  it('runs triage with no tools in an empty temporary directory that is removed afterwards', async () => {
+    const seen = { cwd: '', entries: ['not run'] };
+    const h = harness(async function* (options) {
+      Object.assign(seen, { cwd: options.cwd!, entries: readdirSync(options.cwd!) });
+      yield result({ structured_output: { eligible: true } });
+    });
+    const res = await h.run(request({ role: 'triage', cwd: null, readOnly: true }));
+    expect(res.status).toBe('succeeded');
+    expect(seen.entries).toEqual([]);
+    expect(seen.cwd).not.toBe(process.cwd());
+    expect(existsSync(seen.cwd)).toBe(false);
+    expect(h.options()).toMatchObject({ tools: [], persistSession: false, settingSources: [] });
+    expect(await h.options().canUseTool!('Read', { file_path: 'x' }, { signal: h.controller.signal, toolUseID: 't', requestId: 'r' })).toMatchObject({ behavior: 'deny' });
+  });
+
+  it('masks the provider key in log lines and tool summaries', async () => {
+    const h = harness(async function* () {
+      yield assistant([
+        { type: 'text', text: `the key is ${KEY}` },
+        { type: 'tool_use', id: 't1', name: 'Bash', input: { command: `echo ${KEY}` } },
+      ]);
+      yield result({ structured_output: {} });
+    });
+    await h.run(request());
+    expect(JSON.stringify(h.events)).not.toContain(KEY);
+    expect(h.events[0]).toEqual({ type: 'log', line: 'the key is [REDACTED]' });
+  });
+});

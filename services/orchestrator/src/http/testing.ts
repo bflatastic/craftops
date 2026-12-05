@@ -1,0 +1,127 @@
+import { join } from 'node:path';
+import { DEFAULT_POLICY, type ActivityEvent, type Change, type PolicyIssue, type Repo, type Run, type ServerStatus, type Snapshot, type Task, type UsageSummary } from '@craftops/contracts';
+import type { ChangeBatch, Core } from '../core/types';
+import { openDb } from '../db';
+
+/* Test support for the HTTP layer: an in-memory stand-in for the Core interface. Not used by the server. */
+
+/** Same name and shape as the core's error, which the server recognises without importing the core. */
+export class PolicyError extends Error {
+  constructor(readonly issues: PolicyIssue[]) {
+    super('Policy is invalid');
+  }
+}
+
+const ZERO = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, estimated: false };
+const AT = '2026-01-01T00:00:00.000Z';
+
+export const makeRepo = (over: Partial<Repo> = {}): Repo => ({ id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null, ...over });
+
+export const makeTask = (over: Partial<Task> = {}): Task => ({
+  id: 't1', repoId: 'r1', kind: 'issue', number: 7, title: 'Fix the canvas', url: 'https://example.test/7', author: 'dev', contributorOwned: false, labels: [],
+  state: 'queued', stateReason: null, pausedFrom: null, priority: 2, complexity: null, scope: ['*'], dependsOn: [], plan: null, baseRef: null, baseSha: null,
+  branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null, revision: 0, attempts: 0,
+  usage: ZERO, policyVersion: 1, createdAt: AT, updatedAt: AT, version: 1, ...over,
+});
+
+export const makeRun = (over: Partial<Run> = {}): Run => ({
+  id: 'run1', taskId: 't1', repoId: 'r1', role: 'implement', stage: 'implementing', provider: 'claude', model: 'm', status: 'running', failureClass: null,
+  failureDetail: null, sha: null, fencingToken: 1, sessionRef: null, lastActivity: null, usage: ZERO, startedAt: AT, heartbeatAt: AT, endedAt: null, ...over,
+});
+
+export const makeUsage = (over: Partial<UsageSummary> = {}): UsageSummary => ({ todayUsd: 0, monthUsd: 0, dailyLimitUsd: 25, monthlyLimitUsd: 300, estimated: false, ...over });
+
+export interface StubCore extends Core {
+  seq: number;
+  batches: ChangeBatch[];
+  /** batches at or below this seq are "no longer retained" */
+  forgottenThrough: number;
+  /** merged over the default policy by `policy()` */
+  notifications: Partial<typeof DEFAULT_POLICY.notifications>;
+  usageSummary: UsageSummary;
+  audits: Array<Parameters<Core['audit']>[0]>;
+  pauseCalls: Array<{ paused: boolean; reason: string | null; actorId: string }>;
+  backupDirs: string[];
+  listenerCount(): number;
+  emit(changes: Change[]): void;
+  emitLog(taskId: string, runId: string, lines: string[]): void;
+}
+
+export function createStubCore(): StubCore {
+  const changeListeners = new Set<(batch: ChangeBatch) => void>();
+  const logListeners = new Set<(taskId: string, runId: string, lines: string[]) => void>();
+  const deliveries = new Set<string>();
+  const server: ServerStatus = { version: '0.0.0-test', mode: 'demo', paused: false, pausedReason: null, startedAt: AT, policyVersion: 1, slots: { aiLimit: 2, aiActive: 0, validationLimit: 1, validationActive: 0 } };
+  const repo = makeRepo();
+  const task = makeTask();
+
+  const stub: StubCore = {
+    db: openDb(':memory:'),
+    seq: 0,
+    batches: [],
+    forgottenThrough: -1,
+    notifications: {},
+    usageSummary: makeUsage(),
+    audits: [],
+    pauseCalls: [],
+    backupDirs: [],
+    listenerCount: () => changeListeners.size + logListeners.size,
+
+    emit(changes) {
+      const batch = { seq: ++stub.seq, changes };
+      stub.batches.push(batch);
+      for (const listener of changeListeners) listener(batch);
+    },
+    emitLog(taskId, runId, lines) {
+      for (const listener of logListeners) listener(taskId, runId, lines);
+    },
+
+    snapshot: (): Snapshot => ({ seq: stub.seq, server: { ...server }, repos: [repo], tasks: [task], runs: [], usage: stub.usageSummary, recentEvents: [] }),
+    taskDetail: (id) => (id === task.id ? { task, timeline: [], runs: [], checks: [], findings: [], changedFiles: [], diff: null, logTail: [], blockedByTaskIds: [], reviewStale: false } : null),
+    taskAction: (id, action) => (id === task.id ? { taskId: id, ok: true, error: null } : { taskId: id, ok: false, error: `Cannot ${action.action}: unknown task` }),
+    setPaused(paused, reason, actor) {
+      stub.pauseCalls.push({ paused, reason, actorId: actor.id });
+      Object.assign(server, { paused, pausedReason: reason });
+      stub.emit([{ entity: 'server', data: { ...server } }]);
+      return { ...server };
+    },
+    events: (): ActivityEvent[] => [],
+    usage: () => ({ summary: stub.usageSummary, buckets: [], costPerReviewedPrUsd: null, successRate: null, revisionRate: null }),
+    policy: (repoId) => ({ repoId, version: 1, yaml: '', effective: { ...DEFAULT_POLICY, notifications: { ...DEFAULT_POLICY.notifications, ...stub.notifications } }, workflowMd: '' }),
+    validatePolicy: () => ({ ok: true, issues: [], effective: DEFAULT_POLICY }),
+    updatePolicy(input) {
+      if (input.yaml === 'invalid') throw new PolicyError([{ path: 'concurrency.global', message: 'must be at least 1' }]);
+      if (input.yaml === 'crash') throw new Error('secret internal detail');
+      return stub.policy(input.repoId);
+    },
+    policyHistory: () => [],
+    repos: () => [repo],
+    patchRepo: (id, patch) => (id === repo.id ? { ...repo, ...patch } : null),
+    syncRepos: async () => [repo],
+    setupHealth: async () => ({ items: [], liveReady: false }),
+    ingestWebhook(event) {
+      if (deliveries.has(event.deliveryId)) return false;
+      deliveries.add(event.deliveryId);
+      return true;
+    },
+    audit: (event) => void stub.audits.push(event),
+    async backup(destDir) {
+      stub.backupDirs.push(destDir);
+      return { path: join(destDir, 'craftops-backup.db'), bytes: 4096 };
+    },
+    onChange(listener) {
+      changeListeners.add(listener);
+      return () => void changeListeners.delete(listener);
+    },
+    changesSince: (seq) => (seq <= stub.forgottenThrough ? null : stub.batches.filter((batch) => batch.seq > seq)),
+    onLog(listener) {
+      logListeners.add(listener);
+      return () => void logListeners.delete(listener);
+    },
+    tick: async () => {},
+    idle: async () => {},
+    start() {},
+    stop: async () => {},
+  };
+  return stub;
+}

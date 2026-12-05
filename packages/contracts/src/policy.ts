@@ -44,7 +44,7 @@ export const Policy = z.object({
     .prefault({}),
   eligibility: z
     .object({
-      trustedLabels: z.array(z.string()).default(['craftops']).describe('Issues are only picked up when they carry one of these labels, applied by a maintainer.'),
+      trustedLabels: z.array(z.string()).default(['craftops']).describe('Issues are only picked up when they carry one of these labels. GitHub lets only people with triage access apply labels.'),
       blockedLabels: z.array(z.string()).default(['wontfix', 'needs-discussion', 'security']).describe('Work carrying any of these labels is never picked up.'),
       workflows: z
         .object({
@@ -73,7 +73,7 @@ export const Policy = z.object({
       commands: z
         .array(z.object({ name: z.string(), run: z.string(), required: z.boolean().default(true), timeoutMinutes: z.number().min(1).default(15) }))
         .default([])
-        .describe('Commands run in the isolated workspace before any review tokens are spent. Empty = discover from the repository at setup.'),
+        .describe('Commands run in the isolated workspace before any review tokens are spent. Empty = no local validation; publishing then depends on the repository’s required CI passing.'),
       requireCi: z.boolean().default(true).describe('Wait for the repository’s required CI checks before marking a PR ready for merge review.'),
       runContributorCode: z.enum(['never', 'container_only']).default('never').describe('Whether validation may execute code from contributor PRs. "never" limits community PRs to read-only inspection.'),
     })

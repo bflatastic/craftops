@@ -1,0 +1,7 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "desktop-web", "runtimeExecutable": "pnpm", "runtimeArgs": ["--filter", "@craftops/desktop", "dev"], "port": 1420 },
+    { "name": "demo-server", "runtimeExecutable": "pnpm", "runtimeArgs": ["demo"], "port": 7420 }
+  ]
+}

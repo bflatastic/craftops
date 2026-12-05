@@ -108,6 +108,9 @@ export const EventQuery = z.object({
   taskId: z.string().optional(),
   repoId: z.string().optional(),
   type: z.string().optional(),
+  /** matches every type starting with this, e.g. "task." */
+  typePrefix: z.string().optional(),
+  correlationId: z.string().optional(),
   level: z.enum(['info', 'warn', 'error']).optional(),
   limit: z.coerce.number().int().min(1).max(500).default(100),
 });

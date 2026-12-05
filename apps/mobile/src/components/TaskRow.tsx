@@ -1,0 +1,96 @@
+import type { Task, TaskAction } from '@craftops/contracts';
+import { STATE_META, space } from '@craftops/design-tokens';
+import { Link } from 'expo-router';
+import { memo, useState } from 'react';
+import { Alert, Platform, StyleSheet, View } from 'react-native';
+
+import { ACTION_LABELS, ACTION_PENDING, legalActions, type ActionId } from '@/lib/actions';
+import { confirmTaskAction, openExternal, performTaskAction } from '@/lib/perform';
+
+import { ActionSheet, Row, StatusBadge, T, type Choice } from './ui';
+
+type RowAction = Exclude<ActionId, 'reprioritize'>;
+
+/** States that are waiting on something or someone: the row says why, not only the detail screen. */
+const SHOWS_CAUSE = new Set(['waiting', 'review', 'attention']);
+
+/**
+ * One task in a list. Memoized: the realtime reducer keeps the object identity of every task that did not change,
+ * so an update re-renders only its own row.
+ */
+export const TaskRow = memo(function TaskRow({ task, repo, block }: { task: Task; repo: string; block: string | null }) {
+  const meta = STATE_META[task.state];
+  const cause = SHOWS_CAUSE.has(meta.group) ? task.stateReason : null;
+  const [pending, setPending] = useState<RowAction | null>(null);
+  const [sheetOpen, setSheetOpen] = useState(false);
+
+  const run = async (action: RowAction) => {
+    const request: TaskAction = { action };
+    if (!(await confirmTaskAction(task, request))) return;
+    setPending(action);
+    const error = await performTaskAction(task, request);
+    setPending(null);
+    if (error) Alert.alert(`${ACTION_LABELS[action]} failed`, error);
+  };
+
+  // One list for the iOS context menu, the sheet elsewhere, and the screen-reader actions.
+  // Priority has four choices, so it is changed from the task screen rather than a menu item.
+  const actions = block || pending ? [] : legalActions(task.state).filter((action): action is RowAction => action !== 'reprioritize');
+  const choices: Choice[] = [
+    { id: 'github', label: 'Open on GitHub', onPress: () => openExternal(task.prUrl ?? task.url) },
+    ...actions.map((action) => ({ id: action, label: ACTION_LABELS[action], destructive: action === 'cancel', onPress: () => void run(action) })),
+  ];
+  const progress = pending ? ACTION_PENDING[pending] : null;
+
+  return (
+    <>
+      <Link href={{ pathname: '/tasks/[id]', params: { id: task.id } }} asChild>
+        <Link.Trigger>
+          <Row
+            onLongPress={Platform.OS === 'ios' ? undefined : () => setSheetOpen(true)}
+            accessibilityLabel={`${meta.label}. Number ${task.number}, ${task.title}. ${repo}.${cause ? ` ${cause}` : ''}${progress ? ` ${progress}` : ''}`}
+            accessibilityHint="Opens the task. Touch and hold for actions."
+            accessibilityState={{ busy: pending !== null }}
+            accessibilityActions={choices.map(({ id, label }) => ({ name: id, label }))}
+            onAccessibilityAction={(event) => choices.find((choice) => choice.id === event.nativeEvent.actionName)?.onPress()}
+          >
+            <View style={styles.body}>
+              <T numberOfLines={2}>{task.title}</T>
+              <View style={styles.meta}>
+                <StatusBadge state={task.state} />
+                <T variant="secondary" color="textMuted" style={styles.tabular}>
+                  #{task.number}
+                </T>
+                <T variant="secondary" color="textMuted" numberOfLines={1} style={styles.shrink}>
+                  {repo}
+                </T>
+              </View>
+              {progress ? (
+                <T variant="secondary" color="accent">
+                  {progress}
+                </T>
+              ) : cause ? (
+                <T variant="secondary" color="textMuted" numberOfLines={3}>
+                  {cause}
+                </T>
+              ) : null}
+            </View>
+          </Row>
+        </Link.Trigger>
+        <Link.Menu title={block ?? undefined}>
+          {choices.map((choice) => (
+            <Link.MenuAction key={choice.id} title={choice.label} icon={choice.id === 'github' ? 'arrow.up.right.square' : undefined} destructive={choice.destructive} onPress={choice.onPress} />
+          ))}
+        </Link.Menu>
+      </Link>
+      {sheetOpen ? <ActionSheet title={`#${task.number} ${task.title}`} message={block} choices={choices} onClose={() => setSheetOpen(false)} /> : null}
+    </>
+  );
+});
+
+const styles = StyleSheet.create({
+  body: { flex: 1, gap: space[2] },
+  meta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: space[5], rowGap: space[1] },
+  shrink: { flexShrink: 1 },
+  tabular: { fontVariant: ['tabular-nums'] },
+});

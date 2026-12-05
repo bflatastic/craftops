@@ -1,0 +1,34 @@
+# Example repository override for FigCraft.
+# Paste into Rules → Repository override after enabling the repository, then press Validate.
+# Only the keys listed here differ from the global policy; everything else is inherited.
+# CraftOps discovers the repository from the GitHub App installation — no owner is hard-coded here.
+# The validation commands below are placeholders: replace them with FigCraft's real scripts
+# (read its package.json / CI workflow) before enabling draft PR mode.
+
+eligibility:
+  # Issues are only picked up when a maintainer applies one of these labels.
+  trustedLabels: [craftops]
+  blockedLabels: [wontfix, needs-discussion, security, needs-design]
+
+validation:
+  commands:
+    - { name: install, run: "pnpm install --frozen-lockfile", required: true, timeoutMinutes: 10 }
+    - { name: lint, run: "pnpm lint", required: true, timeoutMinutes: 10 }
+    - { name: typecheck, run: "pnpm typecheck", required: true, timeoutMinutes: 10 }
+    - { name: test, run: "pnpm test", required: true, timeoutMinutes: 20 }
+    - { name: build, run: "pnpm build", required: true, timeoutMinutes: 20 }
+  # Wait for FigCraft's own required GitHub checks before a PR is shown as ready for merge review.
+  requireCi: true
+  # Community PRs are inspected read-only; their code is never executed on the host.
+  runContributorCode: never
+
+branches:
+  protected: [main, "release/*"]
+  botPrefix: craftops/
+
+paths:
+  # A change touching these is parked for a human instead of published.
+  restricted: [".github/", "**/.env*", "**/*.pem", "src-tauri/capabilities/", "scripts/release/"]
+
+budgets:
+  perTaskUsd: 5
