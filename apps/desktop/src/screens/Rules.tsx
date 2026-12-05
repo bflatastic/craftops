@@ -1,5 +1,5 @@
 import { ApiRequestError } from '@craftops/api-client';
-import { HARD_RULE_ITEMS, RULE_FILE_LIMITS, getAt, humanize, isMap, isPreference, newRuleFile, parseDraft, policySections, ruleFilesProblem, setAt, structuredYaml, toDraft, toYaml, type FieldDef, type PolicyDocument, type PolicyValidation, type PolicyVersion, type RuleFile } from '@craftops/contracts';
+import { HARD_RULE_ITEMS, RULE_FILE_LIMITS, getAt, humanize, isMap, isPreference, newRuleFile, parseDraft, policySections, ruleFilesHelp, ruleFilesProblem, setAt, structuredYaml, toDraft, toYaml, type FieldDef, type PolicyDocument, type PolicyValidation, type PolicyVersion, type RuleFile } from '@craftops/contracts';
 import { CircleCheck, CircleX, Info, ShieldCheck, TriangleAlert, X } from 'lucide-react';
 import { memo, useCallback, useMemo, useState } from 'react';
 import { useSession } from '../app/session';
@@ -241,16 +241,16 @@ const RuleFileFields = memo(function RuleFileFields({ index, file, onChange }: {
   );
 });
 
-function RuleFilesPanel({ files, problem, onChange }: { files: RuleFile[]; problem: string | null; onChange: SetRuleFiles }) {
+function RuleFilesPanel({ global, files, problem, onChange }: { global: boolean; files: RuleFile[]; problem: string | null; onChange: SetRuleFiles }) {
   const add = (
-    <Button disabledReason={files.length >= RULE_FILE_LIMITS.files ? `A repository holds at most ${RULE_FILE_LIMITS.files} rule files` : null} onClick={() => onChange((prev) => [...prev, newRuleFile(prev)])}>
+    <Button disabledReason={files.length >= RULE_FILE_LIMITS.files ? `At most ${RULE_FILE_LIMITS.files} rule files fit here` : null} onClick={() => onChange((prev) => [...prev, newRuleFile(prev)])}>
       Add rule file
     </Button>
   );
   return (
     <Page>
       <Section title="Rule files" aside={files.length > 0 && add}>
-        <p className="pb-3 text-muted">Your own rules for this repository, in plain words. The agents that implement and review here read every file. Saved together with the policy.</p>
+        <p className="pb-3 text-muted">{ruleFilesHelp(global)} Saved together with the policy.</p>
         {problem && (
           <p role="alert" className="pb-3 text-danger">
             {problem}
@@ -264,7 +264,7 @@ function RuleFilesPanel({ files, problem, onChange }: { files: RuleFile[]; probl
             ))}
           </Rows>
         ) : (
-          <EmptyState title="No rule files yet. Add one for anything this repository needs that the settings do not cover." action={add} />
+          <EmptyState title="No rule files yet. Add one for anything the settings do not cover." action={add} />
         )}
       </Section>
     </Page>
@@ -279,10 +279,11 @@ const TABS: ReadonlyArray<TabDef<TabId>> = [
   { id: 'yaml', label: 'YAML' },
   { id: 'preview', label: 'Preview' },
   { id: 'history', label: 'History' },
+  { id: 'ruleFiles', label: 'Rule files' },
+  { id: 'workflow', label: 'WORKFLOW.md' },
 ];
-/** the last tab is the text the agents read: WORKFLOW.md for every repository, rule files for one */
-const WORKFLOW_TAB: TabDef<TabId> = { id: 'workflow', label: 'WORKFLOW.md' };
-const RULE_FILES_TAB: TabDef<TabId> = { id: 'ruleFiles', label: 'Rule files' };
+/** WORKFLOW.md is one document for every repository: it is edited under the global policy only */
+const REPO_TABS = TABS.filter((t) => t.id !== 'workflow');
 
 const NONE: ReadonlySet<string> = new Set();
 const sectionId = (key: string) => `rules-section-${key}`;
@@ -379,7 +380,7 @@ function Editor({ repoId, loaded, globalEffective }: { repoId: string; loaded: P
     const saved = await saving.run(
       'save',
       () =>
-        api.updatePolicy({ repoId: repoId || null, yaml: buildYaml(), workflowMd, ruleFiles: repoId ? ruleFiles : undefined, note: note.trim() || undefined }).catch((err: unknown) => {
+        api.updatePolicy({ repoId: repoId || null, yaml: buildYaml(), workflowMd, ruleFiles, note: note.trim() || undefined }).catch((err: unknown) => {
           // a 422 names the rejected settings: show them at their fields, like a failed validation
           if (err instanceof ApiRequestError && err.issues.length) {
             named = true;
@@ -449,7 +450,7 @@ function Editor({ repoId, loaded, globalEffective }: { repoId: string; loaded: P
       </div>
 
       <Tabs
-        tabs={[...TABS.map((t) => (t.id === 'yaml' ? { ...t, count: issues.length } : t)), repoId ? { ...RULE_FILES_TAB, count: ruleFiles.length } : WORKFLOW_TAB]}
+        tabs={(repoId ? REPO_TABS : TABS).map((t) => (t.id === 'yaml' ? { ...t, count: issues.length } : t.id === 'ruleFiles' ? { ...t, count: ruleFiles.length } : t))}
         value={tab}
         onChange={(next) => {
           setTab(next);
@@ -550,11 +551,11 @@ function Editor({ repoId, loaded, globalEffective }: { repoId: string; loaded: P
           />
         </TabPanel>
 
-        {repoId ? (
-          <TabPanel value="ruleFiles" className="flex flex-col">
-            <RuleFilesPanel files={ruleFiles} problem={ruleFilesIssue} onChange={setRuleFiles} />
-          </TabPanel>
-        ) : (
+        <TabPanel value="ruleFiles" className="flex flex-col">
+          <RuleFilesPanel global={!repoId} files={ruleFiles} problem={ruleFilesIssue} onChange={setRuleFiles} />
+        </TabPanel>
+
+        {!repoId && (
           <TabPanel value="workflow" className="flex flex-col p-4">
             <TextArea label="WORKFLOW.md" description="Instructions the implementing agent reads before working in any repository. Saved together with the policy." value={workflowMd} onChange={setWorkflowMd} mono className="min-h-0 flex-1" />
           </TabPanel>

@@ -65,10 +65,12 @@ export function createCore(opts: CoreOptions): Core {
 
   const attachmentsDir = opts.attachmentsDir ?? (opts.dbPath === ':memory:' ? join(tmpdir(), `craftops-attachments-${randomUUID()}`) : join(dirname(opts.dbPath), 'attachments'));
 
+  const ownRuleFiles = (repoId: string | null) => store.policies.latest(repoId)?.ruleFiles ?? [];
+
   const ctx: Ctx = {
     opts, store, now, policy, policyVersion, paused, attachmentsDir, ports: opts.ports,
     workflowMd: () => store.policies.latest(null)?.workflowMd ?? DEFAULT_WORKFLOW_MD,
-    ruleFiles: (repoId) => store.policies.latest(repoId)?.ruleFiles ?? [],
+    ruleFiles: (repoId) => [...ownRuleFiles(null), ...ownRuleFiles(repoId)],
     spend: () => usageSummary(store, policy(null), now()),
   };
   const engine = createEngine(ctx);
@@ -132,8 +134,8 @@ export function createCore(opts: CoreOptions): Core {
     const result = repoId === null ? resolvePolicy(yaml, null) : resolved(yaml);
     if (!result.ok) throw new PolicyError(result.issues);
     // left out of the request: the rule files stay as they are
-    const ruleFiles = input.ruleFiles?.map((file) => ({ name: file.name.trim(), text: file.text })) ?? (repoId === null ? [] : ctx.ruleFiles(repoId));
-    const problem = repoId === null && ruleFiles.length ? 'Rule files belong to a repository. Choose one, or use WORKFLOW.md for every repository.' : ruleFilesProblem(ruleFiles);
+    const ruleFiles = input.ruleFiles?.map((file) => ({ name: file.name.trim(), text: file.text })) ?? ownRuleFiles(repoId);
+    const problem = ruleFilesProblem(ruleFiles);
     if (problem) throw new PolicyError([{ path: '', message: problem }]);
     store.write(() => {
       const row = store.policies.add({ repoId, yaml, workflowMd: repoId === null ? (input.workflowMd ?? ctx.workflowMd()) : null, ruleFiles, author: actor.id, note: input.note ?? null });

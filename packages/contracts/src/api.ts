@@ -169,7 +169,7 @@ export const PolicyDocument = z.object({
   /** global merged with the repo override, fully defaulted (typed as Policy) */
   effective: z.unknown(),
   workflowMd: z.string(),
-  /** this repository's own rule files; always empty for the global policy */
+  /** this document's own rule files; the global ones also apply in every repository */
   ruleFiles: RuleFiles,
 });
 export type PolicyDocument = z.infer<typeof PolicyDocument>;
