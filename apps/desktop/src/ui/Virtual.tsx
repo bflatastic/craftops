@@ -239,7 +239,7 @@ interface TableRowProps<T> {
 
 function TableRowInner<T>({ row, index, columns, selected, highlighted, onClick }: TableRowProps<T>) {
   return (
-    <div onClick={onClick && ((e) => onClick(row, index, e))} className={cn(ROW, onClick && 'cursor-pointer', highlighted ? ROW_SELECTED : 'hover:bg-raised group-focus-visible/list:[[data-active]>&]:bg-raised')}>
+    <div onClick={onClick && ((e) => onClick(row, index, e))} className={cn(ROW, 'transition-colors duration-100', onClick && 'cursor-pointer', highlighted ? ROW_SELECTED : 'hover:bg-raised group-focus-visible/list:[[data-active]>&]:bg-raised')}>
       {columns.map((c) => (
         <div key={c.id} role="gridcell" className={cn(CELL, c.className)}>
           {c.cell(row, selected)}

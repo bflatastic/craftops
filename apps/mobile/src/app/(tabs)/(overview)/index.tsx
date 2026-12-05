@@ -104,7 +104,7 @@ function Workers() {
               accessibilityHint={task ? 'Opens the task.' : undefined}
               style={styles.line}
             >
-              <Icon name="agent" color={c.accent} />
+              <Icon name="agent" color={c.accentText} />
               <View style={styles.fill}>
                 <T numberOfLines={2}>{title}</T>
                 <T variant="secondary" color="textMuted" style={styles.tabular}>

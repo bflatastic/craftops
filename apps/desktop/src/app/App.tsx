@@ -4,6 +4,7 @@ import { Toaster, TooltipProvider } from '../ui';
 import { useHashPath, useHashSearch } from './router';
 import { SessionProvider, useSession } from './session';
 import { Shell } from './Shell';
+import { TitleBar } from './TitleBar';
 
 // shown once per pairing: kept out of the first chunk, which a paired device loads on every start
 const Pairing = lazy(() => import('../screens/Pairing').then((m) => ({ default: m.Pairing })));
@@ -37,9 +38,15 @@ export function App() {
   return (
     <TooltipProvider delay={400}>
       <Toaster>
-        <SessionProvider>
-          <Root />
-        </SessionProvider>
+        <div className="flex h-full flex-col">
+          <TitleBar />
+          {/* its own stacking context: nothing inside competes with the title bar or the floating layers */}
+          <div className="isolate min-h-0 flex-1">
+            <SessionProvider>
+              <Root />
+            </SessionProvider>
+          </div>
+        </div>
       </Toaster>
     </TooltipProvider>
   );

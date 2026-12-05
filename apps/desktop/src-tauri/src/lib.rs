@@ -18,9 +18,11 @@ pub fn run() {
         .plugin(
             tauri_plugin_window_state::Builder::new()
                 // Visibility is ours: hide-to-tray must not make the next launch start hidden.
+                // So are decorations: a state saved by a build with the native title bar must not bring it back.
                 .with_state_flags(
                     tauri_plugin_window_state::StateFlags::all()
-                        - tauri_plugin_window_state::StateFlags::VISIBLE,
+                        - tauri_plugin_window_state::StateFlags::VISIBLE
+                        - tauri_plugin_window_state::StateFlags::DECORATIONS,
                 )
                 .build(),
         )
@@ -50,6 +52,11 @@ pub fn run() {
         })
         .setup(|app| {
             menu::setup(app)?;
+            // Windows and Linux get the title bar the app draws (TitleBar.tsx); macOS keeps its native one.
+            #[cfg(not(target_os = "macos"))]
+            if let Some(window) = tauri::Manager::get_webview_window(app, "main") {
+                let _ = window.set_decorations(false);
+            }
             // The window is created hidden so the restored size/position never flashes.
             if !std::env::args().any(|arg| arg == HIDDEN_ARG) {
                 menu::show_main(app.handle());

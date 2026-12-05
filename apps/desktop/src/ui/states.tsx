@@ -7,7 +7,7 @@ import { Button, cn, TONE_BG, TONE_TEXT } from './base';
 /** Persistent, calm, full-width status strip (demo mode, offline, paused). `quiet` is for text that never changes: it is not announced. */
 export function Strip({ tone, icon, children, action, quiet }: { tone: Tone; icon: ReactNode; children: ReactNode; action?: ReactNode; quiet?: boolean }) {
   return (
-    <div role={quiet ? undefined : 'status'} className={cn('flex min-h-8 shrink-0 items-center gap-2 border-b border-line px-4 py-1', TONE_BG[tone])}>
+    <div role={quiet ? undefined : 'status'} className={cn('flex min-h-8 shrink-0 animate-in items-center gap-2 border-b border-line px-4 py-1', TONE_BG[tone])}>
       <span className={cn('shrink-0', TONE_TEXT[tone])}>{icon}</span>
       <span className="min-w-0 flex-1">{children}</span>
       {action}
@@ -119,7 +119,7 @@ export function Meter({ label, value, max }: { label: string; value: number; max
   const fraction = max > 0 ? Math.min(1, value / max) : 0;
   return (
     <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={max} aria-valuenow={Math.min(value, max)} aria-valuetext={`${formatMoney(value)} of ${formatMoney(max)}`} className="h-1 w-full overflow-hidden rounded-full bg-raised">
-      <div className={cn('h-full rounded-full', fraction >= 1 ? 'bg-danger' : fraction >= 0.8 ? 'bg-warning' : 'bg-accent')} style={{ width: `${fraction * 100}%` }} />
+      <div className={cn('h-full rounded-full transition-[width,background-color] duration-(--co-motion-slow)', fraction >= 1 ? 'bg-danger' : fraction >= 0.8 ? 'bg-warning' : 'bg-accent')} style={{ width: `${fraction * 100}%` }} />
     </div>
   );
 }

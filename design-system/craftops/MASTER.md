@@ -12,7 +12,7 @@
 
 | Generated | Curated | Why |
 |---|---|---|
-| JetBrains Mono headings | Inter (variable) for all UI text; monospace only for code, logs, SHAs, diffs | Mono headings read as "hacker theme"; the product direction is minimal and neutral |
+| JetBrains Mono headings | Figtree (variable) for all UI text; monospace only for code, logs, SHAs, diffs | Mono headings read as "hacker theme"; the product direction is minimal and neutral |
 | Navy `#020617` background + green `#22C55E` CTA | Neutral near-black / white surfaces + one indigo accent | Green is reserved for *success status*; a saturated CTA competes with status colors in an operational tool |
 | `--shadow-md/lg/xl` on cards | Borders, not shadows. One soft shadow for floating layers only (menus, popovers, dialogs, command palette) | Flat, crisp surfaces; less visual noise at high density |
 | White focus ring | Accent-tinted 2px ring with 2px offset | Visible in both themes (≥ 3:1 on every surface, enforced by a test) |
@@ -27,15 +27,15 @@
 5. **Density with air.** 13px base, 32px rows, 4px spacing grid, but 16–24px gutters between regions. Numbers are tabular (`font-variant-numeric: tabular-nums`).
 6. **Truthful state.** Pending, success, failure, offline and stale are all rendered explicitly. Optimistic UI is not used for server actions; a control shows pending until the server confirms.
 7. **Keyboard first on desktop, thumb first on mobile.** Every desktop action is reachable from the keyboard and the command palette; mobile primary actions sit in the lower half with ≥ 44pt targets.
-8. **Motion is functional.** 100–160ms opacity/transform only; nothing loops except an in-progress indicator; all motion is removed under reduced-motion.
-9. **No decoration.** No gradients, glows, illustrations, emoji-as-icons or oversized headings. Page titles are 14–16px semibold.
+8. **Motion is subtle and fast.** Every control eases between states in 100ms; screens, panels and floating layers arrive with a 100–160ms fade and a few pixels of travel; a usable button gives slightly under the press. Opacity, color and transform only; nothing loops except an in-progress indicator; all motion is removed under reduced-motion. Virtual list rows are placed with a transform and never transition it.
+9. **Lighting, not decoration.** The only gradients are faint top-down light: a sheen and a 1px top edge on raised surfaces (`sheen`, `edge`), a gloss on accent fills, and one accent glow behind the top of the content (`glow`). No illustrations, emoji-as-icons or oversized headings. Page titles are 14–16px semibold.
 
 ### Tokens (summary — the package is the source of truth)
 
-- **Color roles:** `bg`, `surface`, `surfaceRaised`, `surfaceActive`, `border`, `borderStrong`, `text`, `textMuted`, `textFaint`, `accent`, `onAccent`, `accentSubtle`, `focusRing`, `success|warning|danger|info` (+ `…Subtle` tints), `diffAdd`, `diffRemove`, `overlay`. CSS variables are `--co-<kebab-name>`.
-- **Type:** Inter Variable (bundled, no network fetch), 11 / 12 / **13** / 14 / 16 / 20 / 24. Weights 400 / 500 / 600. Mono stack for code. Mobile uses the platform font and scales with Dynamic Type.
+- **Color roles:** `bg`, `surface`, `surfaceRaised`, `surfaceActive`, `border`, `borderStrong`, `text`, `textMuted`, `textFaint`, `accent` (`#5E6AD2`, fills only), `onAccent`, `accentText` (the accent as text or small icons, AA on every base surface), `accentSubtle`, `focusRing`, `success|warning|danger|info` (+ `…Subtle` tints), `diffAdd`, `diffRemove`, `overlay`, and the lighting values `sheen`, `edge`, `glow`. CSS variables are `--co-<kebab-name>`.
+- **Type:** Figtree Variable (bundled, no network fetch), 11 / 12 / **13** / 14 / 16 / 20 / 24. Body weight 450 on desktop (Figtree runs light at 13px), 500 for emphasis, 600 for headings. Mono stack for code. Mobile uses the platform font and scales with Dynamic Type.
 - **Spacing:** 2, 4, 6, 8, 12, 16, 20, 24, 32, 48. **Radius:** 4 (controls), 6 (inputs, rows), 8 (panels, dialogs).
-- **Layout:** sidebar 224px, top bar 44px, row 32px (28px compact), detail pane 420px, touch target 44pt.
+- **Layout:** title bar 32px (app-drawn on Windows and Linux with the app mark, a drag region and the window buttons; macOS keeps its native one), sidebar 224px, top bar 44px, row 32px (28px compact), detail pane 420px, touch target 44pt.
 - **Contrast:** text and muted text ≥ 4.5:1 on all four surfaces, status colors ≥ 4.5:1 on surfaces and on their tints, focus ring ≥ 3:1 — asserted in `packages/design-tokens/src/index.test.ts`.
 
 ### Component guidance
@@ -51,7 +51,7 @@
 
 ### Anti-patterns (reject in review)
 
-Card grids for lists · gradient or glow accents · color-only status · modal chains · toast-only errors · placeholder-as-label · disabled controls with no explanation · spinners that block content · icon buttons with no accessible name · hover-only actions with no keyboard path · fake/optimistic success · hardcoded hex values.
+Card grids for lists · decorative gradients beyond the lighting above · color-only status · modal chains · toast-only errors · placeholder-as-label · disabled controls with no explanation · spinners that block content · icon buttons with no accessible name · hover-only actions with no keyboard path · fake/optimistic success · hardcoded hex values.
 
 ---
 

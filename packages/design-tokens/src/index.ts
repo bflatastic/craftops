@@ -2,7 +2,7 @@ import type { TaskState } from '@craftops/contracts';
 
 /**
  * CraftOps design tokens. Single source for desktop (CSS variables, see tokens.css) and mobile (imported directly).
- * Curated from design-system/craftops/MASTER.md: quiet neutral surfaces, hairline borders, one restrained accent.
+ * Curated from design-system/craftops/MASTER.md: quiet neutral surfaces, hairline borders, one restrained accent, faint top-down lighting.
  * Text/background pairs meet WCAG AA (4.5:1 for text, 3:1 for `faint` which is decorative/secondary only).
  */
 export interface ThemeColors {
@@ -19,9 +19,12 @@ export interface ThemeColors {
   text: string;
   textMuted: string;
   textFaint: string;
+  /** the brand color as a fill: buttons, checked controls, indicators */
   accent: string;
   /** text/icon on an accent fill */
   onAccent: string;
+  /** the accent as text or a small icon: links, active labels. The fill itself is under 4.5:1 on dark surfaces. */
+  accentText: string;
   /** tinted accent background for selected nav / badges */
   accentSubtle: string;
   focusRing: string;
@@ -37,6 +40,10 @@ export interface ThemeColors {
   diffAdd: string;
   diffRemove: string;
   overlay: string;
+  /** lighting: top-down sheen on raised surfaces, the 1px highlight on their top edge, and the glow behind the content */
+  sheen: string;
+  edge: string;
+  glow: string;
 }
 
 export const dark: ThemeColors = {
@@ -49,8 +56,9 @@ export const dark: ThemeColors = {
   text: '#EDEDEF',
   textMuted: '#A0A1A8',
   textFaint: '#6F7078',
-  accent: '#7C85F3',
-  onAccent: '#0C0D0E',
+  accent: '#5E6AD2',
+  onAccent: '#FFFFFF',
+  accentText: '#7C85F3',
   accentSubtle: '#1D1F3A',
   focusRing: '#9BA2F7',
   success: '#4CC38A',
@@ -64,6 +72,9 @@ export const dark: ThemeColors = {
   diffAdd: '#0F2A1D',
   diffRemove: '#331917',
   overlay: 'rgba(0, 0, 0, 0.6)',
+  sheen: 'rgba(255, 255, 255, 0.025)',
+  edge: 'rgba(255, 255, 255, 0.045)',
+  glow: 'rgba(94, 106, 210, 0.16)',
 };
 
 export const light: ThemeColors = {
@@ -76,8 +87,9 @@ export const light: ThemeColors = {
   text: '#1A1B1E',
   textMuted: '#5E5F68',
   textFaint: '#85868F',
-  accent: '#4651D8',
+  accent: '#5E6AD2',
   onAccent: '#FFFFFF',
+  accentText: '#4651D8',
   accentSubtle: '#ECEEFD',
   focusRing: '#4651D8',
   success: '#17794A',
@@ -91,6 +103,9 @@ export const light: ThemeColors = {
   diffAdd: '#E3F6EA',
   diffRemove: '#FDE9E7',
   overlay: 'rgba(20, 20, 25, 0.35)',
+  sheen: 'rgba(255, 255, 255, 0)',
+  edge: 'rgba(255, 255, 255, 0)',
+  glow: 'rgba(94, 106, 210, 0.1)',
 };
 
 export const themes = { dark, light } as const;
@@ -105,7 +120,7 @@ export const fontSize = { xs: 11, sm: 12, base: 13, md: 14, lg: 16, xl: 20, xxl:
 export const lineHeight = { tight: 1.25, normal: 1.45, relaxed: 1.6 } as const;
 export const fontWeight = { regular: 400, medium: 500, semibold: 600 } as const;
 export const fontFamily = {
-  sans: '"Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif',
+  sans: '"Figtree Variable", Figtree, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif',
   mono: 'ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace',
 } as const;
 

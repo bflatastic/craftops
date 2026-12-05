@@ -21,5 +21,5 @@ export const type = {
 /** Native headers, tab bar and screen backgrounds take their colors from here. */
 export function navigationTheme(c: ThemeColors, dark: boolean): Theme {
   const base = dark ? DarkTheme : DefaultTheme;
-  return { ...base, colors: { ...base.colors, primary: c.accent, background: c.bg, card: c.bg, text: c.text, border: c.border, notification: c.danger } };
+  return { ...base, colors: { ...base.colors, primary: c.accentText, background: c.bg, card: c.bg, text: c.text, border: c.border, notification: c.danger } };
 }

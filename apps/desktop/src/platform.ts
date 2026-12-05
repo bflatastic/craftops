@@ -5,6 +5,20 @@
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
 const invoke = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args);
+const appWindow = async () => (await import('@tauri-apps/api/window')).getCurrentWindow();
+const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
+
+/** Start a native subscription that resolves to its unlisten function; the returned cleanup also covers one that is still starting. */
+function subscribe(start: (active: () => boolean) => Promise<() => void>): () => void {
+  if (!isTauri) return () => {};
+  let off: (() => void) | undefined;
+  let cancelled = false;
+  void start(() => !cancelled).then((unlisten) => (cancelled ? unlisten() : (off = unlisten)));
+  return () => {
+    cancelled = true;
+    off?.();
+  };
+}
 
 /**
  * Opener allowlist: GitHub and the configured server only. The native opener capability is https-only, so an
@@ -28,7 +42,27 @@ let pendingUpdate: PendingUpdate | null = null;
 export const platform = {
   isTauri,
   /** macOS shows ⌘, everything else Ctrl */
-  isMac: typeof navigator !== 'undefined' && /mac/i.test(navigator.platform),
+  isMac,
+  /** macOS keeps its native title bar; Windows and Linux windows are undecorated (lib.rs) and the app draws its own */
+  nativeTitleBar: isTauri && isMac,
+
+  /** the buttons of the app-drawn title bar. Close hides to the tray, like the native button did. */
+  window: {
+    minimize: async (): Promise<void> => (await appWindow()).minimize(),
+    toggleMaximize: async (): Promise<void> => (await appWindow()).toggleMaximize(),
+    close: async (): Promise<void> => (await appWindow()).close(),
+    /** Reports whether the window is maximized, now and after every resize. Returns the unlisten function. */
+    onMaximized: (handler: (maximized: boolean) => void): (() => void) =>
+      subscribe(async (active) => {
+        const w = await appWindow();
+        const report = async () => {
+          const maximized = await w.isMaximized();
+          if (active()) handler(maximized);
+        };
+        await report();
+        return w.onResized(report);
+      }),
+  },
 
   /** the session tells the opener which server origin is allowed */
   setServerUrl(url: string | null) {
@@ -74,18 +108,7 @@ export const platform = {
   },
 
   /** Native menu / tray actions: `pause-toggle`, `command-palette`, `settings`, `navigate:<route>`. Returns the unlisten function. */
-  onMenu(handler: (action: string) => void): () => void {
-    if (!isTauri) return () => {};
-    let off: (() => void) | undefined;
-    let cancelled = false;
-    void import('@tauri-apps/api/event').then(({ listen }) =>
-      listen<string>('menu', (e) => handler(e.payload)).then((unlisten) => (cancelled ? unlisten() : (off = unlisten))),
-    );
-    return () => {
-      cancelled = true;
-      off?.();
-    };
-  },
+  onMenu: (handler: (action: string) => void): (() => void) => subscribe(async () => (await import('@tauri-apps/api/event')).listen<string>('menu', (e) => handler(e.payload))),
 
   setTray(status: { paused: boolean; attention: number; running: number }): void {
     if (isTauri) void invoke('set_tray_status', status).catch(() => {});

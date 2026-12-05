@@ -24,7 +24,7 @@ Native desktop window: `pnpm --filter @craftops/desktop tauri dev` (needs Rust).
 | Agents | Claude Agent SDK (implement, triage) and Codex SDK (independent review) behind one adapter interface, with a tool policy, limits and failure classification. |
 | Worker | Isolated worktrees on `craftops/…` branches, hardened host git, validation commands, optional container isolation, secret redaction. |
 | HTTP | Fastify REST + WebSocket, device pairing with single-use codes, hashed revocable tokens, roles, rate limiting, TLS or trusted-private-network rule, Expo push notifier. |
-| Desktop | Tauri v2 + React 19 + Base UI + Tailwind. Overview, Tasks (virtualized table and board, saved views, bulk actions), task detail (timeline, live logs, diff, checks, findings), Pull Requests, Agents, Repositories, Activity, Usage, Rules (form and raw YAML), Settings, pairing and setup. Command palette, shortcuts, context menus, tray, notifications, autostart, updater wiring. |
+| Desktop | Tauri v2 + React 19 + Base UI + Tailwind. Overview, Tasks (virtualized table and board, saved views, bulk actions), task detail (timeline, live logs, diff, checks, findings), Pull Requests, Agents, Repositories, Activity, Usage, Rules (form and raw YAML), Settings, pairing and setup. Command palette, shortcuts, context menus, tray, notifications, autostart, updater wiring. App-drawn title bar on Windows and Linux (macOS keeps its native one). Figtree, `#5E6AD2` accent, faint top-down lighting, 100–160ms motion. |
 | Mobile | Expo SDK 58, expo-router. Overview, Tasks, Activity, Settings, task detail, pairing, offline snapshot cache, push registration and preferences. |
 | Demo mode | The same core on fake ports with a seeded fictional workspace and a scripted timeline. Controls act on real server state. |
 
@@ -92,6 +92,7 @@ The control plane is deterministic code; models never decide what is published. 
 - Service git ignores system and user git config, so proxies, custom CAs and SSH remotes do not apply.
 - Migration 2 rebuilds the tasks table on first start of an existing database. Back up first (`backup` command).
 - In demo mode the simulated GitHub is in memory: after a restart on an existing demo database some ready tasks wait for CI again until the script replays.
+- The app-drawn title bar was checked on Windows 11 only. Its maximize button does not show the Windows 11 snap-layout flyout on hover (Win+Z and Win+arrows still work). Linux is unbuilt, so resizing an undecorated window there is unverified.
 - No `craftops://` deep links. No GitHub Actions workflows, by decision; the planned matrix is in [desktop-build.md](desktop-build.md).
 
 ## Before going live

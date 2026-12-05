@@ -183,7 +183,7 @@ export const Activity = memo(function Activity() {
               <span className="sr-only">Remove filter:</span>
               Task <TaskLabel taskId={taskId} withTitle={false} />
             </Button>
-            <Link href={taskPath(taskId)} className="rounded-sm text-accent hover:underline">
+            <Link href={taskPath(taskId)} className="rounded-sm text-accent-text hover:underline">
               Open task
             </Link>
           </>
