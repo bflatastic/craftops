@@ -1,5 +1,7 @@
-import { ATTENTION_STATES, canTransition, isTerminal, TASK_STATES, type ActionResult, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
+import { ATTENTION_STATES, canTransition, isTerminal, TASK_STATES, type ActionResult, type AgentRole, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META, type StateMeta } from '@craftops/design-tokens';
+
+export const ROLE_LABEL: Record<AgentRole, string> = { triage: 'Triage', implement: 'Implement', review: 'Review', validate: 'Validate' };
 
 /* ───────────── view (filter + sort + layout), mirrored in the URL hash and localStorage ───────────── */
 

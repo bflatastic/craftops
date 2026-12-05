@@ -1,13 +1,16 @@
-import { mkdir, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { backup as sqliteBackup } from 'node:sqlite';
-import { canTransition, isTerminal, repoSlug, resumeTarget } from '@craftops/contracts';
-import type { ActionResult, Actor, Change, Policy, PolicyDocument, PolicyIssue, Repo, ServerStatus, SetupItem, Task, TaskAction } from '@craftops/contracts';
+import { canTransition, chatFilesProblem, isTerminal, repoSlug, resumeTarget } from '@craftops/contracts';
+import type { ActionResult, Actor, Change, Policy, PolicyDocument, PolicyIssue, Repo, SendMessageBody, ServerStatus, SetupItem, Task, TaskAction, TaskState } from '@craftops/contracts';
 import { DEFAULT_POLICY_YAML, DEFAULT_WORKFLOW_MD, resolvePolicy } from '@craftops/policy';
 import { scopesOverlap } from '@craftops/scheduler';
 import { DEMO_POLICY_YAML, buildDemoSeed } from '@craftops/test-fixtures';
 import type { DemoSeed } from '@craftops/test-fixtures';
 import { migrate, openDb } from '../db';
+import { attachmentPath } from './chat';
 import { createEngine, errorText } from './engine';
 import { mergedEarly } from './pipeline';
 import type { Ctx } from './engine';
@@ -32,6 +35,8 @@ const SNAPSHOT_FINISHED_RUNS = 50;
 const SNAPSHOT_EVENTS = 100;
 const TIMELINE_EVENTS = 500;
 const words = (state: string) => state.replaceAll('_', ' ');
+/** States in which a task rests, or works without its implementer: a new operator message sends it back to the implementer. */
+const CHAT_RESTARTS: readonly TaskState[] = ['validating', 'reviewing', 'waiting_ci', 'ready_for_merge', 'blocked', 'failed'];
 
 export function createCore(opts: CoreOptions): Core {
   const now = opts.now ?? Date.now;
@@ -58,8 +63,10 @@ export function createCore(opts: CoreOptions): Core {
   const policyVersion = () => store.policies.latest(null)?.version ?? 0;
   const paused = () => store.meta.get('paused') === '1';
 
+  const attachmentsDir = opts.attachmentsDir ?? (opts.dbPath === ':memory:' ? join(tmpdir(), `craftops-attachments-${randomUUID()}`) : join(dirname(opts.dbPath), 'attachments'));
+
   const ctx: Ctx = {
-    opts, store, now, policy, policyVersion, paused, ports: opts.ports,
+    opts, store, now, policy, policyVersion, paused, attachmentsDir, ports: opts.ports,
     workflowMd: () => store.policies.latest(null)?.workflowMd ?? DEFAULT_WORKFLOW_MD,
     spend: () => usageSummary(store, policy(null), now()),
   };
@@ -180,6 +187,83 @@ export function createCore(opts: CoreOptions): Core {
     }
   }
 
+  /* ───── chat ───── */
+
+  /** Why a task takes no messages, in plain words; null when it does. */
+  function chatClosed(task: Task): string | null {
+    if (task.kind !== 'issue') return 'Chat is for work CraftOps does itself. This task only reviews someone else’s pull request.';
+    if (isTerminal(task.state)) return `This task is ${words(task.state)} and takes no more messages.`;
+    if (engine.foreignHead(task)) return 'Someone else pushed to this branch, so CraftOps no longer changes it.';
+    return null;
+  }
+  const chatResult = (taskId: string, error: string | null = null): ActionResult => ({ taskId, ok: error === null, error });
+  const stopRunsOf = (taskId: string, detail: string) => engine.cancelRuns(detail, (run) => run.taskId === taskId);
+
+  async function sendMessage(id: string, input: SendMessageBody, actor: Actor, author: string): Promise<ActionResult> {
+    const task = store.task(id);
+    const closed = task ? chatClosed(task) : 'Task not found';
+    if (!task || closed) return chatResult(id, closed);
+    const files = input.attachments.map(({ name, mime, data }) => ({ name, mime: mime || 'application/octet-stream', bytes: Buffer.from(data, 'base64') }));
+    const message = { id: randomUUID(), taskId: id, attachments: files.map(({ name, mime, bytes }) => ({ name, mime, size: bytes.length })) };
+    const problem = chatFilesProblem(message.attachments);
+    if (problem) return chatResult(id, problem);
+    // the files first: a message never names a file that is not there
+    for (const [index, file] of files.entries()) {
+      const path = attachmentPath(attachmentsDir, message, index);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, file.bytes);
+    }
+    store.write(() => {
+      store.chat.add({ ...message, role: 'user', agent: null, author, text: input.text.trim(), status: 'queued', runId: null });
+      store.event({ type: 'task.message', repoId: task.repoId, taskId: id, actor, message: `Message for #${task.number} from ${author}${input.now ? ', to be read at once' : ''}`, data: { messageId: message.id, attachments: files.length } });
+      if (input.now) stopRunsOf(id, `Stopped to read a new message from ${author}`);
+    });
+    void tick().catch(report);
+    return chatResult(id);
+  }
+
+  function sendQueuedNow(id: string, actor: Actor): ActionResult {
+    const task = store.task(id);
+    if (!task) return chatResult(id, 'Task not found');
+    if (!store.chat.queued(id).length) return chatResult(id, 'No message is waiting.');
+    store.write(() => {
+      store.event({ type: 'task.message', repoId: task.repoId, taskId: id, actor, message: `Waiting messages for #${task.number} are read at once`, data: {} });
+      stopRunsOf(id, 'Stopped to read the waiting messages');
+    });
+    void tick().catch(report);
+    return chatResult(id);
+  }
+
+  function removeMessage(id: string, messageId: string): ActionResult {
+    const message = store.chat.queued(id).find((m) => m.id === messageId);
+    if (!message) return chatResult(id, 'That message was already read.');
+    if (message.runId !== null && store.runningRuns().some((run) => run.id === message.runId)) return chatResult(id, 'The agent is already reading that message.');
+    store.chat.remove(id, messageId);
+    if (message.attachments.length) void rm(dirname(attachmentPath(attachmentsDir, message, 0)), { recursive: true, force: true }).catch(() => {});
+    return chatResult(id);
+  }
+
+  /**
+   * A task with an unanswered operator message goes back to the implementer as soon as nothing runs for it: that is the
+   * end of the turn the message waited for. Once per newest message, so a turn that fails does not start over by itself.
+   */
+  function takeUpMessages(): void {
+    if (paused()) return;
+    const held = new Set(engine.occupied().map((run) => run.taskId));
+    for (const id of store.chat.waiting()) {
+      const task = store.task(id);
+      const newest = store.chat.queued(id).at(-1);
+      if (!task || !newest || held.has(id) || engine.isBusy(id) || !CHAT_RESTARTS.includes(task.state) || chatClosed(task) !== null) continue;
+      // parked by reconciliation (a label, a disabled workflow), which also releases it: a message does not override that
+      if (task.stateReason?.startsWith(INELIGIBLE) || !store.repo(task.repoId)?.enabled || store.note.get('chat_taken', id) === newest.id) continue;
+      store.write(() => {
+        store.note.set('chat_taken', id, newest.id);
+        store.backoffs.clear('task', id);
+        store.transition(id, 'queued', { reason: 'A new message from the operator', patch: { attempts: 0, revision: 0 } });
+      });
+    }
+  }
+
   /* ───── setup checklist ───── */
   async function setupHealth() {
     const repos = store.repos();
@@ -228,6 +312,7 @@ export function createCore(opts: CoreOptions): Core {
       ? Promise.resolve()
       : (ticking ??= (async () => {
           await reconciler.ifDue();
+          takeUpMessages();
           engine.schedule();
         })().finally(() => {
           ticking = null;
@@ -263,9 +348,16 @@ export function createCore(opts: CoreOptions): Core {
         task, timeline: store.events({ taskId: id, limit: TIMELINE_EVENTS }).reverse(), runs: store.runsOf(id), checks: store.checksOf(id), findings: store.findingsOf(id),
         changedFiles: artifact.changedFiles, diff: artifact.diff, logTail: engine.liveTail(id) ?? artifact.logTail, blockedByTaskIds: blockedBy,
         reviewStale: task.headSha !== null && (stale(task.reviewedSha) || stale(task.validatedSha)),
+        messages: store.chat.of(id), chatClosed: chatClosed(task),
       };
     },
     taskAction,
+    sendMessage, sendQueuedNow, removeMessage,
+    attachment(id, messageId, index) {
+      const message = store.chat.of(id).find((m) => m.id === messageId);
+      const file = message?.attachments[index];
+      return message && file ? { ...file, path: attachmentPath(attachmentsDir, message, index) } : null;
+    },
     setPaused(next, reason, actor) {
       store.write(() => {
         store.meta.set('paused', next ? '1' : '0');

@@ -146,3 +146,23 @@ describe('checkToolUse: file tools', () => {
     expect(decision.reason).toBeTruthy();
   });
 });
+
+describe('folders an agent may read outside its workspace (files an operator attached)', () => {
+  const dirs = ['/data/attachments/t1'];
+  const allowed = (tool: string, input: unknown, cwd = '/work', readDirs = dirs) => checkToolUse(tool, input, cwd, readDirs).allow;
+
+  it('lets the reading tools open them', () => {
+    expect(allowed('Read', { file_path: '/data/attachments/t1/m1/0-shot.png' })).toBe(true);
+    expect(allowed('Grep', { pattern: 'x', path: '/data/attachments/t1' })).toBe(true);
+    expect(allowed('Read', { file_path: 'C:/data/attachments/t1/m1/0-shot.png' }, 'C:/work', ['C:/data/attachments/t1'])).toBe(true);
+  });
+
+  it('opens nothing next to them, writes nothing in them, and keeps Bash inside the workspace', () => {
+    expect(allowed('Read', { file_path: '/data/attachments/t2/m1/0-shot.png' })).toBe(false);
+    expect(allowed('Read', { file_path: '/data/attachments/t1/../t2/0-shot.png' })).toBe(false);
+    expect(allowed('Read', { file_path: '/data/attachments/t1/m1/0-shot.png' }, '/work', [])).toBe(false);
+    expect(allowed('Write', { file_path: '/data/attachments/t1/m1/new.txt', content: '' })).toBe(false);
+    expect(allowed('Edit', { file_path: '/data/attachments/t1/m1/0-shot.png' })).toBe(false);
+    expect(allowed('Bash', { command: 'cat /data/attachments/t1/m1/0-shot.png' })).toBe(false);
+  });
+});

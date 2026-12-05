@@ -166,7 +166,7 @@ describe('issue → draft PR pipeline', () => {
     await h.enable();
     h.claude.script.implement = (req) => {
       const n = workItemNumberOf(req);
-      if (n === 1) return { output: { summary: 's', plan: 'p', commitType: 'fix', testsChanged: false, needsHuman: 'The issue contradicts itself.' } };
+      if (n === 1) return { output: { summary: 's', plan: 'p', commitType: 'fix', testsChanged: false, needsHuman: 'The issue contradicts itself.', reply: null } };
       return n === 3 ? { output: { nonsense: true } } : {};
     };
     h.workspace.changes = ({ branch }) => (branch.includes('issue-2') ? null : ['src/x.ts']);

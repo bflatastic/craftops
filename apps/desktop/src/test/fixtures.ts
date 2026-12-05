@@ -80,4 +80,4 @@ export const makeSnapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
   ...over,
 });
 
-export const makeDetail = (task: Task): TaskDetail => ({ task, timeline: [], runs: [], checks: [], findings: [], changedFiles: [], diff: null, logTail: [], blockedByTaskIds: [], reviewStale: false });
+export const makeDetail = (task: Task): TaskDetail => ({ task, timeline: [], runs: [], checks: [], findings: [], changedFiles: [], diff: null, logTail: [], blockedByTaskIds: [], reviewStale: false, messages: [], chatClosed: null });

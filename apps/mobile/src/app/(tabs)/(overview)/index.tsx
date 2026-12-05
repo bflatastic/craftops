@@ -1,4 +1,3 @@
-import type { AgentRole } from '@craftops/contracts';
 import { STATE_GROUPS, radius, space, type Tone } from '@craftops/design-tokens';
 import { router } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
@@ -11,7 +10,7 @@ import { StatusStrip } from '@/components/StatusStrip';
 import { TaskRow } from '@/components/TaskRow';
 import { Button, ListPlaceholder, Note, Row, SectionHeader, T, useRefresh } from '@/components/ui';
 import { controlBlock } from '@/lib/actions';
-import { formatElapsed, formatUsd, percentOf } from '@/lib/format';
+import { ROLE_LABELS, formatElapsed, formatUsd, percentOf } from '@/lib/format';
 import { confirm, confirmed } from '@/lib/perform';
 import { activeWorkers, groupCounts, needsYou, repoLabel, selectEvents, selectLive, selectPhase, selectRepos, selectRuns, selectServer, selectTasks, selectUsage } from '@/lib/selectors';
 import { getActive, resync, until, useRealtime } from '@/lib/session';
@@ -23,7 +22,6 @@ const ELAPSED_TICK_MS = 30_000;
 /** Share of a spending limit at which the bar turns to a warning. */
 const SPEND_WARN_PERCENT = 80;
 
-const ROLE_LABELS: Record<AgentRole, string> = { triage: 'Triage agent', implement: 'Implementation agent', review: 'Review agent', validate: 'Validation' };
 
 function useControlBlock() {
   return controlBlock(getActive().session.device.role, useRealtime(selectLive));

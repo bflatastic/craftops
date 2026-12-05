@@ -1,3 +1,7 @@
+import type { AgentRole } from '@craftops/contracts';
+
+export const ROLE_LABELS: Record<AgentRole, string> = { triage: 'Triage agent', implement: 'Implementation agent', review: 'Review agent', validate: 'Validation' };
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -28,6 +32,7 @@ export function formatSyncTime(at: number, now: number): string {
   return date.toDateString() === new Date(now).toDateString() ? time : `${date.toLocaleDateString()} ${time}`;
 }
 
+export const formatBytes = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 export const formatUsd = (value: number) => `$${value.toFixed(2)}`;
 export const shortSha = (sha: string) => sha.slice(0, 7);
 

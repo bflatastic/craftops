@@ -7,9 +7,9 @@ import { SnapshotGate } from '../app/Shell';
 import { useRuns, useServer } from '../app/store';
 import { TaskLabel } from '../app/TaskLabel';
 import { formatDuration } from '../lib/format';
+import { ROLE_LABEL } from '../lib/tasks';
 import { Badge, Button, cn, Elapsed, EmptyState, Mono, Money, RelativeTime, Row, Rows, Section, StatusBadge, Tokens, VirtualTable, type Column } from '../ui';
 
-const ROLE_LABEL: Record<AgentRole, string> = { triage: 'Triage', implement: 'Implement', review: 'Review', validate: 'Validate' };
 // validation runs no model: it is the repository's own build and test commands
 const modelOf = (run: Run) => (run.provider === 'none' ? 'deterministic' : `${run.provider}${run.model ? ` / ${run.model}` : ''}`);
 const isAi = (run: Run) => (AI_ROLES as readonly AgentRole[]).includes(run.role);

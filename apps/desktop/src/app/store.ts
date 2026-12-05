@@ -1,4 +1,4 @@
-import type { CraftOpsClient, RealtimeState } from '@craftops/api-client';
+import { accepted, type CraftOpsClient, type RealtimeState } from '@craftops/api-client';
 import { ROLE_RANK, type DeviceRole, type Repo, type Run, type Task, type TaskAction } from '@craftops/contracts';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { toast, type QueryLike } from '../ui';
@@ -115,9 +115,5 @@ export function useAction() {
   return { pending, error, run };
 }
 
-/** A single-task action; a rejected result (`ok: false`) is an error, never a silent no-op. */
-export async function sendTaskAction(api: Api, taskId: string, action: TaskAction) {
-  const result = await api.taskAction(taskId, action);
-  if (!result.ok) throw new Error(result.error ?? 'The server rejected the action');
-  return result;
-}
+/** A single-task action. */
+export const sendTaskAction = async (api: Api, taskId: string, action: TaskAction) => accepted(await api.taskAction(taskId, action));

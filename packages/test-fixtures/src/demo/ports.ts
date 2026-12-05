@@ -1,6 +1,6 @@
 import { repoSlug } from '@craftops/contracts';
 import type { AgentRunRequest, ImplementOutput, Provider, ReviewOutput, TriageOutput } from '@craftops/contracts';
-import { createFakeAdapter, workItemRefOf } from '../adapter';
+import { createFakeAdapter, operatorWrote, workItemRefOf } from '../adapter';
 import type { FakeAdapter, FakeStep } from '../adapter';
 import { createFakeGitHub } from '../github';
 import type { FakeGitHub } from '../github';
@@ -127,6 +127,7 @@ export function createDemoPorts({ speed = 1, seed = buildDemoSeed(Date.now()), n
       const output: ImplementOutput = {
         summary: item?.title ?? 'Implement the requested change', plan: files.length ? `Change ${files.map((f) => f.path).join(', ')} and cover it with a test.` : 'Change the module and cover it with a test.',
         commitType: item?.labels.includes('bug') ? 'fix' : 'feat', testsChanged: true, needsHuman: null,
+        reply: operatorWrote(req) ? 'Understood. I made the change you asked for and added a test for it.' : null,
       };
       return {
         delayMs: ms(revision ? 7 : 10), output, usage: { inputTokens: 184_000, outputTokens: 9_200, cacheReadTokens: 120_000, costUsd: revision ? 0.21 : 0.42, estimated },

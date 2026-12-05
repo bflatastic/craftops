@@ -282,3 +282,50 @@ export const Repo = z.object({
   lastSyncedAt: z.string().nullable(),
 });
 export type Repo = z.infer<typeof Repo>;
+
+/* ───────────── chat with a task ───────────── */
+
+/** What one message may carry. Enforced by the server; clients check the same numbers before sending. */
+export const CHAT_LIMITS = { textChars: 20_000, files: 10, bytes: 25 * 1024 * 1024 } as const;
+
+/** A file an operator attached to a message. The bytes stay on the server. */
+export const ChatAttachment = z.object({ name: z.string(), mime: z.string(), size: z.number().int() });
+export type ChatAttachment = z.infer<typeof ChatAttachment>;
+
+/**
+ * One entry of a task's chat. A `user` message stays `queued` until an implement run has answered it; `runId` is the
+ * run that took it (still `queued` while that run works). An `agent` message is what an agent reported when its run ended.
+ */
+export const ChatMessage = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  role: z.enum(['user', 'agent']),
+  /** which agent wrote it; null for a user message */
+  agent: AgentRole.nullable(),
+  /** the name of the device that sent it, or the provider that answered */
+  author: z.string(),
+  text: z.string(),
+  attachments: z.array(ChatAttachment),
+  status: z.enum(['queued', 'delivered']),
+  runId: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type ChatMessage = z.infer<typeof ChatMessage>;
+
+/** The picture types a client shows inline; every other file is shown by name and downloaded as plain bytes. */
+export const CHAT_IMAGE = /^image\/(png|jpeg|gif|webp)$/;
+
+/** Why these files cannot go with one message, or null. The server checks the same. */
+export function chatFilesProblem(files: readonly { size: number }[]): string | null {
+  if (files.length > CHAT_LIMITS.files) return `One message takes ${CHAT_LIMITS.files} files at most.`;
+  if (files.reduce((sum, file) => sum + file.size, 0) > CHAT_LIMITS.bytes) return `The files of one message may be ${CHAT_LIMITS.bytes / 1024 / 1024} MB together at most.`;
+  return null;
+}
+
+/** A chat as its reader sees it: `thread` is the conversation, `waiting` the messages no working run has taken yet. */
+export function splitChat(messages: readonly ChatMessage[], runningRunId: string | null | undefined) {
+  const thread: ChatMessage[] = [];
+  const waiting: ChatMessage[] = [];
+  for (const message of messages) (message.status === 'queued' && !(message.runId && message.runId === runningRunId) ? waiting : thread).push(message);
+  return { thread, waiting };
+}

@@ -1,3 +1,4 @@
+import { Combobox as BaseCombobox } from '@base-ui/react/combobox';
 import { ContextMenu as BaseContextMenu } from '@base-ui/react/context-menu';
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { Popover as BasePopover } from '@base-ui/react/popover';
@@ -114,32 +115,24 @@ export interface SelectOption<V extends string = string> {
   label: string;
 }
 
-/**
- * The label is always visible: above the trigger by default, or inside it ("Repo: all") with `inline` for filter bars.
- * `inTable` drops the visible label because the column header already is one; the accessible name stays.
- */
-export function Select<V extends string>({
-  label,
-  value,
-  onChange,
-  options,
-  inline,
-  inTable,
-  disabled,
-  className,
-}: {
+interface SelectProps<V extends string> {
   label: string;
   value: V;
   onChange: (value: V) => void;
   options: ReadonlyArray<SelectOption<V>>;
   inline?: boolean;
   inTable?: boolean;
+  /** a filter box in the popup, for lists too long to scroll (repositories) */
+  searchable?: boolean;
   disabled?: boolean;
   className?: string;
-}) {
+}
+
+/** `Select` and its searchable form are different primitives with the same part names; this is the look they share. */
+function selectParts<V extends string>({ label, inline, inTable, className }: SelectProps<V>, Part: typeof BaseSelect | typeof BaseCombobox) {
   const compact = inline || inTable;
   const trigger = (
-    <BaseSelect.Trigger
+    <Part.Trigger
       aria-label={label}
       className={cn(
         'inline-flex min-w-0 select-none items-center gap-1.5 rounded-md border border-line bg-raised px-2 hover:border-line-strong data-[disabled]:cursor-not-allowed data-[disabled]:opacity-55 data-[popup-open]:border-line-strong',
@@ -149,22 +142,70 @@ export function Select<V extends string>({
       )}
     >
       {inline && <span className="text-muted">{label}</span>}
-      <BaseSelect.Value className="truncate" />
-      <BaseSelect.Icon className="text-faint">
+      <span className="truncate">
+        <Part.Value />
+      </span>
+      <Part.Icon className="text-faint">
         <ChevronDown size={14} aria-hidden />
-      </BaseSelect.Icon>
-    </BaseSelect.Trigger>
+      </Part.Icon>
+    </Part.Trigger>
   );
+  return {
+    field: compact ? (
+      trigger
+    ) : (
+      <div className={cn('flex flex-col gap-1', className)}>
+        <Part.Label className="text-sm font-medium text-muted">{label}</Part.Label>
+        {trigger}
+      </div>
+    ),
+    mark: (
+      <Part.ItemIndicator>
+        <Check size={14} aria-hidden />
+      </Part.ItemIndicator>
+    ),
+  };
+}
+
+function SearchableSelect<V extends string>(props: SelectProps<V>) {
+  const { label, value, onChange, options, disabled } = props;
+  const { field, mark } = selectParts(props, BaseCombobox);
+  return (
+    <BaseCombobox.Root autoHighlight items={options} value={options.find((o) => o.value === value) ?? null} onValueChange={(o) => o && onChange(o.value)} isItemEqualToValue={(a, b) => a.value === b.value} disabled={disabled}>
+      {field}
+      <BaseCombobox.Portal>
+        <BaseCombobox.Positioner align="start" sideOffset={4} className="z-50">
+          <BaseCombobox.Popup aria-label={label} className={cn(FLOAT, 'flex max-h-80 w-80 max-w-(--available-width) flex-col')}>
+            <BaseCombobox.Input aria-label={`Search ${label}`} placeholder="Search" className="h-8 shrink-0 border-b border-line bg-transparent px-3 outline-none placeholder:text-muted" />
+            <BaseCombobox.Empty>
+              <div className="px-3 py-2 text-muted">Nothing matches</div>
+            </BaseCombobox.Empty>
+            <BaseCombobox.List className="min-h-0 overflow-y-auto p-1 data-[empty]:p-0">
+              {(o: SelectOption<V>) => (
+                <BaseCombobox.Item key={o.value} value={o} className={ITEM}>
+                  <span className="flex-1 truncate">{o.label}</span>
+                  {mark}
+                </BaseCombobox.Item>
+              )}
+            </BaseCombobox.List>
+          </BaseCombobox.Popup>
+        </BaseCombobox.Positioner>
+      </BaseCombobox.Portal>
+    </BaseCombobox.Root>
+  );
+}
+
+/**
+ * The label is always visible: above the trigger by default, or inside it ("Repo: all") with `inline` for filter bars.
+ * `inTable` drops the visible label because the column header already is one; the accessible name stays.
+ */
+export function Select<V extends string>(props: SelectProps<V>) {
+  if (props.searchable) return <SearchableSelect {...props} />;
+  const { value, onChange, options, disabled } = props;
+  const { field, mark } = selectParts(props, BaseSelect);
   return (
     <BaseSelect.Root items={options} value={value} onValueChange={(v) => v !== null && onChange(v as V)} disabled={disabled}>
-      {compact ? (
-        trigger
-      ) : (
-        <div className={cn('flex flex-col gap-1', className)}>
-          <BaseSelect.Label className="text-sm font-medium text-muted">{label}</BaseSelect.Label>
-          {trigger}
-        </div>
-      )}
+      {field}
       <BaseSelect.Portal>
         <BaseSelect.Positioner alignItemWithTrigger={false} sideOffset={4} className="z-50">
           <BaseSelect.Popup className={cn(FLOAT, 'max-h-80 min-w-(--anchor-width) overflow-y-auto p-1')}>
@@ -172,9 +213,7 @@ export function Select<V extends string>({
               {options.map((o) => (
                 <BaseSelect.Item key={o.value} value={o.value} className={ITEM}>
                   <BaseSelect.ItemText className="flex-1 truncate">{o.label}</BaseSelect.ItemText>
-                  <BaseSelect.ItemIndicator>
-                    <Check size={14} aria-hidden />
-                  </BaseSelect.ItemIndicator>
+                  {mark}
                 </BaseSelect.Item>
               ))}
             </BaseSelect.List>
@@ -197,11 +236,11 @@ export interface TabDef<V extends string = string> {
 export function Tabs<V extends string>({ tabs, value, onChange, children, className }: { tabs: ReadonlyArray<TabDef<V>>; value: V; onChange: (value: V) => void; children: ReactNode; className?: string }) {
   return (
     <BaseTabs.Root value={value} onValueChange={(v) => onChange(v as V)} className={cn('flex min-h-0 flex-col', className)}>
-      <BaseTabs.List className="relative flex shrink-0 gap-2.5 overflow-x-auto border-b border-line px-4">
+      <BaseTabs.List className="relative flex shrink-0 gap-2 overflow-x-auto border-b border-line px-4 [scrollbar-width:none]">
         {tabs.map((t) => (
           <BaseTabs.Tab key={t.id} value={t.id} className="focus-inset flex h-9 shrink-0 select-none items-center gap-1 whitespace-nowrap font-medium text-muted hover:text-fg data-[active]:text-fg">
             {t.label}
-            {/* plain number, not a pill: six tabs must fit the 420px detail pane */}
+            {/* plain number, not a pill: seven tabs must fit the 420px detail pane; with large counts the row scrolls, without a bar */}
             {!!t.count && <span className="font-normal text-muted">{t.count}</span>}
           </BaseTabs.Tab>
         ))}

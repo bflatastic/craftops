@@ -1,4 +1,4 @@
-import type { Check, Finding, Run, Task, TaskDetail as TaskDetailData } from '@craftops/contracts';
+import { isTerminal, type Check, type Finding, type Run, type Task, type TaskDetail as TaskDetailData } from '@craftops/contracts';
 import { ArrowDownToLine, ChevronDown, ChevronRight, ExternalLink as ExternalIcon, CircleCheck, CircleDashed, CircleHelp, CircleMinus, CircleX, Maximize2, MessageSquareWarning, Minimize2, TriangleAlert, X } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'wouter';
@@ -11,8 +11,9 @@ import { formatDuration, shortSha } from '../lib/format';
 import { groupOf, stateLabel } from '../lib/tasks';
 import { Badge, Button, cn, DataState, DefList, EmptyState, ErrorState, ExternalLink, IconButton, Money, Mono, openLink, RelativeTime, Rows, SkeletonRows, StatusBadge, Switch, TabPanel, Tabs, Tokens, VirtualList, type TabDef, type VirtualListHandle } from '../ui';
 import { ActionOutcomeLine, TaskActionButtons, useTaskActions } from './taskActions';
+import { TaskChat } from './TaskChat';
 
-type TabId = 'summary' | 'timeline' | 'logs' | 'changes' | 'checks' | 'review';
+type TabId = 'chat' | 'summary' | 'timeline' | 'logs' | 'changes' | 'checks' | 'review';
 const LOG_CAP = 2000;
 
 const TaskLink = ({ id }: { id: string }) => (
@@ -449,12 +450,14 @@ export function TaskDetail({ id, expanded, onToggleExpand, onClose }: { id: stri
   const query = useQuery((api) => api.task(id), [id, live?.version]);
   const repoNames = useRepoNames();
   const actions = useTaskActions();
-  const [tab, setTab] = useState<TabId>('summary');
+  // until a tab is picked, a task CraftOps still works on itself opens on its chat
+  const [picked, setTab] = useState<TabId | null>(null);
   const detail = query.data;
   const task = live ?? detail?.task ?? null;
 
   const tabs = useMemo<ReadonlyArray<TabDef<TabId>>>(
     () => [
+      { id: 'chat', label: 'Chat' },
       { id: 'summary', label: 'Summary' },
       { id: 'timeline', label: 'Timeline' },
       { id: 'logs', label: 'Logs' },
@@ -486,6 +489,7 @@ export function TaskDetail({ id, expanded, onToggleExpand, onClose }: { id: stri
   }
 
   const needsAttention = groupOf(task.state) === 'attention';
+  const tab = picked ?? (task.kind === 'issue' && !isTerminal(task.state) ? 'chat' : 'summary');
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 flex-col gap-2 border-b border-line px-4 pt-2.5 pb-3">
@@ -521,6 +525,9 @@ export function TaskDetail({ id, expanded, onToggleExpand, onClose }: { id: stri
         <DataState query={query} rows={8}>
           {(data) => (
             <>
+              <TabPanel value="chat">
+                <TaskChat task={task} detail={data} />
+              </TabPanel>
               <TabPanel value="summary" className="flex flex-col">
                 <Summary task={task} detail={data} />
               </TabPanel>

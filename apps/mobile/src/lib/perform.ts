@@ -1,3 +1,4 @@
+import { accepted } from '@craftops/api-client';
 import { isActive, type Task, type TaskAction } from '@craftops/contracts';
 import * as Haptics from 'expo-haptics';
 import * as Linking from 'expo-linking';
@@ -58,10 +59,7 @@ export async function confirmTaskAction(task: Pick<Task, 'number' | 'state'>, ac
  * server's own update of the task has arrived, so a control can stay pending until what it shows is true.
  */
 export async function performTaskAction(task: Pick<Task, 'id' | 'number' | 'version'>, action: TaskAction): Promise<string | null> {
-  const failure = await confirmed(async () => {
-    const result = await getActive().client.api.taskAction(task.id, action);
-    if (!result.ok) throw new Error(result.error ?? 'The server refused the action.');
-  }, `Task ${task.number}: ${ACTION_LABELS[action.action].toLowerCase()} accepted by the server.`);
+  const failure = await confirmed(async () => accepted(await getActive().client.api.taskAction(task.id, action)), `Task ${task.number}: ${ACTION_LABELS[action.action].toLowerCase()} accepted by the server.`);
   if (!failure) await until((s) => s.status !== 'live' || (s.snapshot?.tasks.find((t) => t.id === task.id)?.version ?? task.version) > task.version);
   return failure;
 }

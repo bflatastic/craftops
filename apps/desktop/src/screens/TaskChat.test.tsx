@@ -1,0 +1,71 @@
+// @vitest-environment jsdom
+import type { ChatMessage } from '@craftops/contracts';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createHarness, makeDetail, makeTask, NOW, type Harness } from '../test/harness';
+import { TaskChat } from './TaskChat';
+
+const message = (over: Partial<ChatMessage>): ChatMessage => ({ id: 'm1', taskId: 't1', role: 'user', agent: null, author: 'Test device', text: 'Use the new zoom API', attachments: [], status: 'delivered', runId: null, createdAt: NOW, ...over });
+const field = () => screen.getByRole('textbox', { name: 'Message to the agent' });
+
+let h: Harness;
+let sent: unknown[];
+beforeEach(async () => {
+  h = createHarness();
+  sent = [];
+  h.routes.set('POST /tasks/t1/messages', (body) => (sent.push(body), { taskId: 't1', ok: true, error: null }));
+  h.routes.set('POST /tasks/t2/messages', (body) => (sent.push(body), { taskId: 't2', ok: true, error: null }));
+  await h.connect();
+});
+afterEach(() => {
+  h.dispose();
+  cleanup();
+});
+
+describe('task chat', () => {
+  it('sends on Enter, keeps Shift+Enter for a new line, and clears the field once the server took the message', async () => {
+    h.render(<TaskChat task={makeTask()} detail={makeDetail(makeTask())} />);
+    fireEvent.change(field(), { target: { value: 'Also cover pinch zoom' } });
+    fireEvent.keyDown(field(), { key: 'Enter', shiftKey: true });
+    expect(sent).toEqual([]);
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await waitFor(() => expect(sent).toEqual([{ text: 'Also cover pinch zoom', now: false, attachments: [] }]));
+    await waitFor(() => expect((field() as HTMLTextAreaElement).value).toBe(''));
+  });
+
+  it('sends a pasted file as base64 with the message', async () => {
+    h.render(<TaskChat task={makeTask()} detail={makeDetail(makeTask())} />);
+    fireEvent.paste(field(), { clipboardData: { files: [new File(['hello'], 'notes.txt', { type: 'text/plain' })] } });
+    expect(screen.getByText('notes.txt')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(sent).toEqual([{ text: '', now: false, attachments: [{ name: 'notes.txt', mime: 'text/plain', data: btoa('hello') }] }]));
+  });
+
+  it('while a run works: queues by default, offers Send now, and lists what still waits', async () => {
+    // t2 has the running run `run1` in the snapshot
+    const task = makeTask({ id: 't2', state: 'implementing' });
+    const detail = { ...makeDetail(task), messages: [message({ id: 'read', taskId: 't2', text: 'Taken by the run', status: 'queued', runId: 'run1' }), message({ id: 'wait', taskId: 't2', text: 'Waiting its turn', status: 'queued' })] };
+    let removed = '';
+    h.routes.set('DELETE /tasks/t2/messages/wait', () => ((removed = 'wait'), { taskId: 't2', ok: true, error: null }));
+    h.render(<TaskChat task={task} detail={detail} />);
+
+    expect(within(screen.getByRole('list', { name: 'Chat' })).getByText('Taken by the run')).toBeTruthy();
+    const queue = screen.getByRole('region', { name: 'Queued messages' });
+    expect(within(queue).getByText('Waiting its turn')).toBeTruthy();
+    expect(within(queue).queryByText('Taken by the run')).toBeNull();
+    fireEvent.click(within(queue).getByRole('button', { name: 'Remove from the queue' }));
+    await waitFor(() => expect(removed).toBe('wait'));
+
+    fireEvent.change(field(), { target: { value: 'Stop, wrong file' } });
+    expect(screen.getByRole('button', { name: 'Queue' })).toBeTruthy();
+    fireEvent.keyDown(field(), { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(sent).toEqual([{ text: 'Stop, wrong file', now: true, attachments: [] }]));
+  });
+
+  it('shows why a closed chat takes no messages instead of the field', () => {
+    const task = makeTask({ state: 'completed' });
+    h.render(<TaskChat task={task} detail={{ ...makeDetail(task), chatClosed: 'This task is completed and takes no more messages.' }} />);
+    expect(screen.getByText('This task is completed and takes no more messages.')).toBeTruthy();
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+});

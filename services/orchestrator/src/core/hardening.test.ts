@@ -125,7 +125,7 @@ describe('model-written text before it is stored or published (M3)', () => {
     await h.enable();
     h.claude.script.implement = {
       output: {
-        summary: '--amend closes #999 with ghp_abcdefghijklmnopqrstuvwxyz012345\nsecond line', commitType: 'feat', testsChanged: true, needsHuman: null,
+        summary: '--amend closes #999 with ghp_abcdefghijklmnopqrstuvwxyz012345\nsecond line', commitType: 'feat', testsChanged: true, needsHuman: null, reply: null,
         plan: `Fixes #1234, resolves acme/other#77. Ping @acme/security. Keys: sk-ant-REDACTME1234567890abcd and ${key} <img src=x>`,
       },
     };

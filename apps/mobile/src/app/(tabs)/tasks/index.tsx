@@ -7,7 +7,7 @@ import type { SearchBarCommands } from 'react-native-screens';
 
 import { StatusStrip } from '@/components/StatusStrip';
 import { TaskRow } from '@/components/TaskRow';
-import { Chips, ListPlaceholder, Row, T, useRefresh, type ChipOption } from '@/components/ui';
+import { Chips, ListPlaceholder, PickerSheet, Row, T, useRefresh, type ChipOption } from '@/components/ui';
 import { controlBlock } from '@/lib/actions';
 import { filterTasks, groupCounts, isGroupFilter, repoLabel, selectLive, selectPhase, selectRepos, selectTasks, type GroupFilter } from '@/lib/selectors';
 import { getActive, resync, useRealtime } from '@/lib/session';
@@ -27,6 +27,7 @@ export default function TasksScreen() {
   const deferredQuery = useDeferredValue(query);
   const { refreshControl } = useRefresh(resync);
   const searchBar = useRef<SearchBarCommands>(null);
+  const [pickingRepo, setPickingRepo] = useState(false);
 
   const tasks = useRealtime(selectTasks);
   const repos = useRealtime(selectRepos);
@@ -39,6 +40,7 @@ export default function TasksScreen() {
   const repoNames = useMemo(() => new Map(repos.map((r) => [r.id, repoLabel(r)])), [repos]);
   const counts = useMemo(() => groupCounts(tasks, repoId), [tasks, repoId]);
   const visible = useMemo(() => filterTasks(tasks, { group, repoId, query: deferredQuery }), [tasks, group, repoId, deferredQuery]);
+  const repoOptions = useMemo<ChipOption<string>[]>(() => [{ id: '', label: 'All repositories' }, ...repos.map((r) => ({ id: r.id, label: repoLabel(r) }))], [repos]);
   const groupOptions = useMemo<ChipOption<GroupFilter>[]>(() => [{ id: DEFAULT_GROUP, label: 'Open', count: counts.open }, ...STATE_GROUPS.map((g) => ({ id: g.id, label: g.label, count: counts[g.id] }))], [counts]);
 
   const renderItem = useCallback(({ item }: { item: Task }) => <TaskRow task={item} repo={repoNames.get(item.repoId) ?? 'Unknown repository'} block={block} />, [repoNames, block]);
@@ -54,17 +56,10 @@ export default function TasksScreen() {
     <>
       <Stack.SearchBar ref={searchBar} placeholder="Title or number" autoCapitalize="none" hideWhenScrolling={false} onChangeText={(event) => setQuery(event.nativeEvent.text)} onCancelButtonPress={() => setQuery('')} />
       <Stack.Toolbar placement="right">
-        <Stack.Toolbar.Menu icon="line.3.horizontal.decrease.circle" title="Repository" accessibilityLabel={`Repository: ${repo ? repoLabel(repo) : 'all'}`} accessibilityHint="Chooses which repository's tasks are listed.">
-          <Stack.Toolbar.MenuAction isOn={repoId === null} onPress={() => router.setParams({ repo: undefined })}>
-            All repositories
-          </Stack.Toolbar.MenuAction>
-          {repos.map((r) => (
-            <Stack.Toolbar.MenuAction key={r.id} isOn={r.id === repoId} onPress={() => router.setParams({ repo: r.id })}>
-              {repoLabel(r)}
-            </Stack.Toolbar.MenuAction>
-          ))}
-        </Stack.Toolbar.Menu>
+        {/* a searchable sheet, not a menu: there can be hundreds of repositories */}
+        <Stack.Toolbar.Button icon="line.3.horizontal.decrease.circle" accessibilityLabel={`Repository: ${repo ? repoLabel(repo) : 'all'}`} accessibilityHint="Chooses which repository's tasks are listed." onPress={() => setPickingRepo(true)} />
       </Stack.Toolbar>
+      {pickingRepo ? <PickerSheet title="Repository" options={repoOptions} value={repoId ?? ''} onChange={(id) => router.setParams({ repo: id || undefined })} onClose={() => setPickingRepo(false)} /> : null}
       {/* Rows grow with Dynamic Type and with the cause text, so there is no fixed height to give getItemLayout. */}
       <FlatList
         data={visible}

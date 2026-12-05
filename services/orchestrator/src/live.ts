@@ -20,11 +20,26 @@ function ghToken(): string {
 }
 
 /**
+ * Who commits are by when CraftOps acts as a person: their GitHub name, and their GitHub no-reply address, which GitHub
+ * links to the account without a private email ending up in a commit. Null when the profile cannot be read.
+ */
+function ghAuthor(): { name: string; email: string } | null {
+  try {
+    const [id, login, name] = execFileSync('gh', ['api', 'user', '--jq', '[.id, .login, .name // ""] | @tsv'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim().split('\t');
+    return id && login ? { name: name || login, email: `${id}+${login}@users.noreply.github.com` } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Real GitHub, providers and workspaces. main.ts imports this module only in live mode,
  * so demo mode never loads a provider package. `secrets` are credentials found here that the core must mask.
  */
 export function createLivePorts(config: Config): { ports: Ports; secrets: string[]; notes: string[] } {
   const token = config.github ? null : ghToken();
+  // acting as a person, the commits are that person's too; a GitHub App commits as "CraftOps Bot"
+  const author = token ? ghAuthor() : null;
   const cli = config.agentAuth === 'cli';
   // Codex reports tokens, not money: without this table its spend is estimated at the adapter's deliberately high fallback price
   let prices: ReturnType<typeof parseCodexPrices>;
@@ -43,11 +58,12 @@ export function createLivePorts(config: Config): { ports: Ports; secrets: string
         // fixed at the shipped prefix: a policy that names another prefix cannot widen where the service may push
         botPrefix: DEFAULT_POLICY.branches.botPrefix,
         container: config.container,
+        ...(author && { botIdentity: author }),
       }),
     },
     secrets: token ? [token] : [],
     notes: [
-      `GitHub     ${config.github ? 'GitHub App' : 'your gh sign-in: CraftOps acts as you, and checks GitHub on a timer (no webhooks)'}`,
+      `GitHub     ${config.github ? 'GitHub App' : `your gh sign-in: CraftOps acts as you${author ? '' : ' (commits are by "CraftOps Bot": your GitHub profile could not be read)'}, and checks GitHub on a timer (no webhooks)`}`,
       `Agents     ${cli ? 'the Claude Code and Codex logins on this computer (costs shown are estimates)' : 'API keys from the environment'}`,
     ],
   };

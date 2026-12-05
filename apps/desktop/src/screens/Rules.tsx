@@ -653,7 +653,7 @@ export const Rules = memo(function Rules() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-11 shrink-0 items-center gap-3 border-b border-line px-4">
-        <Select inline label="Policy" value={repoId} onChange={setRepoId} options={options} />
+        <Select inline searchable label="Policy" value={repoId} onChange={setRepoId} options={options} />
         <span className="min-w-0 truncate text-muted">{repoId ? 'This repository’s override, merged over the global policy.' : 'Applies to every repository unless it has an override.'}</span>
       </div>
       <DataState query={query} rows={8}>

@@ -1,7 +1,7 @@
 import type { TaskState } from '@craftops/contracts';
 import { STATE_META, fontWeight, layout, radius, space, type ThemeColors, type Tone } from '@craftops/design-tokens';
 import { useState, type ReactNode } from 'react';
-import { ActivityIndicator, Modal, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, type PressableProps, type StyleProp, type TextInputProps, type TextProps, type ViewStyle } from 'react-native';
+import { ActivityIndicator, FlatList, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, type PressableProps, type StyleProp, type TextInputProps, type TextProps, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAnnounce } from '@/lib/announce';
@@ -89,6 +89,18 @@ export function Button({
       <T weight="semibold" style={[styles.center, { color: foreground }]}>
         {label}
       </T>
+    </Pressable>
+  );
+}
+
+/** An icon-only control with a full-size touch target; `label` is what a screen reader says. `filled` is the one main action of a view. */
+export function IconButton({ icon, label, onPress, disabled = false, pending = false, filled = false, hint }: { icon: IconName; label: string; onPress: () => void; disabled?: boolean; pending?: boolean; filled?: boolean; hint?: string }) {
+  const c = useColors();
+  const inactive = disabled || pending;
+  const foreground = filled ? c.onAccent : c.textMuted;
+  return (
+    <Pressable onPress={onPress} disabled={inactive} accessibilityRole="button" accessibilityLabel={label} accessibilityHint={hint} accessibilityState={{ disabled: inactive, busy: pending }} style={({ pressed }) => [styles.iconButton, inactive ? styles.inactive : pressed && styles.pressed]}>
+      <View style={[styles.iconDisc, filled && { backgroundColor: c.accent }]}>{pending ? <ActivityIndicator size="small" color={foreground} /> : <Icon name={icon} color={foreground} />}</View>
     </Pressable>
   );
 }
@@ -247,6 +259,73 @@ export function ActionSheet({ title, message, choices, onClose }: { title: strin
   );
 }
 
+/** A full-height sheet for one choice out of a list too long to scroll: a search field, then what matches it. */
+export function PickerSheet<V extends string>({ title, options, value, onChange, onClose }: { title: string; options: readonly ChipOption<V>[]; value: V; onChange: (id: V) => void; onClose: () => void }) {
+  const c = useColors();
+  const insets = useSafeAreaInsets();
+  const [query, setQuery] = useState('');
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = options.filter((option) => terms.every((term) => option.label.toLowerCase().includes(term)));
+  return (
+    <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+      {/* an iOS page sheet already starts below the status bar */}
+      <View style={[styles.fill, { backgroundColor: c.bg, paddingTop: Platform.OS === 'ios' ? 0 : insets.top }]}>
+        <View style={styles.pickerHeader}>
+          <T weight="semibold" accessibilityRole="header" style={styles.fill}>
+            {title}
+          </T>
+          <IconButton icon="close" label="Close" onPress={onClose} />
+        </View>
+        <View style={styles.pickerSearch}>
+          <TextInput
+            autoFocus
+            accessibilityLabel={`Search ${title}`}
+            placeholder="Search"
+            placeholderTextColor={c.textFaint}
+            selectionColor={c.accent}
+            autoCapitalize="none"
+            autoCorrect={false}
+            clearButtonMode="while-editing"
+            returnKeyType="search"
+            value={query}
+            onChangeText={setQuery}
+            style={[type.body, styles.inputField, { color: c.text, backgroundColor: c.surfaceRaised, borderColor: c.borderStrong }]}
+          />
+        </View>
+        <FlatList
+          data={matches}
+          keyExtractor={(option) => option.id}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          contentContainerStyle={{ paddingBottom: insets.bottom }}
+          renderItem={({ item }) => (
+            <Row
+              accessibilityState={{ selected: item.id === value }}
+              style={styles.nowrap}
+              onPress={() => {
+                onChange(item.id);
+                onClose();
+              }}
+            >
+              <T numberOfLines={1} ellipsizeMode="middle" style={styles.fill}>
+                {item.label}
+              </T>
+              {item.id === value ? <Icon name="check" color={c.accentText} /> : null}
+            </Row>
+          )}
+          ListEmptyComponent={
+            <View style={styles.placeholder}>
+              <T variant="secondary" color="textMuted">
+                Nothing matches.
+              </T>
+            </View>
+          }
+        />
+      </View>
+    </Modal>
+  );
+}
+
 const SKELETON_ROWS = [0, 1, 2, 3, 4, 5];
 
 /**
@@ -295,6 +374,8 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: space[5], rowGap: space[2], minHeight: layout.touchTarget, paddingHorizontal: space[6], paddingVertical: space[5], borderBottomWidth: StyleSheet.hairlineWidth },
   fieldValue: { flexGrow: 1, flexShrink: 1, textAlign: 'right' },
   button: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space[4], minHeight: layout.touchTarget, paddingHorizontal: space[6], paddingVertical: space[4], borderRadius: radius.md },
+  iconButton: { minWidth: layout.touchTarget, minHeight: layout.touchTarget, alignItems: 'center', justifyContent: 'center' },
+  iconDisc: { padding: space[3], borderRadius: radius.full },
   outlined: { borderWidth: StyleSheet.hairlineWidth },
   pressed: { opacity: 0.7 },
   inactive: { opacity: 0.45 },
@@ -305,6 +386,9 @@ const styles = StyleSheet.create({
   chips: { paddingHorizontal: space[5], gap: space[2] },
   chipTarget: { minHeight: layout.touchTarget, justifyContent: 'center' },
   chip: { flexDirection: 'row', alignItems: 'center', gap: space[3], paddingHorizontal: space[5], paddingVertical: space[3], borderRadius: radius.full },
+  nowrap: { flexWrap: 'nowrap' },
+  pickerHeader: { flexDirection: 'row', alignItems: 'center', gap: space[4], paddingLeft: space[6], paddingRight: space[2], paddingTop: space[4] },
+  pickerSearch: { paddingHorizontal: space[6], paddingBottom: space[4] },
   sheetLayer: { flex: 1, justifyContent: 'flex-end' },
   sheet: { borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg },
   sheetHeader: { gap: space[4], paddingHorizontal: space[6], paddingTop: space[7], paddingBottom: space[4] },

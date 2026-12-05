@@ -18,6 +18,7 @@ import {
   type PolicyVersion,
   type Repo,
   type RepoPatch,
+  type SendMessage,
   type ServerStatus,
   type SetupHealth,
   type Snapshot,
@@ -41,6 +42,12 @@ export class ApiRequestError extends Error {
   get network() {
     return this.status === 0;
   }
+}
+
+/** A rejected result (`ok: false`) is an error, never a silent no-op. */
+export function accepted<T extends Pick<ActionResult, 'ok' | 'error'>>(result: T): T {
+  if (!result.ok) throw new Error(result.error ?? 'The server refused the action.');
+  return result;
 }
 
 export interface ClientOptions {
@@ -114,8 +121,10 @@ export function createClient(opts: ClientOptions) {
   const doFetch = opts.fetch ?? globalThis.fetch.bind(globalThis);
   const WS = opts.WebSocket ?? globalThis.WebSocket;
   const base = opts.baseUrl.replace(/\/+$/, '') + API_PREFIX;
+  const bearer = (token: string | null): Record<string, string> => (token ? { authorization: `Bearer ${token}` } : {});
 
-  async function request<T>(method: string, path: string, body?: unknown, query?: Record<string, unknown>): Promise<T> {
+  /** The authenticated call itself: `request` reads JSON from it, `attachment` the bytes. Throws for every answer that is not ok. */
+  async function call(method: string, path: string, body?: unknown, query?: Record<string, unknown>): Promise<Response> {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(query ?? {})) if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
     const token = opts.getToken();
@@ -123,19 +132,22 @@ export function createClient(opts: ClientOptions) {
     try {
       res = await doFetch(base + path + (qs.size ? `?${qs}` : ''), {
         method,
-        headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...(token ? { authorization: `Bearer ${token}` } : {}) },
+        headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...bearer(token) },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch (err) {
       throw new ApiRequestError(0, 'network', err instanceof Error ? err.message : 'Network request failed');
     }
-    if (res.status === 204) return undefined as T;
-    const json = (await res.json().catch(() => null)) as { error?: { code?: string; message?: string }; issues?: PolicyIssue[] } | null;
     if (!res.ok) {
+      const json = (await res.json().catch(() => null)) as { error?: { code?: string; message?: string }; issues?: PolicyIssue[] } | null;
       if (res.status === 401 && token) opts.onUnauthorized?.();
       throw new ApiRequestError(res.status, json?.error?.code ?? 'error', json?.error?.message ?? `Request failed (${res.status})`, json?.issues);
     }
-    return json as T;
+    return res;
+  }
+  async function request<T>(method: string, path: string, body?: unknown, query?: Record<string, unknown>): Promise<T> {
+    const res = await call(method, path, body, query);
+    return (res.status === 204 ? undefined : await res.json().catch(() => null)) as T;
   }
 
   const api = {
@@ -144,6 +156,14 @@ export function createClient(opts: ClientOptions) {
     snapshot: () => request<Snapshot>('GET', ROUTES.snapshot),
     task: (id: string) => request<TaskDetail>('GET', ROUTES.task(id)),
     taskAction: (id: string, action: TaskAction) => request<ActionResult>('POST', ROUTES.taskActions(id), action),
+    sendMessage: (id: string, message: SendMessage) => request<ActionResult>('POST', ROUTES.taskMessages(id), message),
+    /** stops the run in progress so the waiting messages are read at once */
+    sendQueuedNow: (id: string) => request<ActionResult>('POST', ROUTES.taskMessagesNow(id), {}),
+    removeMessage: (id: string, messageId: string) => request<ActionResult>('DELETE', ROUTES.taskMessage(id, messageId)),
+    /** the bytes of a file attached to a message */
+    attachment: (id: string, messageId: string, index: number) => call('GET', ROUTES.taskAttachment(id, messageId, index)).then((res) => res.blob()),
+    /** the same file as an address plus the header that allows reading it, for an image view that loads addresses itself */
+    attachmentSource: (id: string, messageId: string, index: number) => ({ uri: base + ROUTES.taskAttachment(id, messageId, index), headers: bearer(opts.getToken()) }),
     bulkAction: (taskIds: string[], action: TaskAction) => request<ActionResult[]>('POST', ROUTES.tasksBulk, { taskIds, action }),
     pause: (reason?: string) => request<ServerStatus>('POST', ROUTES.serverPause, { reason }),
     resume: () => request<ServerStatus>('POST', ROUTES.serverResume, {}),

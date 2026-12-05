@@ -190,6 +190,9 @@ Not run:
 
 - The app has never been launched. Nothing on screen has been seen: native tabs, large titles, the
   offline strip, context menus, the pairing redirect, Dynamic Type, VoiceOver, landscape, dark mode.
+- The task chat and the searchable repository sheet: written and type-checked, never seen on a device.
+  Attaching photos and files uses two native modules (`expo-image-picker`, `expo-file-system`), so the
+  development build has to be rebuilt once before attaching works.
 - No `eas` command (`init`, `build`, `submit`, `device:create`, `credentials`). The steps above follow
   the EAS documentation and have not been exercised for this project.
 - Any screen against a running server: the check above exercised the client and the pure logic, not the

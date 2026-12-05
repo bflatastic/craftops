@@ -40,6 +40,13 @@ const SYMBOLS = {
   warning: { ios: 'exclamationmark.triangle', android: 'warning' },
   agent: { ios: 'cpu', android: 'memory' },
   skipped: { ios: 'minus.circle', android: 'do_not_disturb_on' },
+  attach: { ios: 'paperclip', android: 'attach_file' },
+  photo: { ios: 'photo', android: 'image' },
+  file: { ios: 'doc', android: 'description' },
+  send: { ios: 'arrow.up', android: 'arrow_upward' },
+  close: { ios: 'xmark', android: 'close' },
+  check: { ios: 'checkmark', android: 'check' },
+  chat: { ios: 'bubble.left', android: 'chat_bubble' },
 } satisfies Record<StateIcon, Glyph> & Record<string, Glyph>;
 
 export type IconName = keyof typeof SYMBOLS;

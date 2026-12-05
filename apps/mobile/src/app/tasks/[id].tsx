@@ -1,8 +1,7 @@
-import { ApiRequestError } from '@craftops/api-client';
 import { PRIORITY_LABELS, type Check, type Finding, type Task, type TaskAction, type TaskDetail } from '@craftops/contracts';
 import { STATE_META, space, type Tone } from '@craftops/design-tokens';
-import { Stack, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { Stack, router, useLocalSearchParams } from 'expo-router';
+import { useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -13,8 +12,9 @@ import { Button, Chips, Field, ListPlaceholder, Note, Row, SectionHeader, Status
 import { ACTION_LABELS, ACTION_PENDING, controlBlock, legalActions, type ActionId } from '@/lib/actions';
 import { formatUsd, shortSha } from '@/lib/format';
 import { confirmTaskAction, openExternal, performTaskAction } from '@/lib/perform';
-import { repoLabel, selectLive, selectRepos } from '@/lib/selectors';
-import { errorMessage, getActive, resync, useRealtime } from '@/lib/session';
+import { repoLabel, selectRepos } from '@/lib/selectors';
+import { getActive, resync, useRealtime } from '@/lib/session';
+import { useTaskDetail } from '@/lib/task-detail';
 import { toneColor, useColors } from '@/lib/theme';
 
 const PLAN_LINES_COLLAPSED = 8;
@@ -177,39 +177,14 @@ function Evidence({ task, detail }: { task: Task; detail: TaskDetail }) {
 export default function TaskScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const c = useColors();
-  const live = useRealtime(selectLive);
+  const { live, task, detail, loadError, load } = useTaskDetail(id);
   const repos = useRealtime(selectRepos);
-  // the same object until this task changes, so other tasks' updates do not re-render the screen
-  const snapshotTask = useRealtime((s) => s.snapshot?.tasks.find((t) => t.id === id) ?? null);
-  const [detail, setDetail] = useState<TaskDetail | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [planOpen, setPlanOpen] = useState(false);
   const [pending, setPending] = useState<ActionId | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const load = useCallback(
-    () =>
-      getActive()
-        .client.api.task(id)
-        .then(
-          (next) => {
-            // a slow answer must not replace a newer one
-            setDetail((current) => (current && current.task.version > next.task.version ? current : next));
-            setLoadError(null);
-          },
-          (err: unknown) => setLoadError(err instanceof ApiRequestError && err.status === 404 ? 'This task no longer exists on the server.' : errorMessage(err, 'Could not load the task.')),
-        ),
-    [id],
-  );
   // offline the request could hang until the system gives up: retry the connection first, and load only once it is back
   const { refreshControl } = useRefresh(async () => (await resync()) && load());
-  // Refetch when the server reports a newer version of this task, and when the connection comes back.
-  const version = snapshotTask?.version;
-  useEffect(() => {
-    if (live) void load();
-  }, [live, version, load]);
-
-  const task = snapshotTask ?? detail?.task ?? null;
   if (!task) {
     return (
       <ScrollView contentInsetAdjustmentBehavior="automatic">
@@ -268,6 +243,17 @@ export default function TaskScreen() {
             {task.prUrl ? `Open pull request #${task.prNumber ?? task.number} on GitHub` : 'Open on GitHub'}
           </T>
           <Icon name="external" color={c.accentText} size={16} />
+        </Row>
+
+        <Row onPress={() => router.push({ pathname: '/chat/[id]', params: { id } })} accessibilityLabel="Chat with the agent" accessibilityHint="Opens the chat of this task." style={styles.nowrap}>
+          <Icon name="chat" color={c.textMuted} />
+          <View style={styles.fill}>
+            <T>Chat with the agent</T>
+            <T variant="secondary" color="textMuted" numberOfLines={2}>
+              {detail?.messages.at(-1)?.text || 'Add details, change direction or ask for more work.'}
+            </T>
+          </View>
+          <Icon name="chevron-right" color={c.textFaint} size={16} />
         </Row>
 
         <SectionHeader title="Priority" detail={pending === 'reprioritize' ? ACTION_PENDING.reprioritize : undefined} />
@@ -363,6 +349,7 @@ const styles = StyleSheet.create({
   content: { paddingBottom: space[8] },
   header: { gap: space[4], paddingHorizontal: space[6], paddingVertical: space[6] },
   meta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: space[5], rowGap: space[1] },
+  nowrap: { flexWrap: 'nowrap' },
   line: { flexWrap: 'nowrap', alignItems: 'flex-start' },
   column: { flexDirection: 'column', flexWrap: 'nowrap', alignItems: 'stretch' },
   block: { gap: space[5], paddingHorizontal: space[6], paddingVertical: space[5] },

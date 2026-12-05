@@ -173,7 +173,7 @@ export const Activity = memo(function Activity() {
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
         <Select inline label="Level" value={level} onChange={setLevel} options={LEVEL_OPTIONS} />
-        <Select inline label="Repository" value={repoId} onChange={setRepoId} options={repoOptions} className="max-w-64" />
+        <Select inline searchable label="Repository" value={repoId} onChange={setRepoId} options={repoOptions} className="max-w-64" />
         <div className="w-52">
           <SearchInput label="Type" visibleLabel placeholder="prefix, e.g. task." value={typePrefix} onChange={setTypePrefix} />
         </div>
