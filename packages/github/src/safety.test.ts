@@ -46,7 +46,7 @@ it('uses no forbidden GitHub API outside the one merge operation, which pins the
 
 it('writes to GitHub through REST only with the draft PR, comment and merge calls', () => {
   const methods = lines.flatMap((line) => [...line.text.matchAll(/\.rest\.(\w+\.\w+)/g)].map((match) => match[1] as string));
-  const writes = [...new Set(methods.filter((method) => !/\.(?:get|list)/.test(method)))].sort();
+  const writes = [...new Set(methods.filter((method) => !/\.(?:get|list)|^search\./.test(method)))].sort();
   expect(methods.length).toBeGreaterThan(10);
   expect(writes).toEqual(ALLOWED_WRITES);
 });

@@ -124,6 +124,8 @@ describe('model-written text on its way out (M3)', () => {
     const summary = 'Thanks @mika for this, cc @mika-two and @alice.\n\nWhat I checked: the whole diff.';
     const body = reviewComment('abcdef0123', summary, [], 'mika');
     expect(body).toBe('Thanks @mika for this, cc @\u200dmika-two and @\u200dalice.\n\n**What I checked:** the whole diff.\n\n_Reviewed at `abcdef0`._');
+    // the operator's own line comes last, before the commit
+    expect(reviewComment('abcdef0123', 'Fine.', [], 'mika', 'Chat with us: https://chat.example/x')).toBe('Fine.\n\nChat with us: https://chat.example/x\n\n_Reviewed at `abcdef0`._');
     // nobody is thanked by name unless the caller names a person
     expect(reviewComment('abcdef0123', summary, [])).toContain('Thanks @\u200dmika for');
     expect(reviewComment('abcdef0123', summary, [], 'mika|alice')).toContain('@\u200dalice');

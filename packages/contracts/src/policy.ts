@@ -109,6 +109,7 @@ export const Policy = z.object({
     .object({
       commitFormat: z.string().default('{type}: {summary} (#{issue})').describe('Commit message template.'),
       prTitle: z.string().default('{summary} (#{issue})').describe('Draft PR title template.'),
+      firstContactNote: z.string().default('').describe('A line added to the posted review of a pull request whose author you have never replied to before, for example an invitation to your community chat. Empty = nothing is added.'),
       prBodyTemplate: z.string().default('Closes #{issue}\n\n{summary}\n\n## Validation\n{validation}\n\n## Review\n{review}').describe('Draft PR body template.'),
       autoMerge: z
         .boolean()

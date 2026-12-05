@@ -105,6 +105,17 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const [self, discussion, referenced] = await Promise.all([github.botLogin(), github.getPullRequestDiscussion(repo, item.number), Promise.all(numbers.map((n) => github.getWorkItem(repo, n)))]);
     return { author: thankable(item.author, self), self, discussion, referenced: referenced.filter((found) => found !== null), open: store.tasksIn(repo.id).filter((t) => t.id !== task.id && !isTerminal(t.state)) };
   }
+  /** The operator's line for an author they never replied to. A task whose comment carried it keeps it, whatever is answered elsewhere later. */
+  async function firstContactNote(task: Task, repo: Repo, author: string | null): Promise<string> {
+    const note = ctx.policy(repo.id).publishing.firstContactNote.trim();
+    if (!note || author === null) return '';
+    if (store.note.get('first_contact', task.id) === null) {
+      // unsure means no: a repeated invitation is worse than a missing one
+      if (await github.repliedBefore(repo, author, task.number).catch(() => true)) return '';
+      store.note.set('first_contact', task.id, '1');
+    }
+    return note;
+  }
   /* ───── chat ───── */
 
   /** The operator's messages for a prompt, with the files attached to them. `runId` is the run that has to answer the ones it took. */
@@ -439,7 +450,9 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     }
     try {
       const findings = store.findingsOf(taskId).filter((f) => f.sha === head && f.status === 'open');
-      const { url } = await github.upsertComment(repo, task.number, { marker: REVIEW_MARKER, oldMarkers: OLD_REVIEW_MARKERS, body: reviewComment(head, reviewSummary(taskId, head) ?? '', findings, thankable(task.author, await github.botLogin())) });
+      const author = thankable(task.author, await github.botLogin());
+      const body = reviewComment(head, reviewSummary(taskId, head) ?? '', findings, author, await firstContactNote(task, repo, author));
+      const { url } = await github.upsertComment(repo, task.number, { marker: REVIEW_MARKER, oldMarkers: OLD_REVIEW_MARKERS, body });
       store.write(() => {
         store.publications.done(taskId, 'comment', head, null);
         store.event({ type: 'publication.comment', repoId: repo.id, taskId, message: `Review feedback posted on #${task.number}`, data: { sha: head, url } });

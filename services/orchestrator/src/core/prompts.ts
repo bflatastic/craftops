@@ -235,8 +235,9 @@ const MAX_FINDINGS = 12;
 /**
  * One comment per PR, updated in place: the reviewer's words to the author, then what must change, apart from what is optional.
  * `author` (see `thankable`) is the one name the reviewer may mention so that GitHub notifies: every other mention stays inert.
+ * `note` is the operator's own line from the rules, so it is published as written.
  */
-export function reviewComment(sha: string, summary: string, findings: Array<Pick<Finding, 'severity' | 'file' | 'line' | 'title' | 'rationale'>>, author: string | null = null): string {
+export function reviewComment(sha: string, summary: string, findings: Array<Pick<Finding, 'severity' | 'file' | 'line' | 'title' | 'rationale'>>, author: string | null = null, note = ''): string {
   const must = findings.filter((f) => f.severity === 'blocking' || f.severity === 'major');
   const optional = findings.filter((f) => f.severity === 'minor' || f.severity === 'nit');
   const letter = publishable(summary, 4000).replace(/^What I checked:/m, '**What I checked:**');
@@ -244,6 +245,7 @@ export function reviewComment(sha: string, summary: string, findings: Array<Pick
     author && PERSON_LOGIN.test(author) ? letter.replace(new RegExp(`@‍(${author})(?![\\w-])`, 'gi'), '@$1') : letter,
     ...(must.length ? ['**Before this can merge:**', must.slice(0, MAX_FINDINGS).map(findingLine).join('\n')] : []),
     ...(optional.length ? ['**Optional:**', optional.slice(0, MAX_FINDINGS).map(findingLine).join('\n')] : []),
+    ...(note ? [note] : []),
     `_Reviewed at \`${sha.slice(0, 7)}\`._`,
   ].join('\n\n');
 }
