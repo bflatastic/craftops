@@ -84,4 +84,6 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX messages_task ON messages (task_id);
   `,
+  // a repository's rule files, as JSON; versioned with its policy
+  `ALTER TABLE policy_versions ADD COLUMN rule_files TEXT NOT NULL DEFAULT '[]';`,
 ];

@@ -132,6 +132,33 @@ describe('policy', () => {
     await h.core.stop();
   });
 
+  it('keeps a repository’s rule files with its policy, and refuses ones it cannot tell apart', async () => {
+    const h = harness();
+    const repo = await h.enable();
+    const issues = (update: Parameters<typeof h.core.updatePolicy>[0]) => {
+      try {
+        h.core.updatePolicy(update, USER);
+      } catch (error) {
+        return (error as PolicyError).issues;
+      }
+    };
+    expect(h.core.policy(repo.id).ruleFiles).toEqual([]);
+
+    const saved = h.core.updatePolicy({ repoId: repo.id, yaml: '', ruleFiles: [{ name: ' Testing ', text: 'Use vitest.' }, { name: 'Style', text: '' }] }, USER);
+    expect(saved).toMatchObject({ version: 1, ruleFiles: [{ name: 'Testing', text: 'Use vitest.' }, { name: 'Style', text: '' }] });
+    // a save that does not mention them (an older app, a restored version) keeps them
+    expect(h.core.updatePolicy({ repoId: repo.id, yaml: 'review:\n  maxRevisions: 0\n' }, USER)).toMatchObject({ version: 2, ruleFiles: saved.ruleFiles });
+    expect(h.core.policyHistory(repo.id)[0]).not.toHaveProperty('ruleFiles');
+
+    expect(issues({ repoId: repo.id, yaml: '', ruleFiles: [{ name: 'Style', text: 'a' }, { name: 'style ', text: 'b' }] })).toEqual([{ path: '', message: 'Two rule files are named "style". Give each its own name.' }]);
+    expect(issues({ repoId: repo.id, yaml: '', ruleFiles: [{ name: ' ', text: 'a' }] })).toEqual([{ path: '', message: 'Every rule file needs a name.' }]);
+    expect(issues({ repoId: null, yaml: '', ruleFiles: [{ name: 'Style', text: 'a' }] })?.[0]?.message).toMatch(/belong to a repository/);
+    expect(h.core.policy(repo.id)).toMatchObject({ version: 2, ruleFiles: saved.ruleFiles });
+    expect(h.core.updatePolicy({ repoId: repo.id, yaml: '', ruleFiles: [] }, USER).ruleFiles).toEqual([]);
+    expect(h.core.policy(null).ruleFiles).toEqual([]);
+    await h.core.stop();
+  });
+
   it('merges a repository override over the global policy', async () => {
     const h = harness();
     const repo = await h.enable();

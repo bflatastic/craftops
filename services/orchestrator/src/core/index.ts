@@ -3,8 +3,8 @@ import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { backup as sqliteBackup } from 'node:sqlite';
-import { canTransition, chatFilesProblem, isTerminal, repoSlug, resumeTarget } from '@craftops/contracts';
-import type { ActionResult, Actor, Change, Policy, PolicyDocument, PolicyIssue, Repo, SendMessageBody, ServerStatus, SetupItem, Task, TaskAction, TaskState } from '@craftops/contracts';
+import { canTransition, chatFilesProblem, isTerminal, repoSlug, resumeTarget, ruleFilesProblem } from '@craftops/contracts';
+import type { ActionResult, Actor, Change, Policy, PolicyDocument, PolicyIssue, PolicyUpdate, Repo, SendMessageBody, ServerStatus, SetupItem, Task, TaskAction, TaskState } from '@craftops/contracts';
 import { DEFAULT_POLICY_YAML, DEFAULT_WORKFLOW_MD, resolvePolicy } from '@craftops/policy';
 import { scopesOverlap } from '@craftops/scheduler';
 import { DEMO_POLICY_YAML, buildDemoSeed } from '@craftops/test-fixtures';
@@ -68,6 +68,7 @@ export function createCore(opts: CoreOptions): Core {
   const ctx: Ctx = {
     opts, store, now, policy, policyVersion, paused, attachmentsDir, ports: opts.ports,
     workflowMd: () => store.policies.latest(null)?.workflowMd ?? DEFAULT_WORKFLOW_MD,
+    ruleFiles: (repoId) => store.policies.latest(repoId)?.ruleFiles ?? [],
     spend: () => usageSummary(store, policy(null), now()),
   };
   const engine = createEngine(ctx);
@@ -110,7 +111,7 @@ export function createCore(opts: CoreOptions): Core {
   store.write(() => {
     if (!store.policies.latest(null)) {
       const demo = opts.mode === 'demo' && resolvePolicy(DEMO_POLICY_YAML, null).ok;
-      store.policies.add({ repoId: null, yaml: demo ? DEMO_POLICY_YAML : DEFAULT_POLICY_YAML, workflowMd: DEFAULT_WORKFLOW_MD, author: 'system', note: demo ? 'Demo preset' : 'Shipped defaults' });
+      store.policies.add({ repoId: null, yaml: demo ? DEMO_POLICY_YAML : DEFAULT_POLICY_YAML, workflowMd: DEFAULT_WORKFLOW_MD, ruleFiles: [], author: 'system', note: demo ? 'Demo preset' : 'Shipped defaults' });
     }
     if (store.meta.get('paused') === null) store.meta.set('paused', (opts.startPaused ?? opts.mode === 'live') ? '1' : '0');
   });
@@ -122,16 +123,20 @@ export function createCore(opts: CoreOptions): Core {
   /* ───── policy API ───── */
   function policyDocument(repoId: string | null): PolicyDocument {
     const row = store.policies.latest(repoId);
-    return { repoId, version: row?.version ?? 0, yaml: row?.yaml ?? '', effective: policy(repoId), workflowMd: ctx.workflowMd() };
+    return { repoId, version: row?.version ?? 0, yaml: row?.yaml ?? '', effective: policy(repoId), workflowMd: ctx.workflowMd(), ruleFiles: row?.ruleFiles ?? [] };
   }
-  function updatePolicy(input: { repoId: string | null; yaml: string; workflowMd?: string; note?: string }, actor: Actor): PolicyDocument {
+  function updatePolicy(input: PolicyUpdate & { repoId: string | null }, actor: Actor): PolicyDocument {
     const { repoId, yaml } = input;
     const repo = repoId === null ? null : store.repo(repoId);
     if (repoId !== null && !repo) throw new PolicyError([{ path: 'repoId', message: 'This repository is not known to CraftOps.' }]);
     const result = repoId === null ? resolvePolicy(yaml, null) : resolved(yaml);
     if (!result.ok) throw new PolicyError(result.issues);
+    // left out of the request: the rule files stay as they are
+    const ruleFiles = input.ruleFiles?.map((file) => ({ name: file.name.trim(), text: file.text })) ?? (repoId === null ? [] : ctx.ruleFiles(repoId));
+    const problem = repoId === null && ruleFiles.length ? 'Rule files belong to a repository. Choose one, or use WORKFLOW.md for every repository.' : ruleFilesProblem(ruleFiles);
+    if (problem) throw new PolicyError([{ path: '', message: problem }]);
     store.write(() => {
-      const row = store.policies.add({ repoId, yaml, workflowMd: repoId === null ? (input.workflowMd ?? ctx.workflowMd()) : null, author: actor.id, note: input.note ?? null });
+      const row = store.policies.add({ repoId, yaml, workflowMd: repoId === null ? (input.workflowMd ?? ctx.workflowMd()) : null, ruleFiles, author: actor.id, note: input.note ?? null });
       if (repo) store.saveRepo({ ...repo, policyOverride: yaml.trim() ? yaml : null });
       effective.clear();
       store.event({ type: 'policy.updated', repoId, actor, message: `${repo ? `Policy override for ${repoSlug(repo)}` : 'Global policy'} updated to version ${row.version}`, data: { version: row.version, note: row.note } });
@@ -380,7 +385,7 @@ export function createCore(opts: CoreOptions): Core {
       return result.ok ? { ok: true, issues: [], effective: result.policy } : { ok: false, issues: result.issues, effective: null };
     },
     updatePolicy,
-    policyHistory: (repoId) => store.policies.history(repoId).map(({ workflowMd: _workflowMd, ...version }) => version),
+    policyHistory: (repoId) => store.policies.history(repoId).map(({ workflowMd: _workflowMd, ruleFiles: _ruleFiles, ...version }) => version),
 
     repos: () => store.repos(),
     patchRepo(id, patch, actor) {
