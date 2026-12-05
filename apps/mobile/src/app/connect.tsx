@@ -100,7 +100,11 @@ export default function ConnectScreen() {
           )}
         </>
       ) : (
-        <Button variant="primary" label={probe.state === 'testing' ? 'Testing…' : 'Test connection'} pending={probe.state === 'testing'} onPress={() => void test()} />
+        <>
+          <Button variant="primary" label={probe.state === 'testing' ? 'Testing…' : 'Test connection'} pending={probe.state === 'testing'} onPress={() => void test()} />
+          {/* the demo has no QR code: it pairs with a fixed code */}
+          {demo ? null : <Button label="Scan the pairing QR code instead" hint="Reads the QR code the CraftOps desktop app shows under Settings, Devices." onPress={() => router.replace('/scan')} />}
+        </>
       )}
     </ScrollView>
   );
