@@ -43,7 +43,7 @@ const result = (fields: Record<string, unknown> = {}) =>
 const USAGE = { inputTokens: 110, outputTokens: 45, cacheReadTokens: 1000, cacheWriteTokens: 200, costUsd: 0.42, estimated: false };
 const never = new Promise<never>(() => {});
 
-function harness(script: (options: Options) => AsyncGenerator<SDKMessage>, adapterOptions: { apiKey?: string } = { apiKey: KEY }) {
+function harness(script: (options: Options) => AsyncGenerator<SDKMessage>, adapterOptions: { apiKey?: string; auth?: 'cli' } = { apiKey: KEY }) {
   const calls: Array<{ prompt: string; options: Options }> = [];
   const events: AgentEvent[] = [];
   const controller = new AbortController();
@@ -187,6 +187,20 @@ describe('claude adapter', () => {
     expect((await h.run(request())).failureClass).toBe('invalid_output');
     expect(h.options().env).toMatchObject({ ANTHROPIC_API_KEY: KEY });
     expect(h.adapter.provider).toBe('claude');
+  });
+
+  it('on the CLI login: runs without a key, passes none on, and marks the cost as an estimate', async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', KEY);
+    vi.stubEnv('CLAUDE_CONFIG_DIR', CWD);
+    const h = harness(async function* () {
+      yield result({ structured_output: { summary: 'fixed' } });
+    }, { auth: 'cli', apiKey: KEY });
+    expect(await h.run(request())).toMatchObject({ status: 'succeeded', usage: { ...USAGE, estimated: true } });
+    // a key in the server's environment must not be what pays for a run that was meant for the subscription
+    expect(h.options().env).not.toHaveProperty('ANTHROPIC_API_KEY');
+    expect(h.options().env).toMatchObject({ CLAUDE_CONFIG_DIR: CWD });
+    // no login file in that directory: everywhere but macOS (Keychain) that is reported as not signed in
+    expect(await h.adapter.available()).toEqual(process.platform === 'darwin' ? { ok: true, detail: expect.stringContaining('cannot be checked') } : { ok: false, detail: expect.stringContaining('No Claude Code login') });
   });
 
   it('times out a run that never finishes and aborts the SDK', async () => {

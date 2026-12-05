@@ -9,6 +9,14 @@ export interface GitHubAppConfig {
   fetch?: typeof fetch;
 }
 
+/** GitHub as the person signed in to the GitHub CLI on this computer. */
+export interface GitHubUserConfig {
+  /** the output of `gh auth token`; a secret */
+  token: string;
+  baseUrl?: string;
+  fetch?: typeof fetch;
+}
+
 const PREFIX = 'CRAFTOPS_GITHUB_';
 
 /** Returns null when no GitHub variable is set; throws (naming variables, never values) when only some are. */

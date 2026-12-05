@@ -7,9 +7,9 @@ The orchestrator is one Node process and one SQLite file. Desktop and mobile app
 | Mode | What runs | How to start |
 |---|---|---|
 | **Demo** (default) | Real scheduler, state machine and gate on seeded fictional data with simulated agents. No GitHub, no API keys, nothing leaves the machine. | `pnpm demo` |
-| **Live** | Real GitHub App + providers. **Paused** until you start it from an app, and your choice is kept across restarts (the startup banner says which). Repositories are disabled and read-only until you enable them. | `CRAFTOPS_MODE=live` plus the configuration below |
+| **Live** | Real GitHub + providers. **Paused** until you start it from an app, and your choice is kept across restarts (the startup banner says which). Repositories are disabled and read-only until you enable them. | `CRAFTOPS_MODE=live` plus the configuration below |
 
-Live mode refuses to start unless `CRAFTOPS_MODE=live` is set explicitly **and** the GitHub App **and** at least one provider credential are configured. It prints exactly what is missing.
+Live mode starts only when `CRAFTOPS_MODE=live` is set explicitly. By default it uses the sign-ins of the computer it runs on: the GitHub CLI (`gh auth login`) for GitHub, and the Claude Code and Codex logins for agents. A dedicated GitHub App and API keys are the alternative for a shared or unattended server. If a sign-in is missing it prints exactly what to do.
 
 ## Configuration
 
@@ -24,8 +24,9 @@ Copy `infra/env.example` and fill in real values. Placeholders only are committe
 | `CRAFTOPS_TLS_CERT` / `CRAFTOPS_TLS_KEY` | — | PEM paths; enables HTTPS |
 | `CRAFTOPS_TRUSTED_PRIVATE_NETWORK` | — | `1` allows a non-loopback bind without TLS. Only for a Tailscale/WireGuard interface. |
 | `CRAFTOPS_ALLOWED_ORIGINS` | — | Extra CORS origins |
-| `CRAFTOPS_GITHUB_APP_ID`, `CRAFTOPS_GITHUB_PRIVATE_KEY[_PATH]`, `CRAFTOPS_GITHUB_WEBHOOK_SECRET` | — | Dedicated GitHub App — see [github-app.md](github-app.md) |
-| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | — | Provider credentials — see [providers.md](providers.md) |
+| `CRAFTOPS_GITHUB_APP_ID`, `CRAFTOPS_GITHUB_PRIVATE_KEY[_PATH]`, `CRAFTOPS_GITHUB_WEBHOOK_SECRET` | — | Optional dedicated GitHub App; unset = the `gh` sign-in — see [github-app.md](github-app.md) |
+| `CRAFTOPS_AGENT_AUTH` | `cli` | `cli`: the Claude Code and Codex logins on this computer. `api-key`: the keys below — see [providers.md](providers.md) |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | — | Provider keys, read only with `CRAFTOPS_AGENT_AUTH=api-key` |
 | `CRAFTOPS_CONTAINER_RUNTIME` / `CRAFTOPS_CONTAINER_IMAGE` | — | `docker` or `podman` + image for isolated validation |
 
 Default data directories: `%LOCALAPPDATA%\CraftOps` (Windows), `~/Library/Application Support/CraftOps` (macOS), `$XDG_DATA_HOME/craftops` or `~/.local/share/craftops` (Linux).

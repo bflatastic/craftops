@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ZERO_USAGE, canTransition, isActive, isTerminal } from '@craftops/contracts';
 import type { Repo, Task, WorkItem } from '@craftops/contracts';
-import { branchNameFor, checkEligibility, priorityFor } from '@craftops/policy';
+import { branchNameFor, checkEligibility, isBotBranch, priorityFor } from '@craftops/policy';
 import { errorText } from './engine';
 import type { Ctx, Engine } from './engine';
 import { cleanCi, mergedEarlyReason } from './pipeline';
@@ -33,7 +33,14 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
   let lastAdmitted = 0;
 
   const abort = (task: Task, detail: string) => engine.cancelRuns(detail, (run) => run.taskId === task.id);
-  const isBot = (author: string) => login(author) === login(bot ?? '');
+  /**
+   * A pull request CraftOps opened itself. With a dedicated app login the author says so. When CraftOps acts as a person
+   * (`github.personal`), that person's hand-made pull requests carry the same login, so only its own branch tells.
+   */
+  const isOwn = (repo: Repo, item: WorkItem) =>
+    github.personal ? item.pr !== null && !item.pr.isFork && isBotBranch(item.pr.headRef, ctx.policy(repo.id)) : login(item.author) === login(bot ?? '');
+  /** the login `checkEligibility` may take as CraftOps itself; none when a person shares it */
+  const ownLogin = () => (github.personal ? undefined : bot);
 
   function refuse(repo: Repo, item: WorkItem, reason: string): void {
     const key = `${repo.id}:${item.kind}:${item.number}`;
@@ -45,7 +52,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
   /** `previous` is the finished task of a reopened item: it stays as history and the new task's id is derived from it. */
   function admit(repo: Repo, item: WorkItem, previous?: Task): void {
     const policy = ctx.policy(repo.id);
-    const verdict = checkEligibility(item, repo, policy, bot);
+    const verdict = checkEligibility(item, repo, policy, ownLogin());
     if (!verdict.eligible) return refuse(repo, item, verdict.reason);
     refused.delete(`${repo.id}:${item.kind}:${item.number}`);
     const kind = item.pr ? 'pr_review' : 'issue';
@@ -53,7 +60,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
     const task = store.insertTask({
       id: previous ? `${previous.id.replace(/-r\d+$/, '')}${round}` : randomUUID(),
       repoId: repo.id, kind, number: item.number, title: item.title, url: item.url, author: item.author,
-      contributorOwned: item.pr !== null && !isBot(item.author), labels: item.labels, state: 'discovered', stateReason: null, pausedFrom: null,
+      contributorOwned: item.pr !== null && !isOwn(repo, item), labels: item.labels, state: 'discovered', stateReason: null, pausedFrom: null,
       priority: priorityFor(item.labels, policy), complexity: null, scope: [], dependsOn: [], plan: null, baseRef: item.pr?.baseRef ?? null, baseSha: item.pr?.baseSha ?? null,
       // new work on a reopened issue gets its own branch (and pull request): the earlier one may be merged, or still checked out
       branch: item.pr?.headRef ?? (previous ? `${branchNameFor(item, policy)}${round}` : null), headSha: item.pr?.headSha ?? null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null,
@@ -88,7 +95,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
    */
   function stillEligible(repo: Repo, task: Task, item: WorkItem): boolean {
     if (task.title !== item.title || !sameLabels(task.labels, item.labels)) store.updateTask(task.id, { title: item.title, labels: item.labels });
-    const verdict = checkEligibility(item, repo, ctx.policy(repo.id), bot);
+    const verdict = checkEligibility(item, repo, ctx.policy(repo.id), ownLogin());
     if (!verdict.eligible) leave(task, 'blocked', `${INELIGIBLE}${verdict.reason}`);
     else if (task.state === 'blocked' && task.stateReason?.startsWith(INELIGIBLE)) store.transition(task.id, 'queued', { actor: GITHUB, reason: `Eligible again: ${verdict.reason}` });
     return verdict.eligible;
@@ -219,7 +226,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
             }
             // "Fixes #N" is text anyone can write: it only counts on an open, non-draft pull request from an account with write access.
             // The bot's own pull requests are tracked through their task instead (and must not set that task aside after a crash).
-            if (item.state === 'open' && !item.draft && !isBot(item.author) && WRITE_ACCESS.has(item.authorAssociation)) for (const issue of item.pr!.linkedIssues) covering.set(issue, item);
+            if (item.state === 'open' && !item.draft && !isOwn(repo, item) && WRITE_ACCESS.has(item.authorAssociation)) for (const issue of item.pr!.linkedIssues) covering.set(issue, item);
             syncPullRequest(repo, current(find('pr_review', item.number)), item, prs);
           }
           for (const item of items.filter((i) => !i.pr)) syncIssue(repo, current(find('issue', item.number)), item, covering.get(item.number), prs);

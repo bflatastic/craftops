@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { GitHubAppConfig } from './config';
-import { createGitHubApp, parseLinkedIssues } from './app';
+import { createGitHubApp, createGitHubUser, parseLinkedIssues } from './app';
 
 const { privateKey } = generateKeyPairSync('rsa', {
   modulusLength: 2048,
@@ -10,6 +10,7 @@ const { privateKey } = generateKeyPairSync('rsa', {
 });
 
 const TOKEN = 'ghs_fakeInstallationToken';
+const USER_TOKEN = 'gho_fakeUserToken';
 const SHA = 'a'.repeat(40);
 const repo = { owner: 'acme', name: 'widgets' };
 const R = '/repos/acme/widgets';
@@ -27,8 +28,8 @@ interface Reply {
 }
 type Routes = Record<string, Reply | ((call: Call) => Reply)>;
 
-/** A GitHub App wired to an in-memory API: canned replies per "METHOD /path", 404 for everything else, every call recorded. */
-function setup(routes: Routes, config: Partial<GitHubAppConfig> = {}) {
+/** A GitHub App (or, with `asUser`, a person's sign-in) wired to an in-memory API: canned replies per "METHOD /path", 404 for everything else, every call recorded. */
+function setup(routes: Routes, config: Partial<GitHubAppConfig> = {}, asUser = false) {
   const calls: Call[] = [];
   const all: Routes = {
     'POST /app/installations/7/access_tokens': { status: 201, body: { token: TOKEN, expires_at: '2099-01-01T00:00:00Z', permissions: {}, repository_selection: 'selected' } },
@@ -50,7 +51,9 @@ function setup(routes: Routes, config: Partial<GitHubAppConfig> = {}) {
     // octokit's paginator parses response.url, which a hand-built Response leaves empty
     return Object.defineProperty(response, 'url', { value: url.href });
   };
-  const github = createGitHubApp({ appId: '1', privateKey, webhookSecret: 'unused', fetch: fakeFetch as typeof fetch, ...config });
+  const github = asUser
+    ? createGitHubUser({ token: USER_TOKEN, fetch: fakeFetch as typeof fetch })
+    : createGitHubApp({ appId: '1', privateKey, webhookSecret: 'unused', fetch: fakeFetch as typeof fetch, ...config });
   return { github, calls, count: (route: string) => calls.filter((call) => call.route === route).length };
 }
 
@@ -297,6 +300,26 @@ describe('reads', () => {
     expect(await github.botLogin()).toBe('craftops-test[bot]');
     expect(await github.botLogin()).toBe('craftops-test[bot]');
     expect(count('GET /app')).toBe(1);
+  });
+
+  it('signed in as a person: acts with that token alone and offers only repositories it can push to', async () => {
+    const mine = (name: string, extra: Record<string, unknown> = {}) => ({ name, owner: { login: 'acme' }, default_branch: 'main', archived: false, permissions: { push: true }, ...extra });
+    const { github, calls } = setup(
+      {
+        'GET /user': { body: { login: 'ada' } },
+        'GET /user/repos': { body: [mine('widgets'), mine('old', { archived: true }), mine('upstream', { permissions: { push: false } })] },
+        [`GET ${R}`]: { body: { clone_url: 'https://github.com/acme/widgets.git' } },
+      },
+      {},
+      true,
+    );
+    expect(github.personal).toBe(true);
+    expect(await github.botLogin()).toBe('ada');
+    expect(await github.listRepos()).toEqual([{ owner: 'acme', name: 'widgets', defaultBranch: 'main' }]);
+    expect((await github.gitAccess(repo)).authHeader).toBe(`Authorization: Basic ${Buffer.from(`x-access-token:${USER_TOKEN}`).toString('base64')}`);
+    // no app, no installation: every call carries the person's token
+    expect(calls.map((call) => call.route)).toEqual(['GET /user', 'GET /user/repos', `GET ${R}`]);
+    for (const call of calls) expect(call.headers.get('authorization')).toBe(`token ${USER_TOKEN}`);
   });
 
   it('hands git a basic auth header and a URL without the token', async () => {

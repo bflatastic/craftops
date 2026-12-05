@@ -20,7 +20,7 @@ Native desktop window: `pnpm --filter @craftops/desktop tauri dev` (needs Rust).
 | Orchestrator core | Durable task state machine, transactional claims with fencing tokens and leases, crash recovery, idempotent publication, change feed with resync, policy versions, budgets, backup/restore. SQLite (WAL) through `node:sqlite`. |
 | Scheduler | Pure `planDispatch`: two agent slots by default, scope locks by path prefix, dependencies, per-task/daily/monthly budgets, provider backoff, mutual-wait detection. Every waiting task carries its cause. |
 | Policy | Typed YAML, global plus per-repository override, validated server-side, versioned. Fail-closed publication gate, re-checked immediately before each push, PR and comment. |
-| GitHub | GitHub App through Octokit behind a port with no merge operation. Webhook signature check, reconciliation, required checks and rulesets. |
+| GitHub | The `gh` sign-in (default) or a dedicated GitHub App, through Octokit behind a port with no merge operation. Webhook signature check, reconciliation, required checks and rulesets. |
 | Agents | Claude Agent SDK (implement, triage) and Codex SDK (independent review) behind one adapter interface, with a tool policy, limits and failure classification. |
 | Worker | Isolated worktrees on `craftops/…` branches, hardened host git, validation commands, optional container isolation, secret redaction. |
 | HTTP | Fastify REST + WebSocket, device pairing with single-use codes, hashed revocable tokens, roles, rate limiting, TLS or trusted-private-network rule, Expo push notifier. |
@@ -97,8 +97,8 @@ The control plane is deterministic code; models never decide what is published. 
 
 ## Before going live
 
-1. Create the GitHub App and set the variables in `infra/env.example` ([github-app.md](github-app.md)).
-2. Fill `CRAFTOPS_CODEX_PRICES` with current prices.
+1. Sign in on the server's computer: `gh auth login`, `claude`, `codex login`. For a shared server use a GitHub App and API keys instead ([github-app.md](github-app.md), [providers.md](providers.md)).
+2. Fill `CRAFTOPS_CODEX_PRICES` with current prices (costs are estimates on CLI logins either way).
 3. Start in live mode: it starts paused, repositories start read-only.
 4. Run one repository in read-only mode and read the eligible-task preview before switching it to draft PR mode.
 5. Install Docker and enable container isolation if any repository runs code you do not fully trust.

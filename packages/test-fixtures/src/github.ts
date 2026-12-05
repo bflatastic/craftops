@@ -12,6 +12,8 @@ export type ItemInput = Partial<Omit<WorkItem, 'pr' | 'kind'>> & { title: string
 
 export interface FakeGitHubSeed {
   botLogin?: string;
+  /** act as a person's own account instead of a dedicated app login */
+  personal?: boolean;
   repos: Array<RepoRef & { defaultBranch?: string; gitUrl?: string; issues?: ItemInput[]; prs?: ItemInput[] }>;
   now?: () => number;
   /** a pushed commit, and the head of every pull request, reports these checks as pending, then passed after `passAfterMs` */
@@ -107,6 +109,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
   const openPr = (r: RepoState, head: string) => [...r.items.values()].find((i) => i.pr?.headRef === head && i.state === 'open' && i.pr.headRepo === repoSlug(r.ref));
 
   const port: GitHubPort = {
+    personal: seed.personal,
     botLogin: async () => bot,
     listRepos: async () => [...repos.values()].map((r) => ({ ...r.ref, defaultBranch: r.defaultBranch })),
     listWorkItems: async (repo, since) => structuredClone([...state(repo).items.values()].filter((i) => i.state === 'open' || (since !== undefined && i.updatedAt > since))),

@@ -11,7 +11,7 @@ Rules every contributor (human or agent) follows in this repository.
 | `packages/design-tokens` | Color/type/spacing tokens (TS + generated CSS) |
 | `packages/scheduler` | Pure dispatch planning (`planDispatch`), scope overlap, backoff |
 | `packages/policy` | Policy YAML parsing/merging, eligibility, publication gate |
-| `packages/github` | GitHub App implementation of `GitHubPort`, webhook verify/normalize |
+| `packages/github` | `GitHubPort` over the `gh` sign-in or a GitHub App, webhook verify/normalize |
 | `packages/agent-adapters` | Claude + Codex implementations of `AgentAdapter` |
 | `packages/test-fixtures` | Fake ports and demo seed data (demo mode + tests) |
 | `services/worker` | `WorkspacePort`: git worktrees, isolated validation, secret redaction |

@@ -45,11 +45,12 @@ async function backupDb(db: Db, destDir: string): Promise<string> {
 async function serve(argv: string[]) {
   const config = loadConfig(process.env, argv);
   mkdirSync(config.dataDir, { recursive: true });
-  const ports = config.mode === 'demo' ? (await import('@craftops/test-fixtures')).createDemoPorts({ speed: config.demoSpeed }) : (await import('./live')).createLivePorts(config);
+  const live = config.mode === 'live' ? (await import('./live')).createLivePorts(config) : null;
+  const ports = live?.ports ?? (await import('@craftops/test-fixtures')).createDemoPorts({ speed: config.demoSpeed });
   // imported here so the maintenance commands never load the scheduler and pipeline
   const { createCore } = await import('./core');
   // live mode never begins work on its own: it is paused until the user starts automation from the app, and that choice is then kept
-  const core = createCore({ dbPath: join(config.dataDir, DB_FILE), mode: config.mode, ports, version: pkg.version, startPaused: config.mode === 'live', secrets: knownSecrets(process.env) });
+  const core = createCore({ dbPath: join(config.dataDir, DB_FILE), mode: config.mode, ports, version: pkg.version, startPaused: config.mode === 'live', secrets: [...knownSecrets(process.env), ...(live?.secrets ?? [])] });
   const server = createServer(core, {
     mode: config.mode,
     version: pkg.version,
@@ -100,7 +101,7 @@ async function serve(argv: string[]) {
       `  URL        ${config.tls ? 'https' : 'http'}://${config.host.includes(':') ? `[${config.host}]` : config.host}:${port}`,
       `  Data       ${config.dataDir}`,
       `  Pair with  ${pairing}`,
-      ...(config.mode === 'live' ? [`  ${automationNotice(core.snapshot().server.paused)}`] : []),
+      ...(live ? [...live.notes, automationNotice(core.snapshot().server.paused)].map((line) => `  ${line}`) : []),
       '',
     ].join('\n'),
   );

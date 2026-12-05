@@ -190,7 +190,7 @@ export function createCore(opts: CoreOptions): Core {
 
     const githubItem = await github.botLogin().then(
       (login) => item('github', 'GitHub connection', 'ok', opts.mode === 'demo' ? `Simulated GitHub as ${login}` : `Connected as ${login}`),
-      (error) => item('github', 'GitHub connection', 'error', `GitHub cannot be reached: ${errorText(error)}`, 'Check the GitHub App id, private key and installation in the server settings.'),
+      (error) => item('github', 'GitHub connection', 'error', `GitHub cannot be reached: ${errorText(error)}`, github.personal ? 'Run "gh auth status" on the server; if the sign-in changed, restart CraftOps.' : 'Check the GitHub App id, private key and installation in the server settings.'),
     );
     const provider = async (id: 'claude' | 'codex', label: string): Promise<SetupItem> => {
       const adapter = adapters[id];

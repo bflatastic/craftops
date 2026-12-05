@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_POLICY } from '@craftops/contracts';
 import type { GitHubPort, ReviewOutput } from '@craftops/contracts';
 import { branchNameFor } from '@craftops/policy';
-import { workItemNumberOf } from '@craftops/test-fixtures';
+import { createFakeGitHub, createFakeWorkspace, workItemNumberOf } from '@craftops/test-fixtures';
 import { REPO, USER, gate, harness } from './testing';
 
 const VALIDATION = 'validation:\n  commands:\n    - { name: test, run: npm test }\n';
@@ -185,6 +185,21 @@ describe('issue → draft PR pipeline', () => {
 });
 
 describe('community pull requests', () => {
+  it('acting as a person, tells its own pull requests by their branch, not by the login they share', async () => {
+    let time = Date.UTC(2026, 0, 15, 12);
+    const clock = { now: () => time, advance: (ms: number) => void (time += ms) };
+    const github = createFakeGitHub({ now: clock.now, repos: [{ owner: 'acme', name: 'app' }], botLogin: 'ada', personal: true });
+    const h = harness({ world: { github, workspace: createFakeWorkspace(), clock } });
+    await h.enable();
+    const handMade = h.pr('Hand-made fix', { author: 'ada', pr: { headRef: 'fix-rulers' } });
+    const own = h.pr('CraftOps fix', { author: 'ada', pr: { headRef: `${DEFAULT_POLICY.branches.botPrefix}issue-9-fix` } });
+    await h.settle();
+
+    expect(h.task(handMade.number, 'pr_review')).toMatchObject({ contributorOwned: true });
+    expect(h.tasks().some((task) => task.number === own.number)).toBe(false);
+    await h.core.stop();
+  });
+
   it('reviews read-only, never executes contributor code by default, and reviews each commit once', async () => {
     const h = harness();
     await h.enable();

@@ -146,7 +146,7 @@ export function RepoList() {
           <VirtualTable rows={sorted} columns={COLUMNS} getKey={(r) => r.id} label="Repositories" scrollKey="repositories" />
         </ControlsContext>
       ) : (
-        <EmptyState title="No repositories yet. Sync to read the repositories the GitHub App is installed on." />
+        <EmptyState title="No repositories yet. Sync to read the repositories CraftOps can reach on GitHub." />
       )}
       {confirm && (
         <ConfirmDialog

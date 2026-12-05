@@ -1,7 +1,10 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import type { Options, SDKAssistantMessageError, SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentAdapter, FailureClass, Usage } from '@craftops/contracts';
 import { ZERO_USAGE } from '@craftops/contracts';
-import { agentEnv, classifyFailure, modelOf, runAgent, untilAborted } from './shared';
+import { agentEnv, classifyFailure, cliLogin, modelOf, runAgent, untilAborted } from './shared';
+import type { AgentAuth } from './shared';
 import { checkToolUse } from './tool-policy';
 import type { ToolDecision } from './tool-policy';
 
@@ -9,6 +12,8 @@ import type { ToolDecision } from './tool-policy';
 export type ClaudeQuery = (params: { prompt: string; options: Options }) => AsyncIterable<SDKMessage>;
 
 export interface ClaudeAdapterOptions {
+  /** default `api-key`; `cli` runs on the Claude Code login saved on this computer and ignores any key */
+  auth?: AgentAuth;
   /** defaults to the ANTHROPIC_API_KEY environment variable, read at call time */
   apiKey?: string;
   query?: ClaudeQuery;
@@ -48,21 +53,23 @@ function summarize(input: unknown): string {
 }
 
 export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapter {
+  const cli = opts.auth === 'cli';
   // `||`: a variable that is set but empty counts as not set
-  const apiKey = () => opts.apiKey || process.env.ANTHROPIC_API_KEY || '';
+  const apiKey = () => (cli ? '' : opts.apiKey || process.env.ANTHROPIC_API_KEY || '');
 
   return {
     provider: 'claude',
 
     async available() {
+      if (cli) return cliLogin('Claude Code', join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), '.credentials.json'), 'claude');
       return apiKey() ? { ok: true, detail: 'An Anthropic API key is configured.' } : { ok: false, detail: 'ANTHROPIC_API_KEY is not set on the server.' };
     },
 
     async run(req, ctx) {
       const key = apiKey();
       return runAgent(req, ctx, key, async (run) => {
-        // without a key the CLI could fall back to a personal login stored on this machine; never do that silently
-        if (!key) return run.fail('auth', 'ANTHROPIC_API_KEY is not set on the server.');
+        // without a key the CLI would fall back to a personal login stored on this machine; that only happens when `cli` asks for it
+        if (!cli && !key) return run.fail('auth', 'ANTHROPIC_API_KEY is not set on the server.');
 
         const tools = req.cwd === null ? [] : req.readOnly ? READ_TOOLS : WRITE_TOOLS;
         const decide = (tool: string, input: unknown): ToolDecision => {
@@ -107,7 +114,8 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
               },
             ],
           },
-          env: agentEnv({ ANTHROPIC_API_KEY: key }),
+          // the allowlist carries no key of its own, so `cli` can never be billed to a key that happens to be in the server's environment
+          env: agentEnv(cli ? { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR } : { ANTHROPIC_API_KEY: key }),
           // sessions are only resumed for workspace runs
           persistSession: req.cwd !== null,
         };
@@ -137,7 +145,8 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
             if (resetsAt) run.state.retryAfterMs = Math.max(0, (resetsAt < 1e12 ? resetsAt * 1000 : resetsAt) - Date.now());
           } else if (message.type === 'result') {
             final = message;
-            run.usage(usageOf(message));
+            // on a subscription login the figure is what the API would have charged, not a bill
+            run.usage(cli ? { ...usageOf(message), estimated: true } : usageOf(message));
             if (message.subtype === 'error_max_budget_usd' || (message.is_error && run.state.usage.costUsd > req.limits.maxCostUsd)) {
               run.stop('budget');
               break;

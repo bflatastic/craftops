@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +16,20 @@ export function agentEnv(extra: Record<string, string | undefined>): Record<stri
     if (value !== undefined) env[key] = value;
   }
   return env;
+}
+
+/**
+ * How a provider is paid for. `api-key`: a metered key from the server's environment, and a run without one fails.
+ * `cli`: the login the provider's own CLI saved on this computer (a subscription); no key is passed on.
+ */
+export type AgentAuth = 'api-key' | 'cli';
+
+/** Setup-checklist answer for a provider that runs on its CLI's saved login. `signIn` is the command that creates it. */
+export function cliLogin(name: string, loginFile: string, signIn: string): { ok: boolean; detail: string } {
+  if (existsSync(loginFile)) return { ok: true, detail: `Uses the ${name} login saved on this computer.` };
+  // macOS keeps the login in the Keychain, where it cannot be seen from here
+  if (process.platform === 'darwin') return { ok: true, detail: `Uses the ${name} login on this computer; it cannot be checked before the first run.` };
+  return { ok: false, detail: `No ${name} login was found on this computer. Run "${signIn}" as the user that runs CraftOps and sign in.` };
 }
 
 /** `default` means "whatever the provider CLI is configured to use". */

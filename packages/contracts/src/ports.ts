@@ -63,8 +63,10 @@ export interface GitHubEvent {
 }
 
 export interface GitHubPort {
-  /** short identity of the app/bot login, used to recognise bot-owned branches and comments */
+  /** the login CraftOps acts as: the app's bot login, or the person's own when `personal` */
   botLogin(): Promise<string>;
+  /** true when CraftOps acts as a person's own account: a pull request by that login is then not necessarily CraftOps's */
+  personal?: boolean;
   listRepos(): Promise<Array<RepoRef & { defaultBranch: string }>>;
   /** open issues and PRs, plus anything updated since `since` (so closes/merges are observed) */
   listWorkItems(repo: RepoRef, since?: string): Promise<WorkItem[]>;

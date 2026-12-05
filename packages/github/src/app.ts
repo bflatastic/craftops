@@ -1,7 +1,7 @@
 import { App, Octokit } from 'octokit';
 import { repoSlug } from '@craftops/contracts';
 import type { CiCheck, GitHubPort, RepoRef, WorkItem } from '@craftops/contracts';
-import type { GitHubAppConfig } from './config';
+import type { GitHubAppConfig, GitHubUserConfig } from './config';
 
 type Issue = Awaited<ReturnType<Octokit['rest']['issues']['get']>>['data'];
 type Pull = Awaited<ReturnType<Octokit['rest']['pulls']['get']>>['data'];
@@ -105,28 +105,84 @@ function cached<K, V>(cache: Map<K, Promise<V>>, key: K, load: () => Promise<V>)
   return entry;
 }
 
-export function createGitHubApp(config: GitHubAppConfig): GitHubPort {
-  const app = new App({
-    appId: config.appId,
-    privateKey: config.privateKey,
-    Octokit: RateLimitAwareOctokit.defaults({
-      baseUrl: config.baseUrl,
-      request: { fetch: config.fetch },
-      retry: { doNotRetry: [400, 401, 403, 404, 410, 422, 429, 451] },
-      throttle: { onRateLimit: surfaceRateLimit, onSecondaryRateLimit: surfaceRateLimit },
-    }),
+type RepoList = Awaited<ReturnType<GitHubPort['listRepos']>>;
+
+/** Who the port acts as. Everything else about the port is the same for both. */
+interface Identity {
+  /** true when this is a person's own account, whose pull requests are not all CraftOps's */
+  personal: boolean;
+  login(): Promise<string>;
+  client(repo: RepoRef): Promise<Octokit>;
+  listRepos(): Promise<RepoList>;
+  /** a token git can clone and push with */
+  gitToken(gh: Octokit): Promise<string>;
+}
+
+const clientFor = (config: { baseUrl?: string; fetch?: typeof fetch }) =>
+  RateLimitAwareOctokit.defaults({
+    baseUrl: config.baseUrl,
+    request: { fetch: config.fetch },
+    retry: { doNotRetry: [400, 401, 403, 404, 410, 422, 429, 451] },
+    throttle: { onRateLimit: surfaceRateLimit, onSecondaryRateLimit: surfaceRateLimit },
   });
 
-  const botLogins = new Map<'app', Promise<string>>();
+/** A dedicated GitHub App: it can only reach the repositories it is installed on. */
+function appIdentity(config: GitHubAppConfig): Identity {
+  const app = new App({ appId: config.appId, privateKey: config.privateKey, Octokit: clientFor(config) });
   // shortcut: an installation id is kept for the process lifetime, evict on 404 if reinstalling the app without a restart must work
   const installationIds = new Map<string, Promise<number>>();
   const clients = new Map<number, Promise<Octokit>>();
-
-  const on = async (repo: RepoRef) => {
-    const at: RepoParams = { owner: repo.owner, repo: repo.name };
-    const installationId = config.installationId ?? (await cached(installationIds, repoSlug(repo).toLowerCase(), async () => (await app.octokit.rest.apps.getRepoInstallation(at)).data.id));
-    return { at, gh: await cached(clients, installationId, () => app.getInstallationOctokit(installationId)) };
+  return {
+    personal: false,
+    async login() {
+      const slug = (await app.octokit.rest.apps.getAuthenticated()).data?.slug;
+      if (!slug) throw new Error('GitHub did not return the app slug');
+      return `${slug}[bot]`;
+    },
+    async client(repo) {
+      const at: RepoParams = { owner: repo.owner, repo: repo.name };
+      const installationId = config.installationId ?? (await cached(installationIds, repoSlug(repo).toLowerCase(), async () => (await app.octokit.rest.apps.getRepoInstallation(at)).data.id));
+      return cached(clients, installationId, () => app.getInstallationOctokit(installationId));
+    },
+    async listRepos() {
+      const repos: RepoList = [];
+      const query = config.installationId ? { installationId: config.installationId } : undefined;
+      for await (const { repository } of app.eachRepository.iterator(query)) {
+        repos.push({ owner: repository.owner.login, name: repository.name, defaultBranch: repository.default_branch });
+      }
+      return repos;
+    },
+    // a cached token may be minutes from expiry; git gets a fresh one that outlives a long clone
+    gitToken: async (gh) => ((await gh.auth({ type: 'installation', refresh: true })) as { token: string }).token,
   };
+}
+
+/**
+ * The person signed in on this computer (the token of `gh auth token`). CraftOps then acts as that person:
+ * GitHub no longer limits it to chosen repositories or to `craftops/*` branches, only CraftOps's own gate does.
+ */
+function userIdentity(config: GitHubUserConfig): Identity {
+  const gh = new (clientFor(config))({ auth: config.token });
+  return {
+    personal: true,
+    login: async () => (await gh.rest.users.getAuthenticated()).data.login,
+    client: async () => gh,
+    async listRepos() {
+      // everything the person can push to; each one stays disabled and read-only in CraftOps until it is enabled there
+      const repos = await gh.paginate(gh.rest.repos.listForAuthenticatedUser, { sort: 'pushed', per_page: 100 });
+      return repos.filter((repo) => !repo.archived && repo.permissions?.push).map((repo) => ({ owner: repo.owner.login, name: repo.name, defaultBranch: repo.default_branch }));
+    },
+    gitToken: async () => config.token,
+  };
+}
+
+export const createGitHubApp = (config: GitHubAppConfig): GitHubPort => createPort(appIdentity(config));
+export const createGitHubUser = (config: GitHubUserConfig): GitHubPort => createPort(userIdentity(config));
+
+function createPort(identity: Identity): GitHubPort {
+  const logins = new Map<'self', Promise<string>>();
+
+  const on = async (repo: RepoRef) => ({ at: { owner: repo.owner, repo: repo.name } satisfies RepoParams, gh: await identity.client(repo) });
 
   const withPull = async (gh: Octokit, at: RepoParams, repo: RepoRef, issue: Issue) =>
     toWorkItem(repo, issue, issue.pull_request ? (await gh.rest.pulls.get({ ...at, pull_number: issue.number })).data : null);
@@ -146,21 +202,9 @@ export function createGitHubApp(config: GitHubAppConfig): GitHubPort {
   };
 
   const port: GitHubPort = {
-    botLogin: () =>
-      cached(botLogins, 'app', async () => {
-        const slug = (await app.octokit.rest.apps.getAuthenticated()).data?.slug;
-        if (!slug) throw new Error('GitHub did not return the app slug');
-        return `${slug}[bot]`;
-      }),
-
-    async listRepos() {
-      const repos: Array<RepoRef & { defaultBranch: string }> = [];
-      const query = config.installationId ? { installationId: config.installationId } : undefined;
-      for await (const { repository } of app.eachRepository.iterator(query)) {
-        repos.push({ owner: repository.owner.login, name: repository.name, defaultBranch: repository.default_branch });
-      }
-      return repos;
-    },
+    personal: identity.personal,
+    botLogin: () => cached(logins, 'self', identity.login),
+    listRepos: identity.listRepos,
 
     async listWorkItems(repo, since) {
       const { gh, at } = await on(repo);
@@ -212,9 +256,7 @@ export function createGitHubApp(config: GitHubAppConfig): GitHubPort {
 
     async gitAccess(repo) {
       const { gh, at } = await on(repo);
-      // a cached token may be minutes from expiry; git gets a fresh one that outlives a long clone
-      const [{ data }, auth] = await Promise.all([gh.rest.repos.get(at), gh.auth({ type: 'installation', refresh: true })]);
-      const { token } = auth as { token: string };
+      const [{ data }, token] = await Promise.all([gh.rest.repos.get(at), identity.gitToken(gh)]);
       return { url: data.clone_url, authHeader: `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}` };
     },
 
