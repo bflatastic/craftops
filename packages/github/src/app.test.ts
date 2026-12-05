@@ -346,6 +346,17 @@ describe('publication', () => {
     expect(changing[1]!.body).toEqual({ sha: SHA, merge_method: 'merge' });
   });
 
+  it('takes a draft out of draft, and leaves a pull request that is already ready alone', async () => {
+    for (const draft of [true, false]) {
+      const { github, calls } = setup({
+        [`GET ${R}/pulls/9`]: { body: { number: 9, draft, node_id: 'PR_node' } },
+        'POST /graphql': { body: { data: { markPullRequestReadyForReview: { clientMutationId: null } } } },
+      });
+      await github.markReadyForReview(repo, 9);
+      expect(calls.filter((call) => call.route === 'POST /graphql').map((call) => call.body.variables)).toEqual(draft ? [{ id: 'PR_node' }] : []);
+    }
+  });
+
   it('finds an open PR by head branch', async () => {
     const { github, calls } = setup({
       [`GET ${R}/pulls`]: ({ url }) => ({ body: url.searchParams.get('head') === 'acme:craftops/issue-1' ? [{ number: 9, html_url: 'https://github.com/acme/widgets/pull/9', head: { sha: SHA } }] : [] }),

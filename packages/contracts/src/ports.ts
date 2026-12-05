@@ -80,9 +80,11 @@ export interface GitHubPort {
   /* Narrow publication operations. Only called by the orchestrator's publication gate after policy approval. */
   findOpenPrByHead(repo: RepoRef, headBranch: string): Promise<{ number: number; url: string; headSha: string } | null>;
   createDraftPr(repo: RepoRef, input: { head: string; base: string; title: string; body: string }): Promise<{ number: number; url: string }>;
+  /** Takes the bot's own pull request out of draft. Does nothing when it is not a draft. */
+  markReadyForReview(repo: RepoRef, number: number): Promise<void>;
   /**
    * Marks the pull request ready and merges it, only while its head is still `sha` (the reviewed commit). Rejects when
-   * GitHub refuses: its `status` is 405, 409 or 422 for a refusal that will not go away by itself (branch rules, a conflict, a moved head).
+   * GitHub refuses: a 4xx `status` (other than 408 and 429) is a refusal that will not go away by itself (branch rules, a conflict, a moved head, missing permission).
    */
   mergePullRequest(repo: RepoRef, number: number, sha: string): Promise<void>;
   /** Creates or updates the single comment carrying `marker` (a hidden HTML comment), so retries never duplicate. */

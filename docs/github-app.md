@@ -106,7 +106,7 @@ If GitHub refuses either lookup, CraftOps cannot know what is required and keeps
 
 ## 7. What the app can never do
 
-- **Merge on its own, unless you ask for it.** The integration never approves a pull request. Its single merge call (which first marks the draft as ready) runs only with `publishing.autoMerge` turned on, only for CraftOps’s own pull request and only at the reviewed commit; see [security.md](security.md). A test in `packages/github` fails if any other such call is added. With a GitHub App this also needs the app to be allowed to merge by your branch rules.
+- **Merge on its own, unless you ask for it.** The integration never approves a pull request. It takes its own pull request out of draft once the task is ready for a merge review, and nothing else. Its single merge call runs only with `publishing.autoMerge` turned on, only for CraftOps’s own pull request and only at the reviewed commit; see [security.md](security.md). A test in `packages/github` fails if any other such call is added. With a GitHub App this also needs the app to be allowed to merge by your branch rules.
 - **Push to protected branches.** The app is on no bypass list, so GitHub rejects the push. CraftOps also checks protection before publishing and treats a branch it cannot read as protected.
 - **Change settings.** Without the Administration, Workflows and Secrets permissions GitHub refuses changes to branch protection, collaborators, repository settings, secrets and workflow files, whatever the code asks for.
 

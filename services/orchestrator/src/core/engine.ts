@@ -518,6 +518,7 @@ export function createEngine(ctx: Ctx) {
   return {
     schedule, idle, recover, cancelRuns, occupied,
     settleCi: pipeline.settleCi,
+    markReady: pipeline.markReady,
     autoMerge: pipeline.autoMerge,
     /** Posts review comments whose intent was recorded before the process ended. */
     replay(): void {

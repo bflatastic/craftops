@@ -21,7 +21,7 @@ const login = (name: string) => name.replace(/\[bot\]$/i, '').toLowerCase();
 const sameLabels = (a: string[], b: string[]) => a.length === b.length && a.every((label) => b.includes(label));
 
 /** Deterministic reconciliation with GitHub: no model is involved in anything here. */
-export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | 'settleCi' | 'autoMerge'>) {
+export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | 'settleCi' | 'markReady' | 'autoMerge'>) {
   const { store } = ctx;
   const { github } = ctx.ports;
   let lastRun = -Infinity;
@@ -184,13 +184,17 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
     for (const listed of store.tasksIn(repo.id)) {
       let task = listed;
       // only reached after a crash between the two transitions of a publication
-      if (task.state === 'draft_pr') task = store.transition(task.id, requireCi ? 'waiting_ci' : 'ready_for_merge', { reason: requireCi ? 'Waiting for CI' : 'Draft PR is ready for a human to review and merge' });
+      if (task.state === 'draft_pr') task = store.transition(task.id, requireCi ? 'waiting_ci' : 'ready_for_merge', { reason: requireCi ? 'Waiting for CI' : 'The pull request is ready for a human to review and merge' });
       const sha = task.headSha;
       if (sha === null || (task.state !== 'waiting_ci' && !(requireCi && task.state === 'ready_for_merge'))) continue;
       engine.settleCi(task.id, sha, requireCi ? cleanCi(await github.getChecks(repo, sha)) : []);
     }
-    // straight after CI was read again: a merge never rests on a check result older than this pass
-    for (const task of store.tasksIn(repo.id)) if (task.state === 'ready_for_merge') await engine.autoMerge(task.id);
+    // straight after CI was read again: leaving draft and a merge never rest on a check result older than this pass
+    for (const task of store.tasksIn(repo.id)) {
+      if (task.state !== 'ready_for_merge') continue;
+      await engine.markReady(task.id);
+      await engine.autoMerge(task.id);
+    }
   }
 
   async function reconcileRepo(repo: Repo): Promise<void> {

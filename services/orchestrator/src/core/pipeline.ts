@@ -5,7 +5,7 @@ import { scopesOverlap } from '@craftops/scheduler';
 import { RunFailure, errorText } from './engine';
 import type { Ctx, StageContext } from './engine';
 import { SYSTEM_PROMPT, commitSubject, implementPrompt, publishable, reviewComment, reviewPrompt, triagePrompt, validationSummary } from './prompts';
-import type { TaskPatch, TransitionInput } from './store';
+import type { EventInput, TaskPatch, TransitionInput } from './store';
 
 type AiRole = AgentRunRequest['role'];
 export type RoleOutput = { triage: TriageOutput; implement: ImplementOutput; review: ReviewOutput };
@@ -485,10 +485,53 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         store.event({ type: existing ? 'publication.updated' : 'publication.created', repoId: repo.id, taskId, message: `${existing ? 'Updated' : 'Opened'} draft PR #${opened.number} for #${task.number} at ${short(head)}`, data: { prNumber: opened.number, url: opened.url, sha: head, branch } });
         store.transition(taskId, 'draft_pr', { reason: `Draft PR #${opened.number} is open`, patch: { prNumber: opened.number, prUrl: opened.url }, data: { sha: head } });
         if (ctx.policy(repo.id).validation.requireCi) store.transition(taskId, 'waiting_ci', { reason: `Waiting for CI on ${short(head)}` });
-        else store.transition(taskId, 'ready_for_merge', { reason: 'Draft PR is ready for a human to review and merge' });
+        else store.transition(taskId, 'ready_for_merge', { reason: 'The pull request is ready for a human to review and merge' });
       });
     } catch (error) {
       rt.stepFailed(taskId, 'Publishing', error);
+    } finally {
+      rt.busy.delete(taskId);
+    }
+  }
+
+  /** GitHub answered no and will again (permissions, branch rules, a conflict, something gone): asking every pass only repeats it. */
+  const refusedByGitHub = (error: unknown): boolean => {
+    const { status = 0, name } = error as { status?: number; name?: string };
+    return name === 'GraphqlResponseError' || (status >= 400 && status < 500 && status !== 408 && status !== 429);
+  };
+  /** A failure that may pass is tried again on every pass, and said once (per start of the service), not once a minute. */
+  const retrying = new Set<string>();
+  const failedForNow = (key: string, event: Omit<EventInput, 'type' | 'level'>) => {
+    if (!retrying.has(key)) store.event({ ...event, type: 'publication.failed', level: 'warn' });
+    retrying.add(key);
+  };
+
+  /**
+   * Takes the bot's own pull request out of draft once the task is ready for a merge review, so it does not sit as a
+   * draft. The gate decides as it does for opening it. A refusal by GitHub that will not go away is reported once and
+   * left to a human; anything else is tried again on the next pass.
+   */
+  async function markReady(taskId: string): Promise<void> {
+    const task = store.mustTask(taskId);
+    const { prNumber } = task;
+    const repo = repoOf(task);
+    if (task.state !== 'ready_for_merge' || task.kind !== 'issue' || prNumber === null || ctx.paused() || rt.busy.has(taskId)) return;
+    if (store.note.get('marked_ready', taskId) === String(prNumber)) return;
+    if (!checkPublication(publicationRequest(task, repo, ctx.policy(repo.id), 'create_draft_pr', false)).allowed) return;
+    const settled = (event: Pick<EventInput, 'type' | 'level' | 'message'>) =>
+      store.write(() => {
+        store.note.set('marked_ready', taskId, String(prNumber));
+        store.event({ ...event, repoId: repo.id, taskId, data: { prNumber } });
+      });
+
+    rt.busy.add(taskId);
+    try {
+      await github.markReadyForReview(repo, prNumber);
+      settled({ type: 'publication.ready', message: `Marked pull request #${prNumber} for #${task.number} as ready for review` });
+    } catch (error) {
+      const why = errorText(error);
+      if (refusedByGitHub(error)) settled({ type: 'publication.denied', level: 'warn', message: `Pull request #${prNumber} could not be marked ready for review (${why}). Do it on GitHub.` });
+      else failedForNow(`ready:${taskId}`, { repoId: repo.id, taskId, message: `Marking pull request #${prNumber} ready for review failed, it is tried again: ${why}`, data: { prNumber } });
     } finally {
       rt.busy.delete(taskId);
     }
@@ -524,14 +567,13 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         if (store.task(taskId)?.state === 'ready_for_merge') store.transition(taskId, 'completed', { reason: `Pull request #${prNumber} was merged by CraftOps`, data: { sha: head } });
       });
     } catch (error) {
-      const refused = [405, 409, 422].includes((error as { status?: number }).status ?? 0);
-      if (refused) leaveToHuman(`GitHub refused (${errorText(error)}).`, { github: 'refused' });
-      else store.event({ type: 'publication.failed', level: 'warn', repoId: repo.id, taskId, message: `Merging pull request #${prNumber} failed, it is tried again: ${errorText(error)}`, data: { prNumber, sha: head } });
+      if (refusedByGitHub(error)) leaveToHuman(`GitHub refused (${errorText(error)}).`, { github: 'refused' });
+      else failedForNow(`merge:${taskId}:${head}`, { repoId: repo.id, taskId, message: `Merging pull request #${prNumber} failed, it is tried again: ${errorText(error)}`, data: { prNumber, sha: head } });
     } finally {
       rt.busy.delete(taskId);
     }
   }
 
   const stages: Record<AgentRole, (stage: StageContext) => Promise<void>> = { triage, implement, validate, review };
-  return { stages, conclude, reviewDone, settleCi, postReviewComment, autoMerge };
+  return { stages, conclude, reviewDone, settleCi, postReviewComment, markReady, autoMerge };
 }

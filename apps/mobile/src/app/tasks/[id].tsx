@@ -290,7 +290,7 @@ export default function TaskScreen() {
         ) : null}
 
         <SectionHeader title="Pull request" />
-        <Field label="Draft PR" value={task.prNumber === null ? 'Not opened yet' : `#${task.prNumber}`} />
+        <Field label="Pull request" value={task.prNumber === null ? 'Not opened yet' : `#${task.prNumber}`} />
         {task.branch ? <Field label="Branch" value={task.branch} mono /> : null}
         {task.headSha ? <Field label="Head commit" value={shortSha(task.headSha)} mono /> : null}
         <Field label="Revisions" value={String(task.revision)} />

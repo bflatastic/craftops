@@ -27,7 +27,7 @@ CraftOps is for ordinary, authorized software development and defensive code rev
 - required checks passed when `validation.requireCi` is on. They are read again in the same pass, just before the merge;
 - GitHub accepts it. The merge names the reviewed commit, so GitHub refuses if the branch moved. Branch rules still apply: a required human approval makes GitHub refuse.
 
-A contributor's pull request is never merged, whatever the rules say. When the gate or GitHub refuses, CraftOps says why once, leaves the pull request to you and does not ask again for that commit. Before merging it marks the draft as ready for review; if GitHub then refuses, the pull request stays open and ready.
+A contributor's pull request is never merged, whatever the rules say. When the gate or GitHub refuses, CraftOps says why once, leaves the pull request to you and does not ask again for that commit. By then the pull request is already out of draft: CraftOps marks its own pull request ready for review as soon as the task is ready for a merge review (validation, review and, when required, CI passed).
 
 What you give up by turning it on: no person looks at the change before it lands on the default branch. The reviewer is a second model, and it can be wrong. With the `gh` sign-in the merge is made by your own account.
 

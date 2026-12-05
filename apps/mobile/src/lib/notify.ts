@@ -5,7 +5,7 @@ export type PushKind = Exclude<keyof Policy['notifications'], 'minIntervalSecond
 export type NotifyPrefs = Record<PushKind, boolean>;
 
 export const PUSH_KINDS: Record<PushKind, { label: string; description: string; interrupts: boolean }> = {
-  prReady: { label: 'Ready for merge review', description: 'A draft PR passed validation and review and is waiting for you.', interrupts: true },
+  prReady: { label: 'Ready for merge review', description: 'A pull request passed validation and review and is waiting for you.', interrupts: true },
   blocker: { label: 'Blocked tasks', description: 'A task needs a decision from you.', interrupts: true },
   failure: { label: 'Failures', description: 'A task ran out of retries, or a provider sign-in or quota problem.', interrupts: true },
   costThreshold: { label: 'Spending alerts', description: 'Spend crossed the alert threshold of a limit.', interrupts: false },
