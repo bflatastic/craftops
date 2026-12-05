@@ -476,7 +476,7 @@ describe('community pull requests', () => {
     h.codex.script.review = { output: { verdict: 'request_changes', summary: 'Thanks @mika, two things.', findings: [{ ...changes('Must fix').findings[0]!, severity: 'blocking' }, { ...changes('Could tidy').findings[0]!, severity: 'nit' }] } };
     const issue = h.github.addIssue(REPO, { title: 'Ruler labels overlap', body: 'They collide at 200% zoom.' });
     const said = { kind: 'review' as const, author: 'maintainer', at: '2026-12-01T10:00:00Z', state: 'changes_requested', path: null, line: null, body: 'Please keep the old spacing.' };
-    const pr = h.github.addPr(REPO, { title: 'Fix ruler labels', author: 'mika', body: `For #${issue.number}.`, discussion: [said] });
+    const pr = h.github.addPr(REPO, { title: 'Fix ruler labels', author: 'mika', body: `For #${issue.number}.`, discussion: [said], pr: { mergeable: false } });
     await h.settle();
 
     // the reviewer was given what was said on the pull request and the issue it refers to
@@ -488,6 +488,9 @@ describe('community pull requests', () => {
     expect(comments[0]).toMatchObject({ method: 'upsertComment', args: [expect.anything(), pr.number, { marker: 'review-summary', oldMarkers: ['craftops-review'] }] });
     const body = (comments[0]!.args[2] as { body: string }).body;
     expect(body.startsWith('Thanks @mika, two things.')).toBe(true);
+    // GitHub reported a conflict with the base branch: the reviewer was told, and the author is asked to rebase
+    expect(prompt).toContain('conflicts with its base branch "main"');
+    expect(body).toContain('**Conflicts:** this branch conflicts with `main`.');
     expect(body.indexOf('Before this can merge')).toBeLessThan(body.indexOf('Must fix'));
     expect(body.indexOf('Must fix')).toBeLessThan(body.indexOf('Optional'));
     expect(body.indexOf('Optional')).toBeLessThan(body.indexOf('Could tidy'));
