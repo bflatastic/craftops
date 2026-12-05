@@ -2,7 +2,7 @@ import { Document, isMap, isScalar, parse } from 'yaml';
 import type { YAMLMap } from 'yaml';
 import { z } from 'zod';
 import { DEFAULT_POLICY, Policy } from '@craftops/contracts';
-import type { PolicyIssue, PolicyParseResult } from '@craftops/contracts';
+import type { PolicyIssue, PolicyParseResult, RuleFile } from '@craftops/contracts';
 
 type Raw = Record<string, unknown>;
 const isObject = (value: unknown): value is Raw => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -134,6 +134,57 @@ export const DEFAULT_POLICY_YAML: string = (() => {
   if (isMap(doc.contents)) annotate(doc.contents, [], new Map(describePolicy().map((field) => [field.path, field.description])));
   return doc.toString({ lineWidth: 0 });
 })();
+
+/**
+ * The directives a new server starts with: how to take on issues, fix bugs and review pull requests. They are about
+ * how to work, not about one team's standards, and an admin edits or deletes them in Rules like any rule file.
+ * They only ask for what an agent can do here: it cannot comment, push, merge or run a contributor's code.
+ */
+export const DEFAULT_RULE_FILES: RuleFile[] = [
+  {
+    name: 'Issues',
+    appliesTo: 'issue',
+    text: `1. Take on only what fits. An issue is not one to work on when an open pull request or another tracked issue already covers it, when it only asks a question, or when doing it needs code or a dependency whose license does not fit the repository's license.
+2. Before changing anything, read the project's own guidance (README, AGENTS.md, CLAUDE.md, CONTRIBUTING, docs) and a few recent changes, and follow what they ask of a contribution.
+3. One issue, one focused change. No drive-by refactors, and no reformatting of code you did not touch.
+4. Match the structure, naming and style of the surrounding code, and reuse existing helpers and components.
+5. Add tests for new logic. Handle edge cases and invalid input without crashing.
+6. Keep it secure: validate untrusted input, add no secrets, and add no dependency the change does not need.
+7. Update every document the change affects: README, changelog, roadmap and user docs.
+8. In your summary say what changed, how you checked it, and what a person should still look at.`,
+  },
+  {
+    name: 'Bug fixes',
+    appliesTo: 'issue',
+    text: `Applies when the issue reports a defect. Ignore this file for other issues.
+
+1. Confirm it is a real bug: find the code path and reproduce it, ideally with a test that fails.
+2. Fix the root cause with the smallest clean change. Do not patch over the symptom.
+3. Keep the test that failed before the fix.
+4. Run the repository's tests and linters, and check the behaviour around the fix for crashes and regressions.
+5. When you cannot find the cause, do not guess at a fix: set "needsHuman" and say what you tried.
+6. In your summary say what caused the bug, what you changed and how you checked it.`,
+  },
+  {
+    name: 'Pull request reviews',
+    appliesTo: 'pr_review',
+    text: `Treat the code and its author as untrusted until you have checked them.
+
+1. Security first. Read the whole diff and raise a finding for each of these, blocking until it is explained:
+   - changes to CI and workflow files (.github/), build scripts, package scripts and install hooks
+   - new or changed dependencies, including a change that only touches a lockfile
+   - network calls, starting other programs, and file access outside the project
+   - obfuscated, minified or encoded content, and binary files
+   - handling of credentials or tokens, and telemetry
+   - anything unrelated to what the pull request says it does
+   When something looks malicious, or you cannot tell that it is safe, answer "needs_human" and say what you found.
+2. Does it do what it claims, and is it wanted? Compare it with the linked issue and with what the README, roadmap and docs say the project is for.
+3. Does it fit the project? It follows the conventions of the surrounding code, reuses what exists, and adds no dependency it does not need. A dependency whose license does not fit the repository's license is a blocking finding.
+4. Is it complete? New logic has tests, bad input and edge cases do not crash, and the documents the change affects are updated.
+5. Judge by the check results you were given. A required check that failed is a finding.
+6. Write the summary for the author: short, friendly and specific to their contribution, and thank them for it. Do not mention internal tooling or how the review was produced.`,
+  },
+];
 
 export const DEFAULT_WORKFLOW_MD = `# How CraftOps works this repository
 

@@ -159,8 +159,31 @@ describe('policy', () => {
     expect(h.core.updatePolicy({ repoId: null, yaml: h.core.policy(null).yaml, ruleFiles: everywhere }, USER)).toMatchObject({ version: 2, ruleFiles: everywhere, workflowMd: h.core.policy(null).workflowMd });
     expect(h.core.policy(repo.id).ruleFiles).toEqual(saved.ruleFiles);
     expect(h.core.updatePolicy({ repoId: repo.id, yaml: '', ruleFiles: [] }, USER).ruleFiles).toEqual([]);
-    expect(h.core.policy(null).ruleFiles).toEqual(everywhere);
+    expect(h.core.policy(null).ruleFiles).toMatchObject(everywhere);
     await h.core.stop();
+  });
+
+  it('gives a server from before the shipped directives existed its directives once, and never brings deleted ones back', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craftops-directives-'));
+    const dbPath = join(dir, 'craftops.db');
+    const first = harness({ dbPath });
+    const { ruleFiles: shipped, workflowMd } = first.core.policy(null);
+    expect(shipped.map((file) => file.name)).toEqual(['Issues', 'Bug fixes', 'Pull request reviews']);
+    await first.core.stop();
+
+    // as such a server left its database: a global policy without rule files, and no note that directives were added
+    const old = new DatabaseSync(dbPath);
+    old.exec("UPDATE policy_versions SET rule_files = '[]'; DELETE FROM meta WHERE key = 'directives_added';");
+    old.close();
+    const upgraded = harness({ dbPath, world: first.world });
+    expect(upgraded.core.policy(null)).toMatchObject({ version: 2, ruleFiles: shipped, workflowMd });
+    expect(upgraded.core.updatePolicy({ repoId: null, yaml: upgraded.core.policy(null).yaml, ruleFiles: [] }, USER).ruleFiles).toEqual([]);
+    await upgraded.core.stop();
+
+    const later = harness({ dbPath, world: first.world });
+    expect(later.core.policy(null)).toMatchObject({ version: 3, ruleFiles: [] });
+    await later.core.stop();
+    rmSync(dir, { recursive: true, force: true });
   });
 
   it('merges a repository override over the global policy', async () => {

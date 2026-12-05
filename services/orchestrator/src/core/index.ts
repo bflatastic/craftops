@@ -3,9 +3,9 @@ import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { backup as sqliteBackup } from 'node:sqlite';
-import { canTransition, chatFilesProblem, isTerminal, repoSlug, resumeTarget, ruleFilesProblem } from '@craftops/contracts';
+import { RuleFile, canTransition, chatFilesProblem, isTerminal, repoSlug, resumeTarget, ruleFilesProblem } from '@craftops/contracts';
 import type { ActionResult, Actor, Change, Policy, PolicyDocument, PolicyIssue, PolicyUpdate, Repo, SendMessageBody, ServerStatus, SetupItem, Task, TaskAction, TaskState } from '@craftops/contracts';
-import { DEFAULT_POLICY_YAML, DEFAULT_WORKFLOW_MD, resolvePolicy } from '@craftops/policy';
+import { DEFAULT_POLICY_YAML, DEFAULT_RULE_FILES, DEFAULT_WORKFLOW_MD, resolvePolicy } from '@craftops/policy';
 import { scopesOverlap } from '@craftops/scheduler';
 import { DEMO_POLICY_YAML, buildDemoSeed } from '@craftops/test-fixtures';
 import type { DemoSeed } from '@craftops/test-fixtures';
@@ -21,6 +21,8 @@ import type { Core, CoreOptions } from './types';
 import { usageReport, usageSummary } from './usage';
 
 export type { Core, CoreOptions, ChangeBatch, Ports } from './types';
+
+const DIRECTIVES_ADDED = 'directives_added';
 
 export class PolicyError extends Error {
   constructor(readonly issues: PolicyIssue[]) {
@@ -70,7 +72,7 @@ export function createCore(opts: CoreOptions): Core {
   const ctx: Ctx = {
     opts, store, now, policy, policyVersion, paused, attachmentsDir, ports: opts.ports,
     workflowMd: () => store.policies.latest(null)?.workflowMd ?? DEFAULT_WORKFLOW_MD,
-    ruleFiles: (repoId) => [...ownRuleFiles(null), ...ownRuleFiles(repoId)],
+    ruleFiles: (repoId, kind) => [...ownRuleFiles(null), ...ownRuleFiles(repoId)].filter((file) => file.appliesTo === 'all' || file.appliesTo === kind),
     spend: () => usageSummary(store, policy(null), now()),
   };
   const engine = createEngine(ctx);
@@ -113,8 +115,14 @@ export function createCore(opts: CoreOptions): Core {
   store.write(() => {
     if (!store.policies.latest(null)) {
       const demo = opts.mode === 'demo' && resolvePolicy(DEMO_POLICY_YAML, null).ok;
-      store.policies.add({ repoId: null, yaml: demo ? DEMO_POLICY_YAML : DEFAULT_POLICY_YAML, workflowMd: DEFAULT_WORKFLOW_MD, ruleFiles: [], author: 'system', note: demo ? 'Demo preset' : 'Shipped defaults' });
+      store.policies.add({ repoId: null, yaml: demo ? DEMO_POLICY_YAML : DEFAULT_POLICY_YAML, workflowMd: DEFAULT_WORKFLOW_MD, ruleFiles: DEFAULT_RULE_FILES, author: 'system', note: demo ? 'Demo preset' : 'Shipped defaults' });
+    } else if (store.meta.get(DIRECTIVES_ADDED) === null) {
+      // a server from before the shipped directives existed gets them once, unless it already has rule files of its own
+      const global = store.policies.latest(null)!;
+      if (!global.ruleFiles.length) store.policies.add({ ...global, ruleFiles: DEFAULT_RULE_FILES, author: 'system', note: 'Added the shipped directives' });
     }
+    // never again: deleting them afterwards is the admin's choice
+    store.meta.set(DIRECTIVES_ADDED, '1');
     if (store.meta.get('paused') === null) store.meta.set('paused', (opts.startPaused ?? opts.mode === 'live') ? '1' : '0');
   });
   if (opts.mode === 'demo' && !store.repos().length && !store.taskCount()) loadDemoSeed(opts.ports.demoSeed ?? buildDemoSeed(now()));
@@ -134,7 +142,7 @@ export function createCore(opts: CoreOptions): Core {
     const result = repoId === null ? resolvePolicy(yaml, null) : resolved(yaml);
     if (!result.ok) throw new PolicyError(result.issues);
     // left out of the request: the rule files stay as they are
-    const ruleFiles = input.ruleFiles?.map((file) => ({ name: file.name.trim(), text: file.text })) ?? ownRuleFiles(repoId);
+    const ruleFiles = input.ruleFiles?.map((file) => RuleFile.parse({ ...file, name: file.name.trim() })) ?? ownRuleFiles(repoId);
     const problem = ruleFilesProblem(ruleFiles);
     if (problem) throw new PolicyError([{ path: '', message: problem }]);
     store.write(() => {

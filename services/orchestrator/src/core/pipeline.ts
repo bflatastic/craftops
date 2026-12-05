@@ -192,7 +192,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const siblings = () => store.tasksIn(repo.id).filter((t) => t.kind === 'issue' && t.number !== task.number);
     const item = await itemOf(task, repo);
     const { output, result } = await rt.agent(stage, 'triage', {
-      cwd: null, readOnly: true, system: SYSTEM_PROMPT.triage, resumeSession: null,
+      cwd: null, readOnly: true, system: SYSTEM_PROMPT.triage(ctx.ruleFiles(repo.id, task.kind)), resumeSession: null,
       prompt: triagePrompt(item, repo, siblings().filter((t) => canTransition(t.state, 'cancelled')), operatorMessages(task.id)),
     });
 
@@ -255,7 +255,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     if (needsAgent) {
       const item = await itemOf(task, repo);
       ({ output, result } = await rt.agent(stage, 'implement', {
-        cwd: ws.path, readOnly: false, system: SYSTEM_PROMPT.implement(ctx.workflowMd(), ctx.ruleFiles(repo.id)), prompt: implementPrompt({ item, repo, task, findings, failedChecks, operator: operatorMessages(task.id, run.id) }),
+        cwd: ws.path, readOnly: false, system: SYSTEM_PROMPT.implement(ctx.workflowMd(), ctx.ruleFiles(repo.id, task.kind)), prompt: implementPrompt({ item, repo, task, findings, failedChecks, operator: operatorMessages(task.id, run.id) }),
         resumeSession: store.runsOf(task.id).find((r) => r.role === 'implement' && r.sessionRef)?.sessionRef ?? null, readDirs: readDirs(task.id),
       }));
       const question = output.needsHuman;
@@ -364,7 +364,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const diff = isPr ? await github.getPullRequestDiff(repo, task.number) : (await workspace.diff(ws.path, ws.baseSha)).patch;
     const item = await itemOf(task, repo);
     const checks = store.checksOf(task.id).filter((c) => c.sha === head);
-    const { output, result } = await rt.agent(stage, 'review', { cwd: ws.path, readOnly: true, system: SYSTEM_PROMPT.review(ctx.ruleFiles(repo.id)), prompt: reviewPrompt({ item, repo, sha: head, diff, checks, operator: operatorMessages(task.id) }), resumeSession: null, readDirs: readDirs(task.id) });
+    const { output, result } = await rt.agent(stage, 'review', { cwd: ws.path, readOnly: true, system: SYSTEM_PROMPT.review(ctx.ruleFiles(repo.id, task.kind)), prompt: reviewPrompt({ item, repo, sha: head, diff, checks, operator: operatorMessages(task.id) }), resumeSession: null, readDirs: readDirs(task.id) });
 
     const pr = watchedPr(task);
     const current = pr === null ? await workspace.headSha(ws.path) : ((await github.getWorkItem(repo, pr))?.pr?.headSha ?? null);

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { AI_ROLES, ROLE_OUTPUT, ZERO_USAGE, addUsage, canTransition } from '@craftops/contracts';
-import type { AgentRole, AgentRunRequest, AgentRunResult, FailureClass, Policy, RuleFile, Run, SchedulerDecision, SchedulerInput, Task, Usage } from '@craftops/contracts';
+import type { AgentRole, AgentRunRequest, AgentRunResult, FailureClass, Policy, RuleFile, Run, SchedulerDecision, SchedulerInput, Task, TaskKind, Usage } from '@craftops/contracts';
 import { backoffMs, planDispatch, scopesOverlap } from '@craftops/scheduler';
 import { redactSecrets } from '@craftops/worker';
 import { createPipeline, mergedEarly } from './pipeline';
@@ -19,8 +19,8 @@ export interface Ctx {
   policy: (repoId: string | null) => Policy;
   policyVersion: () => number;
   workflowMd: () => string;
-  /** what an admin wrote in their own words: the global rule files, then this repository's */
-  ruleFiles: (repoId: string) => RuleFile[];
+  /** what an admin wrote in their own words for this kind of task: the global rule files, then this repository's */
+  ruleFiles: (repoId: string, kind: TaskKind) => RuleFile[];
   paused: () => boolean;
   spend: () => { todayUsd: number; monthUsd: number };
   /** where files attached to chat messages are kept */

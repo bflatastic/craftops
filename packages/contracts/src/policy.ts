@@ -146,8 +146,15 @@ export type PolicyIssue = z.infer<typeof PolicyIssue>;
 
 /** every file goes into the agents' instructions on each run, so the total stays bounded */
 export const RULE_FILE_LIMITS = { files: 10, name: 80, text: 10_000 } as const;
-/** Instructions an admin writes in their own words, for every repository (the global policy) or for one. The agents that implement and review read every file. */
-export const RuleFile = z.object({ name: z.string().max(RULE_FILE_LIMITS.name), text: z.string().max(RULE_FILE_LIMITS.text) });
+/** Which work a rule file is read for: all of it, or one kind of task (the other values are task kinds). */
+export const RuleFileScope = z.enum(['all', 'issue', 'pr_review']);
+export type RuleFileScope = z.infer<typeof RuleFileScope>;
+export const RULE_FILE_SCOPE_LABELS: Record<RuleFileScope, string> = { all: 'All work', issue: 'Issues', pr_review: 'Pull request reviews' };
+/**
+ * Instructions an admin writes in their own words, for every repository (the global policy) or for one.
+ * The agents working on a task read every file that applies to it.
+ */
+export const RuleFile = z.object({ name: z.string().max(RULE_FILE_LIMITS.name), text: z.string().max(RULE_FILE_LIMITS.text), appliesTo: RuleFileScope.default('all') });
 export type RuleFile = z.infer<typeof RuleFile>;
 export const RuleFiles = z.array(RuleFile).max(RULE_FILE_LIMITS.files);
 /** An empty rule file under a name no other file has, so adding one never blocks saving. */
@@ -155,14 +162,14 @@ export function newRuleFile(files: readonly RuleFile[]): RuleFile {
   const taken = new Set(files.map((file) => file.name.trim().toLowerCase()));
   let n = files.length + 1;
   while (taken.has(`rules ${n}`)) n += 1;
-  return { name: `Rules ${n}`, text: '' };
+  return { name: `Rules ${n}`, text: '', appliesTo: 'all' };
 }
 
 /** What a list of rule files is for, as the editors say it. `global`: the global policy's list, otherwise one repository's. */
 export const ruleFilesHelp = (global: boolean) =>
   global
-    ? 'Your own rules for every repository, in plain words. The agents that implement and review read every file.'
-    : 'Your own rules for this repository, in plain words. The agents that implement and review here read every file, after the global ones.';
+    ? 'Your own rules for every repository, in plain words. The agents read every file that applies to their task.'
+    : 'Your own rules for this repository, in plain words. The agents working here read every file that applies to their task, after the global ones.';
 
 /** Why these rule files cannot be saved, or null. One check for the server and both editors. */
 export function ruleFilesProblem(files: readonly RuleFile[]): string | null {

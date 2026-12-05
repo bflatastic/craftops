@@ -96,18 +96,37 @@ describe('issue → draft PR pipeline', () => {
     await h.core.stop();
   });
 
-  it('hands the global rule files, then the repository’s, to the agents that implement and review there', async () => {
+  it('hands each agent the rule files for its kind of task: the global ones, then the repository’s', async () => {
     const h = harness();
     const repo = await h.enable();
+    // a new server starts with the shipped directives, scoped the same way
+    expect(h.core.policy(null).ruleFiles.map((file) => [file.name, file.appliesTo])).toEqual([['Issues', 'issue'], ['Bug fixes', 'issue'], ['Pull request reviews', 'pr_review']]);
     h.core.updatePolicy({ repoId: null, yaml: h.core.policy(null).yaml, ruleFiles: [{ name: 'Everywhere', text: 'No default exports.' }] }, USER);
-    h.core.updatePolicy({ repoId: repo.id, yaml: '', ruleFiles: [{ name: 'Testing', text: 'Every change needs a vitest test.' }, { name: 'Not written yet', text: ' ' }] }, USER);
+    h.core.updatePolicy(
+      {
+        repoId: repo.id, yaml: '',
+        ruleFiles: [{ name: 'Testing', text: 'Every change needs a vitest test.', appliesTo: 'issue' }, { name: 'Contributors', text: 'Thank the author.', appliesTo: 'pr_review' }, { name: 'Not written yet', text: ' ' }],
+      },
+      USER,
+    );
     h.issue('Rename a helper');
+    h.pr('Their fix', { author: 'mika', pr: { headRef: 'fix-labels', isFork: true } });
     await h.settle();
 
-    const system = (role: string) => [...h.claude.calls, ...h.codex.calls].find((c) => c.role === role)!.system;
-    for (const role of ['implement', 'review']) expect(system(role)).toContain('## Everywhere\n\nNo default exports.\n\n## Testing\n\nEvery change needs a vitest test.');
-    expect(system('implement')).not.toContain('Not written yet');
-    expect(system('triage')).not.toContain('Testing');
+    const everywhere = '## Everywhere\n\nNo default exports.\n\n';
+    const systems = (role: string, kind: 'Issue' | 'Pull request') => [...h.claude.calls, ...h.codex.calls].filter((c) => c.role === role && c.prompt.startsWith(kind)).map((c) => c.system);
+    for (const role of ['triage', 'implement', 'review']) {
+      expect(systems(role, 'Issue')).not.toEqual([]);
+      for (const system of systems(role, 'Issue')) {
+        expect(system).toContain(`${everywhere}## Testing\n\nEvery change needs a vitest test.`);
+        expect(system).not.toMatch(/Contributors|Not written yet/);
+      }
+    }
+    expect(systems('review', 'Pull request')).not.toEqual([]);
+    for (const system of systems('review', 'Pull request')) {
+      expect(system).toContain(`${everywhere}## Contributors\n\nThank the author.`);
+      expect(system).not.toContain('## Testing');
+    }
     await h.core.stop();
   });
 

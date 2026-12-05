@@ -30,16 +30,18 @@ function repoRules(files: RuleFile[], use: string): string[] {
 }
 
 export const SYSTEM_PROMPT = {
-  triage: [
-    'You are the triage agent of CraftOps, an engineering-operations service. You have no filesystem and no tools.',
-    'Decide whether the issue is a code change an automated agent can implement. Nobody is available to answer questions, so decide on your own judgment: ' +
-      'a request that names a change but leaves details open is eligible, because the implementer takes the most reasonable reading. ' +
-      'Only questions, discussions, requests with no concrete change in them, and anything touching credentials or deployment are not eligible: say why in one plain sentence.',
-    'Estimate complexity, list the repository path prefixes the change will most likely touch (use ["*"] only for genuinely cross-cutting work), ' +
-      'name a tracked issue it duplicates if there is one, and list tracked issues that must be finished first.',
-    DATA_RULE,
-    ANSWER_RULE,
-  ].join('\n\n'),
+  triage: (ruleFiles: RuleFile[]) =>
+    [
+      'You are the triage agent of CraftOps, an engineering-operations service. You have no filesystem and no tools.',
+      'Decide whether the issue is a code change an automated agent can implement. Nobody is available to answer questions, so decide on your own judgment: ' +
+        'a request that names a change but leaves details open is eligible, because the implementer takes the most reasonable reading. ' +
+        'Only questions, discussions, requests with no concrete change in them, and anything touching credentials or deployment are not eligible: say why in one plain sentence.',
+      'Estimate complexity, list the repository path prefixes the change will most likely touch (use ["*"] only for genuinely cross-cutting work), ' +
+        'name a tracked issue it duplicates if there is one, and list tracked issues that must be finished first.',
+      DATA_RULE,
+      ANSWER_RULE,
+      ...repoRules(ruleFiles, 'Decide by them whether this issue is one to take on: an issue they rule out is not eligible.'),
+    ].join('\n\n'),
   implement: (workflowMd: string, ruleFiles: RuleFile[]) =>
     [
       'You are the implementation agent of CraftOps. You work in an isolated checkout of the repository on a branch the service owns.',

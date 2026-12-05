@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { SQLInputValue, SQLOutputValue, StatementSync } from 'node:sqlite';
-import { canTransition, isTerminal } from '@craftops/contracts';
+import { RuleFiles, canTransition, isTerminal } from '@craftops/contracts';
 import type { ActivityEvent, Actor, Change, ChangedFile, ChatMessage, Check, EventQuery, Finding, PolicyVersion, Repo, RuleFile, Run, ScopeLock, Task, TaskState } from '@craftops/contracts';
 import { tx } from '../db';
 import type { Db } from '../db';
@@ -372,7 +372,7 @@ export function createStore(db: Db, now: () => number) {
   };
 
   /* ───── policy versions ───── */
-  const policyRow = (row: Row): PolicyRow => ({ repoId: row.repo_id as string | null, version: row.version as number, yaml: row.yaml as string, workflowMd: row.workflow_md as string | null, ruleFiles: JSON.parse(row.rule_files as string) as RuleFile[], author: row.author as string, note: row.note as string | null, createdAt: row.created_at as string });
+  const policyRow = (row: Row): PolicyRow => ({ repoId: row.repo_id as string | null, version: row.version as number, yaml: row.yaml as string, workflowMd: row.workflow_md as string | null, ruleFiles: RuleFiles.parse(JSON.parse(row.rule_files as string)), author: row.author as string, note: row.note as string | null, createdAt: row.created_at as string });
   const policies = {
     latest: (repoId: string | null): PolicyRow | null => {
       const row = sql('SELECT * FROM policy_versions WHERE repo_id IS ? ORDER BY version DESC LIMIT 1').get(repoId) as Row | undefined;
