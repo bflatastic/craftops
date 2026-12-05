@@ -123,6 +123,8 @@ const QrCode = memo(function QrCode({ value, label }: { value: string; label: st
   );
 });
 
+const TAILSCALE_ADDRESS = /\.ts\.net(:\d+)?\/?$/i;
+
 function DevicesSection() {
   const session = useSession();
   const { api } = session.client;
@@ -138,11 +140,14 @@ function DevicesSection() {
   const address = phoneAddress.trim();
 
   const createCode = async () => {
-    const created = await action.run('code', () => api.createPairingCode(role));
+    const local = session.serverUrl === LOCAL_URL;
+    // The server on this computer is published through Tailscale by the app. Asked every time: another program may
+    // have taken the address it had before. An address typed by hand (not a Tailscale one) is left alone.
+    const published = local && (!address || TAILSCALE_ADDRESS.test(address)) ? platform.localServer.phoneAddress() : null;
+    const created = await action.run('code', async () => ({ code: await api.createPairingCode(role), address: (await published) ?? (address || (local ? '' : session.serverUrl)) }));
     if (!created) return;
-    setCode(created);
-    // first time: a remote server is reached at its own address, the one on this computer through Tailscale
-    if (!address) setPhoneAddress((session.serverUrl === LOCAL_URL ? await platform.localServer.phoneAddress() : session.serverUrl) ?? '');
+    setCode(created.code);
+    if (created.address !== address) setPhoneAddress(created.address);
   };
 
   return (
@@ -175,7 +180,7 @@ function DevicesSection() {
             </div>
             <TextField
               label="Address the phone reaches this server at"
-              description="Goes into the QR code. With Tailscale, run “tailscale serve --bg 7420” once and use the https address it prints."
+              description="Goes into the QR code. With Tailscale on this computer, CraftOps publishes this server to your own devices and fills this in."
               placeholder="https://computer.example.ts.net"
               value={phoneAddress}
               onChange={setPhoneAddress}

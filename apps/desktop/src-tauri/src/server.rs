@@ -2,6 +2,7 @@
 //! a server someone started themselves is left alone.
 
 use std::fs::{self, File};
+use std::io::Read;
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -19,6 +20,7 @@ const KEY_FILE: &str = "local-pairing.key";
 /// shortcut: only cut at each start; rotate it if a server stays up for weeks.
 const LOG_FILE: &str = "server.log";
 const START_TIMEOUT: Duration = Duration::from_secs(45);
+const TAILSCALE_TIMEOUT: Duration = Duration::from_secs(15);
 /// shortcut: the server runs from the source checkout this app was built from; bundle it as a sidecar when the app ships as an installer.
 const CHECKOUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
 const ENTRY: &str = "services/orchestrator/src/main.ts";
@@ -106,14 +108,52 @@ fn served_at(status: &str) -> Option<String> {
     })
 }
 
-/// The address a phone on the same Tailscale network reaches this computer's server at. `None` without Tailscale or
-/// when it does not publish the server.
+/// The first https port `tailscale serve` offers that nothing is published on yet, so what another program
+/// publishes is never replaced.
+fn free_port(status: &str) -> Option<&'static str> {
+    let status: serde_json::Value = serde_json::from_str(status).unwrap_or_default();
+    ["443", "8443", "10000"]
+        .into_iter()
+        .find(|port| status["TCP"].get(port).is_none())
+}
+
+/// What a `tailscale` command printed. `None` without Tailscale, when it fails, or when it does not finish:
+/// it waits for a person when the Tailscale account has https switched off.
+fn tailscale(args: &[&str]) -> Option<String> {
+    let mut child = hidden(Command::new("tailscale").args(args))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + TAILSCALE_TIMEOUT;
+    loop {
+        match child.try_wait().ok()? {
+            Some(status) => {
+                let mut printed = String::new();
+                child.stdout.take()?.read_to_string(&mut printed).ok()?;
+                return status.success().then_some(printed);
+            }
+            None if Instant::now() > deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            None => thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
+/// The address a phone on the same Tailscale network reaches this computer's server at. Publishes the server
+/// there (to the owner's own devices only) when it is not yet, so nobody has to type a command. `None` without Tailscale.
 #[tauri::command(async)]
 pub fn phone_address() -> Option<String> {
-    let status = hidden(Command::new("tailscale").args(["serve", "status", "--json"]))
-        .output()
-        .ok()?;
-    served_at(&String::from_utf8_lossy(&status.stdout))
+    let status = tailscale(&["serve", "status", "--json"])?;
+    if let Some(address) = served_at(&status) {
+        return Some(address);
+    }
+    let https = format!("--https={}", free_port(&status)?);
+    tailscale(&["serve", "--bg", &https, &format!("http://{ADDRESS}")])?;
+    served_at(&tailscale(&["serve", "status", "--json"])?)
 }
 
 /// Starts a live-mode server on this computer unless one already answers, and returns once it is ready to pair.
@@ -177,7 +217,7 @@ pub fn start_local_server(
 
 #[cfg(test)]
 mod tests {
-    use super::{failure, served_at};
+    use super::{failure, free_port, served_at};
 
     #[test]
     fn failure_keeps_the_servers_own_words_and_drops_the_request_log() {
@@ -200,5 +240,20 @@ mod tests {
         assert_eq!(served_at(status).as_deref(), Some("https://pc.example.ts.net"));
         assert_eq!(served_at("{}"), None);
         assert_eq!(served_at(""), None);
+    }
+
+    #[test]
+    fn publishes_on_a_port_no_other_program_uses_and_reads_the_address_back() {
+        assert_eq!(free_port("{}"), Some("443"));
+        assert_eq!(free_port(""), Some("443"));
+        // another program holds 443: it keeps it
+        let taken = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"pc.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:4747"}}}}}"#;
+        assert_eq!(served_at(taken), None);
+        assert_eq!(free_port(taken), Some("8443"));
+        assert_eq!(free_port(r#"{"TCP":{"443":{},"8443":{},"10000":{}}}"#), None);
+        let published = r#"{"TCP":{"443":{"HTTPS":true},"8443":{"HTTPS":true}},"Web":{
+            "pc.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:4747"}}},
+            "pc.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7420"}}}}}"#;
+        assert_eq!(served_at(published).as_deref(), Some("https://pc.example.ts.net:8443"));
     }
 }
