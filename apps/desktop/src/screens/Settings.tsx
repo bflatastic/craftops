@@ -362,7 +362,7 @@ function AboutSection() {
           ['Shell', platform.isTauri ? 'Desktop app' : 'Browser (development)'],
         ]}
       />
-      <p className="pt-2 text-muted">CraftOps schedules AI coding and review agents against your repositories, validates and independently reviews their work, and opens draft pull requests. It never merges: only a human does.</p>
+      <p className="pt-2 text-muted">CraftOps schedules AI coding and review agents against your repositories, validates and independently reviews their work, and opens draft pull requests. A human merges them, unless you let CraftOps merge its own in Rules.</p>
     </Section>
   );
 }

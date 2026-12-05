@@ -7,7 +7,7 @@ With no GitHub App configured, live mode uses the account the GitHub CLI is sign
 What this means:
 
 - **CraftOps acts as you.** Its draft pull requests and comments are authored by your account. If a branch rule requires an approving review, GitHub does not let you approve your own pull request, so someone else has to.
-- **GitHub no longer fences it in.** Your sign-in can reach every repository you can, and push any branch you can. Only CraftOps's own rules keep it to enabled repositories, `craftops/*` branches and draft pull requests. It still has no merge operation at all.
+- **GitHub no longer fences it in.** Your sign-in can reach every repository you can, and push any branch you can. Only CraftOps's own rules keep it to enabled repositories, `craftops/*` branches and draft pull requests. It merges nothing unless you turn on `publishing.autoMerge`, and then only its own reviewed pull requests.
 - **No webhooks.** CraftOps checks GitHub on a timer instead, so changes are picked up a little later.
 - CraftOps tells its own pull requests apart from ones you opened by hand by their `craftops/` branch, since both carry your login.
 
@@ -106,7 +106,7 @@ If GitHub refuses either lookup, CraftOps cannot know what is required and keeps
 
 ## 7. What the app can never do
 
-- **Merge.** The integration contains no merge call, never approves a pull request and never marks a draft as ready. A test in `packages/github` fails if such a call is added.
+- **Merge on its own, unless you ask for it.** The integration never approves a pull request. Its single merge call (which first marks the draft as ready) runs only with `publishing.autoMerge` turned on, only for CraftOps’s own pull request and only at the reviewed commit; see [security.md](security.md). A test in `packages/github` fails if any other such call is added. With a GitHub App this also needs the app to be allowed to merge by your branch rules.
 - **Push to protected branches.** The app is on no bypass list, so GitHub rejects the push. CraftOps also checks protection before publishing and treats a branch it cannot read as protected.
 - **Change settings.** Without the Administration, Workflows and Secrets permissions GitHub refuses changes to branch protection, collaborators, repository settings, secrets and workflow files, whatever the code asks for.
 

@@ -80,6 +80,11 @@ export interface GitHubPort {
   /* Narrow publication operations. Only called by the orchestrator's publication gate after policy approval. */
   findOpenPrByHead(repo: RepoRef, headBranch: string): Promise<{ number: number; url: string; headSha: string } | null>;
   createDraftPr(repo: RepoRef, input: { head: string; base: string; title: string; body: string }): Promise<{ number: number; url: string }>;
+  /**
+   * Marks the pull request ready and merges it, only while its head is still `sha` (the reviewed commit). Rejects when
+   * GitHub refuses: its `status` is 405, 409 or 422 for a refusal that will not go away by itself (branch rules, a conflict, a moved head).
+   */
+  mergePullRequest(repo: RepoRef, number: number, sha: string): Promise<void>;
   /** Creates or updates the single comment carrying `marker` (a hidden HTML comment), so retries never duplicate. */
   upsertComment(repo: RepoRef, number: number, input: { marker: string; body: string }): Promise<{ url: string }>;
 }
@@ -248,7 +253,7 @@ export type PolicyParseResult = { ok: true; policy: Policy } | { ok: false; issu
 export interface PublicationRequest {
   repo: Repo;
   policy: Policy;
-  operation: 'push_branch' | 'create_draft_pr' | 'comment';
+  operation: 'push_branch' | 'create_draft_pr' | 'comment' | 'merge';
   branch: string | null;
   base: string | null;
   /** true when GitHub reports the target branch as protected */

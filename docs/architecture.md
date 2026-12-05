@@ -35,7 +35,7 @@ CraftOps is one long-running service (the **orchestrator**) plus thin clients. T
 
 ```
 discovered → triaged → queued → planning → implementing → validating → reviewing ─┬─▶ draft_pr → waiting_ci → ready_for_merge → completed
-                                                              ▲            │       │                                   (only after a human merge is observed)
+                                                              ▲            │       │                                   (only after the merge)
                                                               └─ revising ◀┘ (bounded, default 2)
 pr_review tasks:  queued → validating (read-only) → reviewing → waiting_ci → ready_for_merge | changes_requested
                   (waiting_ci only when the rules require CI; a failed required check keeps the task there, named)

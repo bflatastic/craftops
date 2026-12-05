@@ -8,7 +8,7 @@ CraftOps is for ordinary, authorized software development and defensive code rev
 
 | Rule | Where it is enforced |
 |---|---|
-| Never merge | There is no merge operation on `GitHubPort`. A source test in `packages/github` fails if one appears. |
+| Never merge a contributor's pull request | The gate denies it whatever the rules say. A source test in `packages/github` allows exactly one merge call, tied to a commit. |
 | Never push to a protected or default branch | Publication gate (`checkPublication`), worker `push` (bot-prefix only; policy validation rejects any prefix other than `craftops/`), and GitHub branch protection |
 | Never force-push | Worker `push` has no force flag; non-fast-forward is an error |
 | Never write to a contributor's branch | Gate + worker prefix check. Community PRs are inspected read-only. |
@@ -17,6 +17,19 @@ CraftOps is for ordinary, authorized software development and defensive code rev
 | Evidence is bound to a commit | Checks, findings and verdicts store the SHA; the gate requires `validatedSha == reviewedSha == headSha`. After publication, a commit on the CraftOps branch that CraftOps did not make takes the task out of `ready_for_merge`: it is validated and reviewed read-only, never built on. A checkout holding changes that are not part of the commit is never validated or reviewed as that commit: a CraftOps branch is parked, an inspection checkout is recreated. |
 | Fail closed | Missing authorization, unknown state or unavailable isolation → the task is parked with its reason. CI counts as green only on positive evidence for that commit: at least one deciding check passed, none failed, none pending. A required check that has not reported counts as pending. This holds for CraftOps branches and community PRs alike, and is re-checked while a task sits in `ready_for_merge`. Publication without any passed check is denied (no validation commands and `requireCi: false`). |
 | Git metadata is off limits to agents | Tool policy denies writes that name a `.git` component; the worker runs git with an explicit git-dir and restores a planted `.git`, a mirror-config edit or a nested repository. The run is discarded, the task parked `blocked`, an error-level audit event written. |
+
+## Merging by itself (optional, off by default)
+
+`publishing.autoMerge` is a rule you can turn on in the Rules screen, for every repository or for one. With it on, CraftOps merges its **own** pull request once all of this holds:
+
+- the publication gate allows it: an enabled repository in draft-PR mode, a `craftops/` branch, no restricted path, required validation checks passed on that commit;
+- the independent review approved exactly that commit. For a merge the review is required even when `review.required` is off;
+- required checks passed when `validation.requireCi` is on. They are read again in the same pass, just before the merge;
+- GitHub accepts it. The merge names the reviewed commit, so GitHub refuses if the branch moved. Branch rules still apply: a required human approval makes GitHub refuse.
+
+A contributor's pull request is never merged, whatever the rules say. When the gate or GitHub refuses, CraftOps says why once, leaves the pull request to you and does not ask again for that commit. Before merging it marks the draft as ready for review; if GitHub then refuses, the pull request stays open and ready.
+
+What you give up by turning it on: no person looks at the change before it lands on the default branch. The reviewer is a second model, and it can be wrong. With the `gh` sign-in the merge is made by your own account.
 
 ## Trust boundaries
 

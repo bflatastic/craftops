@@ -32,7 +32,7 @@ export interface FakeGitHub extends GitHubPort {
   items(repo: Target): WorkItem[];
   update(repo: Target, number: number, patch: Partial<Omit<WorkItem, 'pr'>>): void;
   close(repo: Target, number: number): void;
-  /** what a human does on GitHub; the port itself has no merge operation */
+  /** what a human does on GitHub, and what `mergePullRequest` ends in */
   merge(repo: Target, number: number): void;
   movePrHead(repo: Target, number: number, sha?: string): string;
   setChecks(repo: Target, sha: string, checks: Array<Partial<CiCheck> & { name: string }>): void;
@@ -59,7 +59,7 @@ interface RepoState {
   comments: Map<string, string>;
 }
 
-const PUBLISHING: ReadonlyArray<keyof GitHubPort> = ['createDraftPr', 'upsertComment'];
+const PUBLISHING: ReadonlyArray<keyof GitHubPort> = ['createDraftPr', 'upsertComment', 'mergePullRequest'];
 
 export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
   const now = seed.now ?? Date.now;
@@ -138,6 +138,11 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
         pr: { headRef: input.head, headSha: r.heads.get(input.head) ?? '', baseRef: input.base, linkedIssues },
       });
       return { number: pr.number, url: pr.url };
+    },
+    async mergePullRequest(repo, number, sha) {
+      // as GitHub does when the head moved after the caller looked
+      if (get(repo, number).pr?.headSha !== sha) throw Object.assign(new Error('Head branch was modified. Review and try the merge again.'), { status: 409 });
+      api.merge(repo, number);
     },
     async upsertComment(repo, number, input) {
       const item = get(repo, number);

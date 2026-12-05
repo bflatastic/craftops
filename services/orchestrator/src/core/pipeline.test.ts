@@ -70,7 +70,7 @@ describe('issue → draft PR pipeline', () => {
     // a finished task leaves no worktree behind
     expect(h.workspace.removed).toEqual([task.id]);
 
-    // the port has no merge operation, and the core never called anything beyond its narrow surface
+    // merging by itself is off by default: the core never asked GitHub to merge, nor called anything beyond its narrow surface
     const allowed: Array<keyof GitHubPort> = ['botLogin', 'listRepos', 'listWorkItems', 'getWorkItem', 'getChecks', 'getPullRequestDiff', 'isBranchProtected', 'gitAccess', 'findOpenPrByHead', 'createDraftPr', 'upsertComment'];
     expect([...new Set(h.github.calls.map((c) => c.method))].filter((m) => !allowed.includes(m))).toEqual([]);
     expect(h.github.calls.some((c) => /merge/i.test(c.method))).toBe(false);
@@ -180,6 +180,55 @@ describe('issue → draft PR pipeline', () => {
     // an answer that does not match the schema is a failed attempt, retried after a backoff
     expect(h.task(3)).toMatchObject({ state: 'implementing', attempts: 1 });
     expect(h.detail(3).runs[0]).toMatchObject({ status: 'failed', failureClass: 'invalid_output' });
+    await h.core.stop();
+  });
+});
+
+describe('merging by itself (publishing.autoMerge)', () => {
+  const AUTO_MERGE = `${VALIDATION}publishing:\n  autoMerge: true\n`;
+  const merges = (h: ReturnType<typeof harness>) => h.github.calls.filter((c) => c.method === 'mergePullRequest').map((c) => c.args.slice(1));
+
+  it('merges its own pull request at the reviewed commit once CI passed, and never a contributor pull request', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy(AUTO_MERGE);
+    const number = h.issue('Add a zoom reset shortcut');
+    const community = h.pr('Fix ruler labels');
+    await h.settle();
+    const { prNumber, headSha } = h.task(number);
+    // approved and validated, but CI has not passed: nothing is merged yet
+    expect(h.task(number).state).toBe('waiting_ci');
+    expect(merges(h)).toEqual([]);
+
+    h.github.setChecks(REPO, headSha!, [{ name: 'build' }]);
+    await h.settle();
+    expect(merges(h)).toEqual([[prNumber, headSha]]);
+    expect(h.github.item(REPO, prNumber!)).toMatchObject({ merged: true, state: 'closed' });
+    expect(h.task(number)).toMatchObject({ state: 'completed', stateReason: `Pull request #${prNumber} was merged by CraftOps` });
+    expect(h.detail(number).timeline.map((e) => e.type)).toContain('publication.merged');
+    // the community pull request is ready too, and stays for a maintainer
+    expect(h.task(community.number, 'pr_review').state).toBe('ready_for_merge');
+    expect(h.github.item(REPO, community.number).merged).toBe(false);
+    await h.core.stop();
+  });
+
+  it('leaves the pull request to a human when GitHub refuses, and does not ask again for that commit', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy(AUTO_MERGE);
+    h.github.intercept.mergePullRequest = (phase) => {
+      if (phase === 'before') throw Object.assign(new Error('At least 1 approving review is required'), { status: 405 });
+    };
+    const number = h.issue('Add a zoom reset shortcut');
+    await h.settle();
+    h.github.setChecks(REPO, h.task(number).headSha!, [{ name: 'build' }]);
+    await h.settle();
+    await h.round();
+
+    const task = h.task(number);
+    expect(merges(h)).toHaveLength(1);
+    expect(task).toMatchObject({ state: 'ready_for_merge', stateReason: 'Not merged by CraftOps: GitHub refused (At least 1 approving review is required). Merge it yourself.' });
+    expect(h.github.item(REPO, task.prNumber!).merged).toBe(false);
     await h.core.stop();
   });
 });

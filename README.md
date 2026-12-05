@@ -4,7 +4,7 @@ A self-hosted engineering operations service. It discovers eligible GitHub issue
 
 - **Service-owned.** Jobs run in the orchestrator. Close the desktop app or turn off your phone — work continues.
 - **Deterministic control plane.** Scheduling, limits, locks, budgets and publication are code and SQLite. Models are used only for triage, implementation and review.
-- **Safe by construction.** No merge operation exists. Bot branches only. Evidence is bound to the commit it was produced on. See [docs/security.md](docs/security.md).
+- **Safe by construction.** A human merges, unless you turn on merging of CraftOps’s own reviewed pull requests. Bot branches only. Evidence is bound to the commit it was produced on. See [docs/security.md](docs/security.md).
 - **Clients.** A Tauri desktop app (Windows, macOS, Linux) and a native Expo companion for iOS.
 
 ![Overview](docs/screenshots/overview-dark-paused.jpg)
@@ -33,7 +33,7 @@ Mobile: see [docs/mobile-ios.md](docs/mobile-ios.md).
 
 ```
 discovered → triaged → queued → planning → implementing → validating → reviewing → draft PR → waiting for CI → ready for merge review → completed
-                                                              ▲              │                                        (after a human merges)
+                                                              ▲              │                                        (after the merge)       
                                                               └── revising ◀─┘  (at most 2 loops by default)
 ```
 

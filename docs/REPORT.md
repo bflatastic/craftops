@@ -20,7 +20,7 @@ Native desktop window: `pnpm --filter @craftops/desktop tauri dev` (needs Rust).
 | Orchestrator core | Durable task state machine, transactional claims with fencing tokens and leases, crash recovery, idempotent publication, change feed with resync, policy versions, budgets, backup/restore. SQLite (WAL) through `node:sqlite`. |
 | Scheduler | Pure `planDispatch`: two agent slots by default, scope locks by path prefix, dependencies, per-task/daily/monthly budgets, provider backoff, mutual-wait detection. Every waiting task carries its cause. |
 | Policy | Typed YAML, global plus per-repository override, validated server-side, versioned. Fail-closed publication gate, re-checked immediately before each push, PR and comment. |
-| GitHub | The `gh` sign-in (default) or a dedicated GitHub App, through Octokit behind a port with no merge operation. Webhook signature check, reconciliation, required checks and rulesets. |
+| GitHub | The `gh` sign-in (default) or a dedicated GitHub App, through Octokit behind a port whose one merge operation is off unless the rules turn it on. Webhook signature check, reconciliation, required checks and rulesets. |
 | Agents | Claude Agent SDK (implement, triage) and Codex SDK (independent review) behind one adapter interface, with a tool policy, limits and failure classification. |
 | Worker | Isolated worktrees on `craftops/…` branches, hardened host git, validation commands, optional container isolation, secret redaction. |
 | HTTP | Fastify REST + WebSocket, device pairing with single-use codes, hashed revocable tokens, roles, rate limiting, TLS or trusted-private-network rule, Expo push notifier. |
@@ -47,7 +47,7 @@ Acceptance criteria from the brief, and where each is covered:
 - Two disjoint tasks progress concurrently within budget; overlapping tasks wait — `scheduling.test.ts`, visible in the demo.
 - A restarted service recovers without duplicate execution or publication — `recovery.test.ts`.
 - Review results bind to the actual commit; a new push invalidates them — `pipeline.test.ts`, `reconcile.test.ts`.
-- No direct commits to protected branches and no merge — the port has no merge operation; gate tests in `packages/policy`.
+- No direct commits to protected branches, and no merge unless `publishing.autoMerge` is turned on (added after the first report; off by default) — gate tests in `packages/policy`.
 - Desktop and mobile read the same snapshot and change feed through one shared client — `packages/api-client` tests; desktop checked live, mobile by tests only.
 - A user can explore with no credentials — demo mode.
 

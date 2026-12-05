@@ -5,7 +5,6 @@ import { z } from 'zod';
  * The policy engine and the publication gate assert these on every mutation.
  */
 export const HARD_RULES = {
-  autoMerge: false,
   pushToProtectedBranch: false,
   forcePush: false,
   writeToContributorBranch: false,
@@ -107,7 +106,11 @@ export const Policy = z.object({
     .object({
       commitFormat: z.string().default('{type}: {summary} (#{issue})').describe('Commit message template.'),
       prTitle: z.string().default('{summary} (#{issue})').describe('Draft PR title template.'),
-      prBodyTemplate: z.string().default('Closes #{issue}\n\n{summary}\n\n## Validation\n{validation}\n\n## Review\n{review}\n\n_Opened as a draft by CraftOps. A human must review and merge._').describe('Draft PR body template.'),
+      prBodyTemplate: z.string().default('Closes #{issue}\n\n{summary}\n\n## Validation\n{validation}\n\n## Review\n{review}\n\n_Opened as a draft by CraftOps after validation and an independent review._').describe('Draft PR body template.'),
+      autoMerge: z
+        .boolean()
+        .default(false)
+        .describe('Merge CraftOps’s own pull request by itself once the independent review approved that exact commit and the required checks passed. Off = a human merges. A contributor’s pull request is never merged.'),
       postReviewComments: z.boolean().default(false).describe('Post review feedback on contributor PRs as a single comment. Off = feedback stays in CraftOps.'),
     })
     .prefault({}),

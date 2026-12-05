@@ -162,7 +162,7 @@ export const Setup = memo(function Setup() {
           <Limits />
           <Section title="5. Start">
             <div className="flex flex-col gap-3 border-y border-line py-3">
-              <p>Starting lets agents pick up eligible work in enabled repositories, within the budgets above. Draft pull requests are only ever merged by a human, on GitHub.</p>
+              <p>Starting lets agents pick up eligible work in enabled repositories, within the budgets above. Draft pull requests are merged by a human, on GitHub, unless you turn on merging in Rules.</p>
               <div className="flex flex-wrap items-center gap-2">
                 <Button variant="primary" size="md" pending={action.pending === 'start'} disabled={!!action.pending} disabledReason={gate ?? notReady} onClick={() => finish(true)}>
                   Start automation
