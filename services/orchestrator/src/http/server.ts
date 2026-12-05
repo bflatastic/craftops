@@ -1,3 +1,4 @@
+import { createReadStream } from 'node:fs';
 import { join } from 'node:path';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
@@ -7,6 +8,7 @@ import { z } from 'zod';
 import {
   API_PREFIX,
   BulkTaskAction,
+  CHAT_IMAGE,
   DeviceRole,
   EventQuery,
   PairRequest,
@@ -16,6 +18,7 @@ import {
   RepoPatch,
   ROLE_RANK,
   ROUTES,
+  SendMessage,
   TaskAction,
   type ActionResult,
   type Actor,
@@ -119,6 +122,11 @@ const UsageQuery = z.object({ days: z.coerce.number().int().min(1).max(366).defa
 const RepoQuery = z.object({ repoId: z.string().optional() });
 const PairingCodeBody = z.object({ role: DeviceRole });
 type Id = { Params: { id: string } };
+type MessageId = { Params: { id: string; messageId: string } };
+/** one message with its files as base64 inside JSON (CHAT_LIMITS.bytes grows by a third), plus the text */
+const CHAT_BODY_LIMIT = 36 * 1024 * 1024;
+const MESSAGE_ROUTE = decodeURIComponent(ROUTES.taskMessage(':id', ':messageId'));
+/** the only types shown in place; every other file is a download, whatever it says it is */
 
 /** The whole client-facing surface: REST under API_PREFIX, the realtime socket, and push. Holds no state beyond devices. */
 export function createServer(core: Core, opts: ServerOptions): FastifyInstance {
@@ -239,6 +247,19 @@ export function createServer(core: Core, opts: ServerOptions): FastifyInstance {
             return { taskId, ok: false, error: 'Internal server error' };
           }
         });
+      });
+
+      api.post<Id>(pattern(ROUTES.taskMessages), { ...operator, bodyLimit: CHAT_BODY_LIMIT }, (req) => core.sendMessage(req.params.id, parse(SendMessage, req.body), actorOf(req), deviceOf(req).name));
+      api.post<Id>(pattern(ROUTES.taskMessagesNow), operator, (req) => core.sendQueuedNow(req.params.id, actorOf(req)));
+      api.delete<MessageId>(MESSAGE_ROUTE, operator, (req) => core.removeMessage(req.params.id, req.params.messageId));
+      api.get<{ Params: MessageId['Params'] & { index: string } }>(`${MESSAGE_ROUTE}/attachments/:index`, (req, reply) => {
+        const file = found(core.attachment(req.params.id, req.params.messageId, Number(req.params.index)), 'Attachment');
+        const inline = CHAT_IMAGE.test(file.mime);
+        return reply
+          .header('content-type', inline ? file.mime : 'application/octet-stream')
+          .header('content-disposition', `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(file.name)}`)
+          .header('x-content-type-options', 'nosniff')
+          .send(createReadStream(file.path));
       });
 
       api.post(ROUTES.serverPause, operator, (req) => core.setPaused(true, parse(PauseBody, req.body).reason?.trim() || null, actorOf(req)));

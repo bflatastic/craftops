@@ -76,4 +76,12 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX tasks_state ON tasks (state);
   CREATE INDEX tasks_item ON tasks (repo_id, kind, number);
   `,
+  // the chat with a task: operator messages and what the agents answered
+  `
+  CREATE TABLE messages (
+    id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), role TEXT NOT NULL, agent TEXT, author TEXT NOT NULL, "text" TEXT NOT NULL,
+    attachments TEXT NOT NULL, status TEXT NOT NULL, run_id TEXT, created_at TEXT NOT NULL
+  );
+  CREATE INDEX messages_task ON messages (task_id);
+  `,
 ];

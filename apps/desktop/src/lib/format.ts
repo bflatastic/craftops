@@ -11,6 +11,7 @@ export const formatTokens = (n: number) => compact.format(n);
 export const formatClock = (ms: number) => timeOfDay.format(ms);
 export const formatDateTime = (iso: string) => dateTime.format(new Date(iso));
 export const formatPercent = (fraction: number) => `${Math.round(fraction * 100)}%`;
+export const formatBytes = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 export const shortSha = (sha: string | null) => (sha ? sha.slice(0, 7) : '—');
 
 export function formatDuration(ms: number): string {

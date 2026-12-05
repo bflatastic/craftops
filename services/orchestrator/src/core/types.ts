@@ -4,6 +4,7 @@ import type {
   Actor,
   AgentAdapter,
   Change,
+  ChatAttachment,
   EventQuery,
   GitHubEvent,
   GitHubPort,
@@ -13,6 +14,7 @@ import type {
   Provider,
   Repo,
   RepoPatch,
+  SendMessageBody,
   ServerStatus,
   SetupHealth,
   Snapshot,
@@ -49,6 +51,8 @@ export interface CoreOptions {
   startPaused?: boolean;
   /** literal credentials of this process (provider keys, webhook secret): masked in everything stored, streamed or published */
   secrets?: string[];
+  /** where files attached to chat messages are kept; default: `attachments` next to the database (a temporary folder for ':memory:') */
+  attachmentsDir?: string;
 }
 
 export interface ChangeBatch {
@@ -71,6 +75,17 @@ export interface Core {
   taskDetail(id: string): TaskDetail | null;
   /** Never throws for an illegal action: returns ok=false with a plain-language error. */
   taskAction(id: string, action: TaskAction, actor: Actor): ActionResult;
+  /**
+   * Adds an operator's message to a task's chat. The implementer reads it when the run in progress has ended, or at once
+   * with `now`, which stops that run. A refused message returns ok=false with the reason in plain words.
+   */
+  sendMessage(id: string, input: SendMessageBody, actor: Actor, author: string): Promise<ActionResult>;
+  /** Stops the run in progress so the messages that wait are read at once. */
+  sendQueuedNow(id: string, actor: Actor): ActionResult;
+  /** Takes back a message no agent has started to read. */
+  removeMessage(id: string, messageId: string): ActionResult;
+  /** A file attached to a message, with its place on disk; null when there is none. */
+  attachment(id: string, messageId: string, index: number): (ChatAttachment & { path: string }) | null;
   /** Global pause/kill switch: stops new dispatch and cancels running runs, keeping their tasks in place. */
   setPaused(paused: boolean, reason: string | null, actor: Actor): ServerStatus;
 

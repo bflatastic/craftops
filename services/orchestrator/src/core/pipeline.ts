@@ -4,7 +4,9 @@ import { branchNameFor, checkPublication, matchesAny, renderTemplate } from '@cr
 import { scopesOverlap } from '@craftops/scheduler';
 import { RunFailure, errorText } from './engine';
 import type { Ctx, StageContext } from './engine';
+import { attachmentDir, attachmentPath } from './chat';
 import { SYSTEM_PROMPT, commitSubject, implementPrompt, publishable, reviewComment, reviewPrompt, triagePrompt, validationSummary } from './prompts';
+import type { OperatorMessage } from './prompts';
 import type { EventInput, TaskPatch, TransitionInput } from './store';
 
 type AiRole = AgentRunRequest['role'];
@@ -12,7 +14,7 @@ export type RoleOutput = { triage: TriageOutput; implement: ImplementOutput; rev
 
 /** Run-lifecycle helpers owned by the engine. */
 export interface Runtime {
-  agent<R extends AiRole>(stage: StageContext, role: R, input: Pick<AgentRunRequest, 'cwd' | 'readOnly' | 'system' | 'prompt' | 'resumeSession'>): Promise<{ output: RoleOutput[R]; result: AgentRunResult }>;
+  agent<R extends AiRole>(stage: StageContext, role: R, input: Pick<AgentRunRequest, 'cwd' | 'readOnly' | 'system' | 'prompt' | 'resumeSession' | 'readDirs'>): Promise<{ output: RoleOutput[R]; result: AgentRunResult }>;
   complete(run: Run, patch: Partial<Run>, apply: (task: Task) => void, result?: AgentRunResult | null): boolean;
   step<R>(run: Run, fn: () => R): R;
   revise(task: Task, reason: string, exhausted: string, input?: TransitionInput): void;
@@ -28,6 +30,7 @@ type CiStatus = Pick<CiCheck, 'name' | 'status' | 'required'>;
 const GITHUB = { kind: 'github', id: 'github' } as const;
 const REVIEW_MARKER = 'craftops-review';
 const short = (sha: string) => sha.slice(0, 7);
+const VERDICT_WORDS = { approve: 'Approved.', request_changes: 'Changes requested.', needs_human: 'This needs a person.' } as const;
 const firstLine = (text: string) => (text.split(/\r?\n/, 1)[0] ?? '').trim().slice(0, 72);
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -91,6 +94,18 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     if (!item) throw new RunFailure('provider_error', `#${task.number} was not found on GitHub`);
     return item;
   };
+  /* ───── chat ───── */
+
+  /** The operator's messages for a prompt, with the files attached to them. `runId` is the run that has to answer the ones it took. */
+  const operatorMessages = (taskId: string, runId: string | null = null): OperatorMessage[] =>
+    store.chat.of(taskId).filter((m) => m.role === 'user').map((m) => ({ text: m.text, fresh: runId !== null && m.status === 'queued' && m.runId === runId, files: m.attachments.map((_, index) => attachmentPath(ctx.attachmentsDir, m, index)) }));
+  /** the folder holding those files, when there are any */
+  const readDirs = (taskId: string): string[] => (store.chat.of(taskId).some((m) => m.attachments.length) ? [attachmentDir(ctx.attachmentsDir, taskId)] : []);
+  /** What an agent reports at the end of its run joins the task's chat. Called inside the run's final write. */
+  const agentSays = (run: Run, text: string | null | undefined) => {
+    if (text?.trim()) store.chat.add({ taskId: run.taskId, role: 'agent', agent: run.role, author: run.provider, text: text.trim(), attachments: [], status: 'delivered', runId: run.id });
+  };
+
   /** A commit CraftOps did not write (a contributor's PR, or someone's push to the bot branch): looked at, never executed on the host, never changed. */
   const inspecting = (task: Task) => task.kind === 'pr_review' || rt.foreignHead(task);
   /** the pull request whose head is the task's commit, when someone else can move it */
@@ -178,11 +193,14 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const item = await itemOf(task, repo);
     const { output, result } = await rt.agent(stage, 'triage', {
       cwd: null, readOnly: true, system: SYSTEM_PROMPT.triage, resumeSession: null,
-      prompt: triagePrompt(item, repo, siblings().filter((t) => canTransition(t.state, 'cancelled'))),
+      prompt: triagePrompt(item, repo, siblings().filter((t) => canTransition(t.state, 'cancelled')), operatorMessages(task.id)),
     });
 
     rt.complete(run, {}, (current) => {
-      if (!output.eligible) return void store.transition(task.id, 'blocked', { runId: run.id, reason: `Triage: ${firstLine(output.ineligibleReason ?? '') || 'not suitable for automation'}` });
+      if (!output.eligible) {
+        agentSays(run, output.ineligibleReason ?? 'This is not something I can do by myself.');
+        return void store.transition(task.id, 'blocked', { runId: run.id, reason: `Triage: ${firstLine(output.ineligibleReason ?? '') || 'not suitable for automation'}` });
+      }
       const others = siblings();
       // a duplicate or dependency the service does not track is a guess, not a fact
       if (output.duplicateOf !== null && others.some((t) => t.number === output.duplicateOf)) {
@@ -216,39 +234,59 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const findings = task.reviewedSha === task.headSha && task.reviewVerdict === 'request_changes' ? store.findingsOf(task.id).filter((f) => f.status === 'open') : [];
     const hasWork = task.headSha !== null && ws.headSha === task.headSha && ws.headSha !== ws.baseSha;
     // work that is already committed and has nothing to fix (parked for a scope lock, crash, re-queue) is not redone; someone else's commit is never built on
-    const needsAgent = !foreign && (run.stage === 'revising' || !hasWork || failedChecks.length > 0 || findings.length > 0);
+    // operator messages waiting for an answer. Someone else's commit is never built on, so there they keep waiting.
+    const asked = foreign ? 0 : store.chat.queued(task.id).length;
+    const needsAgent = !foreign && (run.stage === 'revising' || !hasWork || failedChecks.length > 0 || findings.length > 0 || asked > 0);
 
     rt.step(run, () => {
       const patch: TaskPatch = { branch: ws.branch, baseRef: repo.defaultBranch, baseSha: ws.baseSha };
       if (store.mustTask(task.id).state === 'planning') store.transition(task.id, 'implementing', { runId: run.id, patch });
       else store.updateTask(task.id, patch);
+      if (asked) store.chat.take(task.id, run.id);
     });
+    /** The run's messages leave the queue and its answer joins the chat, in the run's final write. */
+    const say = (text: string | null | undefined) => {
+      store.chat.answered(task.id, run.id);
+      agentSays(run, text);
+    };
 
     let output: ImplementOutput | null = null;
     let result: AgentRunResult | null = null;
     if (needsAgent) {
       const item = await itemOf(task, repo);
       ({ output, result } = await rt.agent(stage, 'implement', {
-        cwd: ws.path, readOnly: false, system: SYSTEM_PROMPT.implement(ctx.workflowMd()), prompt: implementPrompt({ item, repo, task, findings, failedChecks }),
-        resumeSession: store.runsOf(task.id).find((r) => r.role === 'implement' && r.sessionRef)?.sessionRef ?? null,
+        cwd: ws.path, readOnly: false, system: SYSTEM_PROMPT.implement(ctx.workflowMd()), prompt: implementPrompt({ item, repo, task, findings, failedChecks, operator: operatorMessages(task.id, run.id) }),
+        resumeSession: store.runsOf(task.id).find((r) => r.role === 'implement' && r.sessionRef)?.sessionRef ?? null, readDirs: readDirs(task.id),
       }));
-      if (output.needsHuman) {
-        const reason = `The agent stopped and asks for a human: ${firstLine(output.needsHuman)}`;
-        return void rt.complete(run, {}, () => void store.transition(task.id, 'blocked', { runId: run.id, reason }), result);
+      const question = output.needsHuman;
+      if (question) {
+        const reason = `The agent stopped and asks for a human: ${firstLine(question)}`;
+        return void rt.complete(run, {}, () => {
+          say(question);
+          store.transition(task.id, 'blocked', { runId: run.id, reason });
+        }, result);
       }
       await workspace.commitAll(ws.path, renderTemplate(policy.publishing.commitFormat, { type: output.commitType, summary: commitSubject(output.summary), issue: String(task.number) }));
     }
     const head = await workspace.headSha(ws.path);
     const diff = await workspace.diff(ws.path, ws.baseSha);
-    if (!diff.files.length || (needsAgent && head === ws.headSha)) {
-      const reason = `${run.stage === 'revising' ? 'The revision' : 'The agent'} produced no changes — needs human review`;
-      return void rt.complete(run, {}, () => void store.transition(task.id, 'blocked', { runId: run.id, reason }), result);
+    const answer = output?.reply ?? output?.summary;
+    // a question was answered and nothing was open to fix: the commit and its evidence stand, and the task goes on from them
+    const onlyAnswered = asked > 0 && run.stage !== 'revising' && !failedChecks.length && !findings.length;
+    if (!diff.files.length || (needsAgent && head === ws.headSha && !onlyAnswered)) {
+      const reason = asked && !diff.files.length ? 'The agent answered without changing anything — write in the chat to continue' : `${run.stage === 'revising' ? 'The revision' : 'The agent'} produced no changes — needs human review`;
+      return void rt.complete(run, {}, () => {
+        say(answer);
+        store.transition(task.id, 'blocked', { runId: run.id, reason });
+      }, result);
     }
 
     rt.complete(run, { sha: head }, (current) => {
+      say(answer);
       store.setArtifact(task.id, { diff: rt.redact(diff.patch), changedFiles: diff.files });
       const paths = diff.files.map((f) => f.path);
-      const patch: TaskPatch = { headSha: head, baseSha: ws.baseSha, ...(output && { plan: `${output.summary}\n\n${output.plan}`.trim() }) };
+      // the plan describes the commit: an answer that changed nothing leaves it as it is
+      const patch: TaskPatch = { headSha: head, baseSha: ws.baseSha, ...(output && head !== task.headSha && { plan: `${output.summary}\n\n${output.plan}`.trim() }) };
       const restricted = paths.filter((p) => matchesAny(p, policy.paths.restricted));
       if (restricted.length) {
         return void store.transition(task.id, 'blocked', { runId: run.id, patch, reason: `Change touches restricted path ${restricted.join(', ')} — needs human review` });
@@ -326,7 +364,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const diff = isPr ? await github.getPullRequestDiff(repo, task.number) : (await workspace.diff(ws.path, ws.baseSha)).patch;
     const item = await itemOf(task, repo);
     const checks = store.checksOf(task.id).filter((c) => c.sha === head);
-    const { output, result } = await rt.agent(stage, 'review', { cwd: ws.path, readOnly: true, system: SYSTEM_PROMPT.review, prompt: reviewPrompt({ item, repo, sha: head, diff, checks }), resumeSession: null });
+    const { output, result } = await rt.agent(stage, 'review', { cwd: ws.path, readOnly: true, system: SYSTEM_PROMPT.review, prompt: reviewPrompt({ item, repo, sha: head, diff, checks, operator: operatorMessages(task.id) }), resumeSession: null, readDirs: readDirs(task.id) });
 
     const pr = watchedPr(task);
     const current = pr === null ? await workspace.headSha(ws.path) : ((await github.getWorkItem(repo, pr))?.pr?.headSha ?? null);
@@ -337,6 +375,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const verdict = output.verdict === 'approve' && output.findings.some((f) => f.severity === 'blocking') ? 'request_changes' : output.verdict;
     const applied = rt.complete(run, { sha: head }, (fresh) => {
       const findings = store.setFindings(task.id, run.id, head, output.findings);
+      agentSays(run, `${VERDICT_WORDS[verdict]} ${output.summary}`);
       const patch: TaskPatch = { reviewedSha: head, reviewVerdict: verdict };
       const input: TransitionInput = { runId: run.id, patch, data: { sha: head, findingIds: findings.map((f) => f.id) } };
       store.event({ type: 'review.recorded', repoId: repo.id, taskId: task.id, runId: run.id, actor: { kind: 'agent', id: run.provider }, message: `Review of ${short(head)}: ${verdict.replace('_', ' ')}`, data: { sha: head, verdict, summary: output.summary, findings: findings.length } });

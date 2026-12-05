@@ -6,7 +6,7 @@ With no GitHub App configured, live mode uses the account the GitHub CLI is sign
 
 What this means:
 
-- **CraftOps acts as you.** Its draft pull requests and comments are authored by your account. If a branch rule requires an approving review, GitHub does not let you approve your own pull request, so someone else has to.
+- **CraftOps acts as you.** Its commits, pull requests and comments are authored by your account. Commits carry your GitHub name and your GitHub no-reply address, so no private email ends up in them. If a branch rule requires an approving review, GitHub does not let you approve your own pull request, so someone else has to.
 - **GitHub no longer fences it in.** Your sign-in can reach every repository you can, and push any branch you can. Only CraftOps's own rules keep it to enabled repositories, `craftops/*` branches and draft pull requests. It merges nothing unless you turn on `publishing.autoMerge`, and then only its own reviewed pull requests.
 - **No webhooks.** CraftOps checks GitHub on a timer instead, so changes are picked up a little later.
 - CraftOps tells its own pull requests apart from ones you opened by hand by their `craftops/` branch, since both carry your login.

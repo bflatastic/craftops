@@ -18,14 +18,15 @@
         "minWidth": 1024,
         "minHeight": 640,
         "visible": false,
-        "zoomHotkeysEnabled": true
+        "zoomHotkeysEnabled": true,
+        "dragDropEnabled": false
       }
     ],
     "security": {
       "csp": {
         "default-src": "'self'",
         "connect-src": "'self' ipc: http://ipc.localhost http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https: wss:",
-        "img-src": "'self' data:",
+        "img-src": "'self' data: blob:",
         "style-src": "'self' 'unsafe-inline'"
       },
       "dangerousDisableAssetCspModification": [

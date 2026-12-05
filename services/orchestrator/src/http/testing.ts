@@ -42,6 +42,8 @@ export interface StubCore extends Core {
   audits: Array<Parameters<Core['audit']>[0]>;
   pauseCalls: Array<{ paused: boolean; reason: string | null; actorId: string }>;
   backupDirs: string[];
+  /** messages handed to `sendMessage` */
+  sent: Array<{ taskId: string; author: string; text: string; now: boolean; files: string[] }>;
   listenerCount(): number;
   emit(changes: Change[]): void;
   emitLog(taskId: string, runId: string, lines: string[]): void;
@@ -65,6 +67,7 @@ export function createStubCore(): StubCore {
     audits: [],
     pauseCalls: [],
     backupDirs: [],
+    sent: [],
     listenerCount: () => changeListeners.size + logListeners.size,
 
     emit(changes) {
@@ -77,7 +80,14 @@ export function createStubCore(): StubCore {
     },
 
     snapshot: (): Snapshot => ({ seq: stub.seq, server: { ...server }, repos: [repo], tasks: [task], runs: [], usage: stub.usageSummary, recentEvents: [] }),
-    taskDetail: (id) => (id === task.id ? { task, timeline: [], runs: [], checks: [], findings: [], changedFiles: [], diff: null, logTail: [], blockedByTaskIds: [], reviewStale: false } : null),
+    taskDetail: (id) => (id === task.id ? { task, timeline: [], runs: [], checks: [], findings: [], changedFiles: [], diff: null, logTail: [], blockedByTaskIds: [], reviewStale: false, messages: [], chatClosed: null } : null),
+    sendMessage: async (id, input, _actor, author) => {
+      stub.sent.push({ taskId: id, author, text: input.text, now: input.now, files: input.attachments.map((file) => file.name) });
+      return { taskId: id, ok: id === task.id, error: id === task.id ? null : 'Task not found' };
+    },
+    sendQueuedNow: (id) => ({ taskId: id, ok: true, error: null }),
+    removeMessage: (id) => ({ taskId: id, ok: true, error: null }),
+    attachment: () => null,
     taskAction: (id, action) => (id === task.id ? { taskId: id, ok: true, error: null } : { taskId: id, ok: false, error: `Cannot ${action.action}: unknown task` }),
     setPaused(paused, reason, actor) {
       stub.pauseCalls.push({ paused, reason, actorId: actor.id });

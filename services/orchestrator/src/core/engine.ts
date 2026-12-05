@@ -21,6 +21,8 @@ export interface Ctx {
   workflowMd: () => string;
   paused: () => boolean;
   spend: () => { todayUsd: number; monthUsd: number };
+  /** where files attached to chat messages are kept */
+  attachmentsDir: string;
 }
 
 type AiRole = AgentRunRequest['role'];
@@ -220,10 +222,10 @@ export function createEngine(ctx: Ctx) {
       const current = store.run(run.id);
       if (current && result) {
         const extra = combine(result.usage, current.usage, (now, booked) => Math.max(0, now - booked));
-        if (hasUsage(extra)) {
-          store.saveRun({ ...current, usage: combine(result.usage, current.usage, Math.max) });
-          charge(run.taskId, extra);
-        }
+        // the session of a stopped run is kept: the next run of the task resumes it (an operator's "send now" stops a run on purpose)
+        const sessionRef = current.sessionRef ?? result.sessionRef;
+        if (hasUsage(extra) || sessionRef !== current.sessionRef) store.saveRun({ ...current, sessionRef, usage: combine(result.usage, current.usage, Math.max) });
+        if (hasUsage(extra)) charge(run.taskId, extra);
       }
       if (!live.get(run.id)?.cancelled) {
         store.event({ type: 'run.discarded', level: 'warn', repoId: run.repoId, taskId: run.taskId, runId: run.id, message: `Late result from a superseded ${run.role} run was discarded`, data: { fencingToken: run.fencingToken } });
@@ -399,7 +401,7 @@ export function createEngine(ctx: Ctx) {
   async function agent<R extends AiRole>(
     { run, signal, log: emit }: StageContext,
     role: R,
-    input: Pick<AgentRunRequest, 'cwd' | 'readOnly' | 'system' | 'prompt' | 'resumeSession'>,
+    input: Pick<AgentRunRequest, 'cwd' | 'readOnly' | 'system' | 'prompt' | 'resumeSession' | 'readDirs'>,
   ): Promise<{ output: RoleOutput[R]; result: AgentRunResult }> {
     const adapter = ports.adapters[run.provider];
     if (!adapter) throw new RunFailure('auth', `No ${run.provider} adapter is configured`);
@@ -517,6 +519,9 @@ export function createEngine(ctx: Ctx) {
 
   return {
     schedule, idle, recover, cancelRuns, occupied,
+    foreignHead,
+    /** inside a control-plane step that has no run row (publishing, merging) */
+    isBusy: (taskId: string) => busy.has(taskId),
     settleCi: pipeline.settleCi,
     markReady: pipeline.markReady,
     autoMerge: pipeline.autoMerge,

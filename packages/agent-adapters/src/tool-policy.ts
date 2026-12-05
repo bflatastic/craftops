@@ -9,6 +9,7 @@ const ALLOW: ToolDecision = { allow: true };
 const deny = (reason: string): ToolDecision => ({ allow: false, reason });
 
 const FILE_TOOLS = new Set(['Read', 'Grep', 'Glob', 'Edit', 'Write']);
+const READING_TOOLS = new Set(['Read', 'Grep', 'Glob']);
 /** input fields of the file tools that name a path or a path pattern */
 const PATH_FIELDS = ['file_path', 'path', 'glob'];
 
@@ -80,8 +81,12 @@ function checkCommand(command: string, cwd: string): ToolDecision {
   return ALLOW;
 }
 
-/** Decides whether an agent tool call may run in the workspace `cwd`: unknown tools are denied, file tools stay inside `cwd` and never write a `.git` entry, Bash passes the deny rules. */
-export function checkToolUse(tool: string, input: unknown, cwd: string): ToolDecision {
+/**
+ * Decides whether an agent tool call may run in the workspace `cwd`: unknown tools are denied, file tools stay inside `cwd`
+ * and never write a `.git` entry, Bash passes the deny rules. `readDirs` are folders outside it that the reading tools may
+ * also open (files an operator attached); nothing is ever written there, and Bash stays inside the workspace.
+ */
+export function checkToolUse(tool: string, input: unknown, cwd: string, readDirs: readonly string[] = []): ToolDecision {
   const fields = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
   // the SDK's own tool for delivering the final structured answer
   if (tool === 'StructuredOutput') return ALLOW;
@@ -90,7 +95,9 @@ export function checkToolUse(tool: string, input: unknown, cwd: string): ToolDec
   for (const field of tool === 'Glob' ? [...PATH_FIELDS, 'pattern'] : PATH_FIELDS) {
     const value = fields[field];
     if (value === undefined) continue;
-    if (typeof value !== 'string' || HOME_REFERENCE.test(value) || escapes(cwd, value)) return deny(`${tool} may only use paths inside the workspace (${field}).`);
+    if (typeof value !== 'string' || HOME_REFERENCE.test(value)) return deny(`${tool} may only use paths inside the workspace (${field}).`);
+    const readable = READING_TOOLS.has(tool) && readDirs.some((dir) => !escapes(dir, value));
+    if (escapes(cwd, value) && !readable) return deny(`${tool} may only use paths inside the workspace (${field}).`);
     if ((tool === 'Write' || tool === 'Edit') && DOT_GIT.test(value)) return deny(DOT_GIT_DENIED);
   }
   return ALLOW;

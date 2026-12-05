@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { SQLInputValue, SQLOutputValue, StatementSync } from 'node:sqlite';
 import { canTransition, isTerminal } from '@craftops/contracts';
-import type { ActivityEvent, Actor, Change, ChangedFile, Check, EventQuery, Finding, PolicyVersion, Repo, Run, ScopeLock, Task, TaskState } from '@craftops/contracts';
+import type { ActivityEvent, Actor, Change, ChangedFile, ChatMessage, Check, EventQuery, Finding, PolicyVersion, Repo, Run, ScopeLock, Task, TaskState } from '@craftops/contracts';
 import { tx } from '../db';
 import type { Db } from '../db';
 import type { ChangeBatch } from './types';
@@ -54,6 +54,7 @@ const T = {
   checks: table<Check>('checks', { id: 'v', taskId: 'v', sha: 'v', name: 'v', source: 'v', required: 'bool', status: 'v', command: 'v', durationMs: 'v', outputTail: 'v', url: 'v', finishedAt: 'v' }),
   findings: table<Finding>('findings', { id: 'v', taskId: 'v', runId: 'v', sha: 'v', severity: 'v', file: 'v', line: 'v', title: 'v', rationale: 'v', suggestion: 'v', status: 'v' }),
   // seq is NULL on insert, so SQLite assigns the next one
+  messages: table<ChatMessage>('messages', { id: 'v', taskId: 'v', role: 'v', agent: 'v', author: 'v', text: 'v', attachments: 'json', status: 'v', runId: 'v', createdAt: 'v' }),
   events: table<Omit<ActivityEvent, 'seq'> & { seq: number | null }>('events', { seq: 'v', id: 'v', ts: 'v', type: 'v', level: 'v', repoId: 'v', taskId: 'v', runId: 'v', actor: 'json', message: 'v', data: 'json', correlationId: 'v' }, 'seq'),
 };
 
@@ -88,8 +89,9 @@ export interface TransitionInput {
  * item_closed: the tracked issue or PR was seen closed (so seeing it open again is a reopen).
  * covered_by: number of the maintainer PR this task was set aside for.
  * foreign_head: a commit on the bot's branch that CraftOps did not make; it is inspected read-only, never built on.
+ * chat_taken: id of the newest operator message the task was already sent back to the implementer for.
  */
-export type TaskNote = 'item_closed' | 'covered_by' | 'foreign_head' | 'marked_ready' | 'merge_refused';
+export type TaskNote = 'item_closed' | 'covered_by' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken';
 
 export type Store = ReturnType<typeof createStore>;
 
@@ -242,6 +244,42 @@ export function createStore(db: Db, now: () => number) {
     });
   }
 
+  /* ───── chat ───── */
+  /** Clients refetch a task's detail when its version moves, so every chat write moves it. */
+  const touch = (taskId: string) => void saveTask(mustTask(taskId));
+  const chat = {
+    of: (taskId: string): ChatMessage[] => select(T.messages, 'WHERE task_id = ? ORDER BY rowid', taskId),
+    /** operator messages no run has answered yet, oldest first */
+    queued: (taskId: string): ChatMessage[] => select(T.messages, "WHERE task_id = ? AND status = 'queued' ORDER BY rowid", taskId),
+    /** ids of the tasks that have one */
+    waiting: (): string[] => (sql("SELECT DISTINCT task_id FROM messages WHERE status = 'queued'").all() as Array<{ task_id: string }>).map((row) => row.task_id),
+    add: (input: Omit<ChatMessage, 'id' | 'createdAt'> & { id?: string }): ChatMessage =>
+      write(() => {
+        const message: ChatMessage = { id: randomUUID(), createdAt: iso(), ...input };
+        put(T.messages, message);
+        touch(message.taskId);
+        return message;
+      }),
+    /** `runId` reads everything queued now. The messages stay queued until it answers: a run that fails leaves them for the next. */
+    take: (taskId: string, runId: string) =>
+      write(() => {
+        if (sql("UPDATE messages SET run_id = ? WHERE task_id = ? AND status = 'queued'").run(runId, taskId).changes) touch(taskId);
+      }),
+    answered: (taskId: string, runId: string) =>
+      write(() => {
+        if (sql("UPDATE messages SET status = 'delivered' WHERE task_id = ? AND run_id = ? AND status = 'queued'").run(taskId, runId).changes) touch(taskId);
+      }),
+    /** Takes a queued message back. Null when there is no such message. */
+    remove: (taskId: string, id: string): ChatMessage | null =>
+      write(() => {
+        const message = first(T.messages, "WHERE id = ? AND task_id = ? AND status = 'queued'", id, taskId);
+        if (!message) return null;
+        sql('DELETE FROM messages WHERE id = ?').run(id);
+        touch(taskId);
+        return message;
+      }),
+  };
+
   /* ───── runs ───── */
   function saveRun(run: Run): Run {
     put(T.runs, run);
@@ -383,7 +421,7 @@ export function createStore(db: Db, now: () => number) {
     locks, lock,
     checksOf: (taskId: string): Check[] => select(T.checks, 'WHERE task_id = ? ORDER BY rowid', taskId),
     findingsOf: (taskId: string): Finding[] => select(T.findings, 'WHERE task_id = ? ORDER BY rowid', taskId),
-    setChecks, setFindings, artifact, setArtifact,
+    setChecks, setFindings, artifact, setArtifact, chat,
     publications, backoffs, policies,
 
     /** false when this delivery was already recorded */

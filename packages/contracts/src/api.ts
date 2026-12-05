@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ActivityEvent, ChangedFile, Check, Finding, Priority, Repo, Run, Task } from './task';
+import { ActivityEvent, CHAT_LIMITS, ChangedFile, ChatMessage, Check, Finding, Priority, Repo, Run, Task } from './task';
 import { PolicyIssue, PolicyVersion } from './policy';
 
 export const DEFAULT_PORT = 7420;
@@ -76,8 +76,25 @@ export const TaskDetail = z.object({
   blockedByTaskIds: z.array(z.string()),
   /** true when reviewedSha/validatedSha no longer match headSha */
   reviewStale: z.boolean(),
+  /** the chat with this task, oldest first */
+  messages: z.array(ChatMessage),
+  /** why this task takes no messages, in plain words; null when it does */
+  chatClosed: z.string().nullable(),
 });
 export type TaskDetail = z.infer<typeof TaskDetail>;
+
+/** A message to the agent working on a task. `now` stops the run in progress so the message is read at once; otherwise it waits for the run to end. */
+export const SendMessage = z
+  .object({
+    text: z.string().max(CHAT_LIMITS.textChars).default(''),
+    now: z.boolean().default(false),
+    /** `data` is the file, base64 */
+    attachments: z.array(z.object({ name: z.string().min(1).max(200), mime: z.string().max(100).default(''), data: z.string() })).max(CHAT_LIMITS.files).default([]),
+  })
+  .refine((message) => message.text.trim() !== '' || message.attachments.length > 0, 'A message needs text or an attachment');
+export type SendMessage = z.input<typeof SendMessage>;
+/** as the server sees it, defaults filled in */
+export type SendMessageBody = z.infer<typeof SendMessage>;
 
 export const TaskAction = z.discriminatedUnion('action', [
   z.object({ action: z.literal('pause') }),
@@ -219,6 +236,10 @@ export type ServerMessage = z.infer<typeof ServerMessage>;
  *  GET    /tasks/:id                   → TaskDetail
  *  POST   /tasks/:id/actions           operator; TaskAction → ActionResult
  *  POST   /tasks/bulk                  operator; BulkTaskAction → ActionResult[]
+ *  POST   /tasks/:id/messages          operator; SendMessage → ActionResult
+ *  POST   /tasks/:id/messages/now      operator; stop the run in progress so queued messages are read at once → ActionResult
+ *  DELETE /tasks/:id/messages/:messageId   operator; take back a message nobody has read yet → ActionResult
+ *  GET    /tasks/:id/messages/:messageId/attachments/:index   → the file
  *  POST   /server/pause | /server/resume   operator; { reason? } → ServerStatus
  *  GET    /events                      EventQuery → ActivityEvent[] (newest first)
  *  GET    /usage?days=30               → UsageReport
@@ -244,6 +265,10 @@ export const ROUTES = {
   task: (id: string) => `/tasks/${encodeURIComponent(id)}`,
   taskActions: (id: string) => `/tasks/${encodeURIComponent(id)}/actions`,
   tasksBulk: '/tasks/bulk',
+  taskMessages: (id: string) => `/tasks/${encodeURIComponent(id)}/messages`,
+  taskMessagesNow: (id: string) => `/tasks/${encodeURIComponent(id)}/messages/now`,
+  taskMessage: (id: string, messageId: string) => `/tasks/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}`,
+  taskAttachment: (id: string, messageId: string, index: number) => `/tasks/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}/attachments/${index}`,
   serverPause: '/server/pause',
   serverResume: '/server/resume',
   events: '/events',

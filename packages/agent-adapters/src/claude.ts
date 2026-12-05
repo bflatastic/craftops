@@ -75,7 +75,7 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
         const decide = (tool: string, input: unknown): ToolDecision => {
           try {
             if (tool !== 'StructuredOutput' && !tools.includes(tool)) return { allow: false, reason: `The ${tool} tool is not available in this run.` };
-            return checkToolUse(tool, input, run.cwd);
+            return checkToolUse(tool, input, run.cwd, req.readDirs);
           } catch {
             return { allow: false, reason: 'The tool call could not be checked.' };
           }
@@ -84,6 +84,7 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
         const options: Options = {
           abortController: run.controller,
           cwd: run.cwd,
+          additionalDirectories: req.readDirs,
           model: modelOf(req),
           effort: req.reasoningEffort,
           maxTurns: req.limits.maxTurns,

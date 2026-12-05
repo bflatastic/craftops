@@ -40,12 +40,15 @@ export const workItemRefOf = (req: Pick<AgentRunRequest, 'prompt'>): { number: n
 };
 export const workItemNumberOf = (req: Pick<AgentRunRequest, 'prompt'>): number | null => workItemRefOf(req)?.number ?? null;
 
+/** true when the prompt carries operator messages this run has to answer (see the orchestrator's prompts) */
+export const operatorWrote = (req: Pick<AgentRunRequest, 'prompt'>): boolean => req.prompt.includes('[new] ');
+
 export const defaultOutput = (req: AgentRunRequest): TriageOutput | ImplementOutput | ReviewOutput => {
   const n = workItemNumberOf(req);
   if (req.role === 'triage') {
     return { eligible: true, ineligibleReason: null, classification: 'feature', complexity: 'small', scope: [n === null ? '*' : `src/issue-${n}/`], duplicateOf: null, dependsOn: [], summary: 'Small, self-contained change.' };
   }
-  if (req.role === 'implement') return { summary: 'Implement the requested change', plan: 'Edit the module and add a test.', commitType: 'feat', testsChanged: true, needsHuman: null };
+  if (req.role === 'implement') return { summary: 'Implement the requested change', plan: 'Edit the module and add a test.', commitType: 'feat', testsChanged: true, needsHuman: null, reply: operatorWrote(req) ? 'Understood. I made the change you asked for.' : null };
   return { verdict: 'approve', summary: 'The change does what the issue asks and is covered by tests.', findings: [] };
 };
 

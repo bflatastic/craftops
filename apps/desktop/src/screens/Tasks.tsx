@@ -178,7 +178,7 @@ function Toolbar({ view, search, setView, restore, shown, total, doneHidden }: {
       {/* two groups: filters, then view controls. On a narrow list (the minimum window, or beside the detail pane) each takes its own row: two rows, never four */}
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 @max-5xl:basis-full">
         <SearchInput label="Search tasks" value={view.q} onChange={(q) => setView({ q })} className="w-48! @max-4xl:w-36!" />
-        <Select inline label="Repo" value={view.repo} onChange={(repo) => setView({ repo })} options={repoOptions} className="max-w-48" />
+        <Select inline searchable label="Repo" value={view.repo} onChange={(repo) => setView({ repo })} options={repoOptions} className="max-w-48" />
         <Select inline label="Status" value={view.status} onChange={(status) => setView({ status })} options={STATUS_OPTIONS} className="max-w-56" />
         <div className="contents @max-6xl:hidden">{more}</div>
         <div className="hidden @max-6xl:block">

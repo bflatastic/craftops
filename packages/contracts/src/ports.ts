@@ -113,6 +113,8 @@ export const ImplementOutput = z.object({
   testsChanged: z.boolean(),
   /** set when the agent stopped because the task is ambiguous, out of scope or unsafe; the task is parked */
   needsHuman: z.string().nullable(),
+  /** the answer to new operator messages, shown in the task's chat; null when there were none */
+  reply: z.string().nullable(),
 });
 export type ImplementOutput = z.infer<typeof ImplementOutput>;
 
@@ -152,6 +154,8 @@ export interface AgentRunRequest {
   limits: { maxTurns: number; timeoutMs: number; maxCostUsd: number };
   /** resume the implementer's earlier session for a revision */
   resumeSession: string | null;
+  /** folders outside the workspace the agent may read (files an operator attached); never writable */
+  readDirs?: string[];
 }
 
 export type AgentEvent =
