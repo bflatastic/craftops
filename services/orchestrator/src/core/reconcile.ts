@@ -39,8 +39,8 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
    */
   const isOwn = (repo: Repo, item: WorkItem) =>
     github.personal ? item.pr !== null && !item.pr.isFork && isBotBranch(item.pr.headRef, ctx.policy(repo.id)) : login(item.author) === login(bot ?? '');
-  /** the login `checkEligibility` may take as CraftOps itself; none when a person shares it */
-  const ownLogin = () => (github.personal ? undefined : bot);
+  /** CraftOps's login is its own, or the person's it acts as: `checkEligibility` takes the two apart */
+  const eligibility = (repo: Repo, item: WorkItem) => checkEligibility(item, repo, ctx.policy(repo.id), github.personal ? undefined : bot, github.personal ? bot : undefined);
 
   function refuse(repo: Repo, item: WorkItem, reason: string): void {
     const key = `${repo.id}:${item.kind}:${item.number}`;
@@ -52,7 +52,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
   /** `previous` is the finished task of a reopened item: it stays as history and the new task's id is derived from it. */
   function admit(repo: Repo, item: WorkItem, previous?: Task): void {
     const policy = ctx.policy(repo.id);
-    const verdict = checkEligibility(item, repo, policy, ownLogin());
+    const verdict = eligibility(repo, item);
     if (!verdict.eligible) return refuse(repo, item, verdict.reason);
     refused.delete(`${repo.id}:${item.kind}:${item.number}`);
     const kind = item.pr ? 'pr_review' : 'issue';
@@ -95,7 +95,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
    */
   function stillEligible(repo: Repo, task: Task, item: WorkItem): boolean {
     if (task.title !== item.title || !sameLabels(task.labels, item.labels)) store.updateTask(task.id, { title: item.title, labels: item.labels });
-    const verdict = checkEligibility(item, repo, ctx.policy(repo.id), ownLogin());
+    const verdict = eligibility(repo, item);
     if (!verdict.eligible) leave(task, 'blocked', `${INELIGIBLE}${verdict.reason}`);
     else if (task.state === 'blocked' && task.stateReason?.startsWith(INELIGIBLE)) store.transition(task.id, 'queued', { actor: GITHUB, reason: `Eligible again: ${verdict.reason}` });
     return verdict.eligible;

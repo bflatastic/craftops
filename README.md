@@ -37,7 +37,7 @@ discovered → triaged → queued → planning → implementing → validating �
                                                               └── revising ◀─┘  (at most 2 loops by default)
 ```
 
-1. **Discover.** Webhooks plus periodic reconciliation list issues and PRs in repositories you enabled. Issues need a trusted label applied by a maintainer.
+1. **Discover.** Webhooks plus periodic reconciliation list issues and PRs in repositories you enabled. Issues need a trusted label applied by a maintainer. The first switches in Rules choose what it works on: issues, pull requests, or both, and whether your own pull requests are reviewed.
 2. **Schedule.** A pure function decides what may start: slot limits, scope locks (overlapping work waits), dependencies, budgets, provider backoff. Every waiting task says why.
 3. **Implement.** Claude works in an isolated git worktree on a `craftops/…` branch.
 4. **Validate.** Your lint / typecheck / test / build commands run before any review tokens are spent.

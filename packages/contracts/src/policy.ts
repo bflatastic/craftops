@@ -23,6 +23,22 @@ export type RoleModel = z.infer<typeof RoleModel>;
 
 /** Every field has a default so `Policy.parse({})` is the shipped preset. `.describe()` text is shown in the Rules editor. */
 export const Policy = z.object({
+  // first, so the Rules editors open on it: what CraftOps works on is the first thing to decide
+  eligibility: z
+    .object({
+      workflows: z
+        .object({
+          issues: z.boolean().default(true).describe('Work on issues: plan, implement and open a pull request for every issue that carries a trusted label.'),
+          communityPrs: z.boolean().default(true).describe('Review pull requests that people open. With issues also on, CraftOps does both at the same time.'),
+          myPrs: z.boolean().default(true).describe('When reviewing pull requests, also review the ones you opened yourself. Only matters when CraftOps is signed in to GitHub as you.'),
+        })
+        .prefault({}),
+      trustedLabels: z.array(z.string()).default(['craftops']).describe('Issues are only picked up when they carry one of these labels. GitHub lets only people with triage access apply labels.'),
+      blockedLabels: z.array(z.string()).default(['wontfix', 'needs-discussion', 'security']).describe('Work carrying any of these labels is never picked up.'),
+      prioritizeCommunityPrs: z.boolean().default(true).describe('Review contributor pull requests before starting new issue work of the same priority.'),
+      priorityLabels: z.record(z.string(), z.number().int().min(0).max(3)).default({ 'priority: urgent': 0, 'priority: high': 1, 'priority: low': 3 }).describe('Label → priority (0 urgent … 3 low). Unlabelled work is Medium.'),
+    })
+    .prefault({}),
   concurrency: z
     .object({
       global: z.number().int().min(1).max(16).default(2).describe('Maximum AI agents running at once across all repositories, including triage and review.'),
@@ -39,20 +55,6 @@ export const Policy = z.object({
       alertAtFraction: z.number().min(0).max(1).default(0.8).describe('Send a cost alert when spend crosses this fraction of a limit.'),
       perRunMinutes: z.number().min(1).default(30).describe('Hard time limit for a single agent run.'),
       perRunTurns: z.number().int().min(1).default(60).describe('Hard turn limit for a single agent run.'),
-    })
-    .prefault({}),
-  eligibility: z
-    .object({
-      trustedLabels: z.array(z.string()).default(['craftops']).describe('Issues are only picked up when they carry one of these labels. GitHub lets only people with triage access apply labels.'),
-      blockedLabels: z.array(z.string()).default(['wontfix', 'needs-discussion', 'security']).describe('Work carrying any of these labels is never picked up.'),
-      workflows: z
-        .object({
-          issues: z.boolean().default(true).describe('Implement eligible issues.'),
-          communityPrs: z.boolean().default(true).describe('Review pull requests opened by contributors.'),
-        })
-        .prefault({}),
-      prioritizeCommunityPrs: z.boolean().default(true).describe('Review contributor pull requests before starting new issue work of the same priority.'),
-      priorityLabels: z.record(z.string(), z.number().int().min(0).max(3)).default({ 'priority: urgent': 0, 'priority: high': 1, 'priority: low': 3 }).describe('Label → priority (0 urgent … 3 low). Unlabelled work is Medium.'),
     })
     .prefault({}),
   branches: z
