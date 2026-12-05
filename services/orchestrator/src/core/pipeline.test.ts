@@ -318,6 +318,53 @@ describe('merging by itself (publishing.autoMerge)', () => {
   });
 });
 
+describe('merging a reviewed pull request by itself (publishing.autoMergeReviewedPrs)', () => {
+  const merges = (h: ReturnType<typeof harness>) => h.github.calls.filter((c) => c.method === 'mergePullRequest').map((c) => c.args.slice(1));
+
+  it('merges it at the reviewed commit once its own switch is on, and leaves a change to a restricted path to a human', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy('publishing:\n  autoMerge: true\n');
+    const fix = h.pr('Fix ruler labels');
+    await h.settle();
+    // the switch for its own pull requests does not cover someone else's
+    expect(h.task(fix.number, 'pr_review').state).toBe('ready_for_merge');
+    expect(merges(h)).toEqual([]);
+
+    h.policy('publishing:\n  autoMergeReviewedPrs: true\n');
+    const workflow = h.pr('Speed up CI');
+    h.github.setDiff(REPO, workflow.number, 'diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -1 +1 @@\n-a\n+b\n');
+    await h.settle();
+    await h.round();
+
+    expect(merges(h)).toEqual([[fix.number, fix.pr!.headSha]]);
+    expect(h.github.item(REPO, fix.number)).toMatchObject({ merged: true, state: 'closed' });
+    expect(h.task(fix.number, 'pr_review')).toMatchObject({ state: 'completed', stateReason: `Pull request #${fix.number} was merged by CraftOps` });
+    expect(h.detail(fix.number, 'pr_review').timeline.map((e) => e.type)).toContain('publication.merged');
+    expect(h.task(workflow.number, 'pr_review')).toMatchObject({ state: 'ready_for_merge', stateReason: 'Not merged by CraftOps: Change touches restricted path ".github/workflows/ci.yml" — needs human review. Merge it yourself.' });
+    expect(h.github.item(REPO, workflow.number).merged).toBe(false);
+    // nothing was ever pushed to either branch
+    expect(h.workspace.pushes).toEqual([]);
+    await h.core.stop();
+  });
+
+  it('does not merge while automation is paused', async () => {
+    const h = harness();
+    await h.enable();
+    const fix = h.pr('Fix ruler labels');
+    await h.settle();
+    h.core.setPaused(true, 'Looking', USER);
+    h.policy('publishing:\n  autoMergeReviewedPrs: true\n');
+    await h.settle();
+    expect(merges(h)).toEqual([]);
+
+    h.core.setPaused(false, null, USER);
+    await h.settle();
+    expect(merges(h)).toEqual([[fix.number, fix.pr!.headSha]]);
+    await h.core.stop();
+  });
+});
+
 describe('community pull requests', () => {
   it('acting as a person, tells its own pull requests by their branch, not by the login they share', async () => {
     let time = Date.UTC(2026, 0, 15, 12);

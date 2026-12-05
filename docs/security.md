@@ -8,7 +8,7 @@ CraftOps is for ordinary, authorized software development and defensive code rev
 
 | Rule | Where it is enforced |
 |---|---|
-| Never merge a contributor's pull request | The gate denies it whatever the rules say. A source test in `packages/github` allows exactly one merge call, tied to a commit. |
+| Never merge someone else's pull request unasked | Off unless `publishing.autoMergeReviewedPrs` is turned on, and then only at the reviewed commit (see below). Nothing is ever written to that branch. A source test in `packages/github` allows exactly one merge call, tied to a commit. |
 | Never push to a protected or default branch | Publication gate (`checkPublication`), worker `push` (bot-prefix only; policy validation rejects any prefix other than `craftops/`), and GitHub branch protection |
 | Never force-push | Worker `push` has no force flag; non-fast-forward is an error |
 | Never write to a contributor's branch | Gate + worker prefix check. Community PRs are inspected read-only. |
@@ -27,7 +27,9 @@ CraftOps is for ordinary, authorized software development and defensive code rev
 - required checks passed when `validation.requireCi` is on. They are read again in the same pass, just before the merge;
 - GitHub accepts it. The merge names the reviewed commit, so GitHub refuses if the branch moved. Branch rules still apply: a required human approval makes GitHub refuse.
 
-A contributor's pull request is never merged, whatever the rules say. When the gate or GitHub refuses, CraftOps says why once, leaves the pull request to you and does not ask again for that commit. By then the pull request is already out of draft: CraftOps marks its own pull request ready for review as soon as the task is ready for a merge review (validation, review and, when required, CI passed).
+`publishing.autoMergeReviewedPrs` is a separate rule, also off by default, for pull requests CraftOps only reviewed (someone else's). With it on, such a pull request is merged once the repository is enabled in draft-PR mode, the review approved exactly that commit, it touches no restricted path, and its required checks passed when `validation.requireCi` is on. Their code is never run here, so where CI is not required the review alone decides: leave the rule off for repositories that take pull requests from strangers. The rule for its own pull requests does not cover these, and nothing is ever written to their branch.
+
+When the gate or GitHub refuses, CraftOps says why once, leaves the pull request to you and does not ask again for that commit. By then the pull request is already out of draft: CraftOps marks its own pull request ready for review as soon as the task is ready for a merge review (validation, review and, when required, CI passed).
 
 What you give up by turning it on: no person looks at the change before it lands on the default branch. The reviewer is a second model, and it can be wrong. With the `gh` sign-in the merge is made by your own account.
 
