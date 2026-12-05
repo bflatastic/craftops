@@ -106,8 +106,11 @@ The server listens on `127.0.0.1:7420` by default, which a phone cannot reach. T
 
 **Tailscale (recommended).** Phone and computer on the same tailnet.
 
-- `tailscale serve 7420` publishes the loopback server as `https://<machine>.<tailnet>.ts.net`.
-  Enter that address in the app. The server still sees a loopback bind.
+- The desktop app does this itself: creating a pairing code under Settings, Devices publishes the server on the
+  tailnet and puts the address in the QR code. It takes the first https port nothing else is published on
+  (443, 8443 or 10000), so another program's `tailscale serve` is not replaced.
+- By hand, without the desktop app: `tailscale serve 7420` publishes the loopback server as
+  `https://<machine>.<tailnet>.ts.net`. Enter that address in the app. The server still sees a loopback bind.
 - Or bind the Tailscale address directly: `CRAFTOPS_HOST=<tailscale ip>` and
   `CRAFTOPS_TRUSTED_PRIVATE_NETWORK=1`. Enter the IP address in the app.
 

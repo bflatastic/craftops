@@ -75,7 +75,7 @@ export const platform = {
     start: (): Promise<void> => invoke<void>('start_local_server'),
     /** The key it leaves for this app, so pairing needs no typed code. null in a browser, or when there is none. */
     pairingKey: (): Promise<string | null> => (isTauri ? invoke<string | null>('local_pairing_key').catch(() => null) : Promise.resolve(null)),
-    /** The https address Tailscale publishes it at, for a phone. null in a browser, or when Tailscale does not publish it. */
+    /** The https address Tailscale publishes it at, for a phone; publishes it first when it is not yet. null in a browser, or without Tailscale. */
     phoneAddress: (): Promise<string | null> => (isTauri ? invoke<string | null>('phone_address').catch(() => null) : Promise.resolve(null)),
   },
 
