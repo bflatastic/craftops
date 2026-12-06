@@ -330,7 +330,10 @@ function createPort(identity: Identity): GitHubPort {
       const body = input.body.includes(tag) ? input.body : `${input.body}\n\n${tag}`;
       const [bot, comments] = await Promise.all([port.botLogin(), gh.paginate(gh.rest.issues.listComments, { ...at, issue_number: number, per_page: 100 })]);
       const tags = [tag, ...(input.oldMarkers ?? []).map((marker) => `<!-- ${marker} -->`)];
-      const existing = comments.find((comment) => comment.user?.login === bot && tags.some((known) => comment.body?.includes(known)));
+      // the latest one: after an answer the review goes on in a new comment
+      const existing = comments.findLast((comment) => comment.user?.login === bot && tags.some((known) => comment.body?.includes(known)));
+      // a person wrote below it since: an edit would stay above what they wrote and tell nobody, so the new text becomes its own comment
+      const answered = !!existing && comments.some((comment) => comment.user?.login !== bot && comment.user?.type !== 'Bot' && Date.parse(comment.created_at) > Date.parse(existing.created_at));
       if (!existing && input.unlessAnswered) {
         // shortcut: a commit's own date stands in for when it was pushed, so an old commit pushed late can hide a comment; read the timeline if that ever matters
         const { data: head } = await gh.rest.repos.getCommit({ ...at, ref: input.unlessAnswered });
@@ -338,7 +341,7 @@ function createPort(identity: Identity): GitHubPort {
         const answer = comments.findLast((comment) => comment.user?.login === bot && Date.parse(comment.created_at) > since);
         if (answer) return { url: answer.html_url, already: true };
       }
-      const { data } = existing
+      const { data } = existing && !answered
         ? await gh.rest.issues.updateComment({ ...at, comment_id: existing.id, body })
         : await gh.rest.issues.createComment({ ...at, issue_number: number, body, ...SEND_ONCE });
       return { url: data.html_url };
