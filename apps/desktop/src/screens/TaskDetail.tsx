@@ -510,6 +510,7 @@ export function TaskDetail({ id, expanded, onToggleExpand, onClose }: { id: stri
           <span>{repoNames.get(task.repoId) ?? task.repoId}</span>
           <span>{KIND_LABELS[task.kind]}</span>
           <ExternalLink url={task.url}>{KIND_SOURCE[task.kind]} on GitHub</ExternalLink>
+          {task.closesIssue !== null && repoNames.has(task.repoId) && <ExternalLink url={`https://github.com/${repoNames.get(task.repoId)}/issues/${task.closesIssue}`}>Closes issue #{task.closesIssue}</ExternalLink>}
           {task.prUrl && task.prUrl !== task.url && <ExternalLink url={task.prUrl}>Pull request #{task.prNumber}</ExternalLink>}
         </div>
         {task.stateReason && <p className={cn('break-words', needsAttention ? 'text-warning' : 'text-muted')}>{task.stateReason}</p>}

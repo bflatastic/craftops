@@ -134,8 +134,9 @@ export function createCore(opts: CoreOptions): Core {
       // a server from before the shipped directives existed gets them once, unless it already has rule files of its own;
       // one from an earlier version of them gets what changed, in the files nobody edited
       const global = store.policies.latest(null)!;
-      const earlier = store.meta.get(DIRECTIVES_ADDED) !== null;
-      const ruleFiles = earlier ? upgradeRuleFiles(global.ruleFiles) : global.ruleFiles.length ? global.ruleFiles : DEFAULT_RULE_FILES;
+      const from = store.meta.get(DIRECTIVES_ADDED);
+      const earlier = from !== null;
+      const ruleFiles = earlier ? upgradeRuleFiles(global.ruleFiles, Number(from)) : global.ruleFiles.length ? global.ruleFiles : DEFAULT_RULE_FILES;
       const workflowMd = earlier && global.workflowMd !== null ? upgradeWorkflowMd(global.workflowMd) : global.workflowMd;
       if (ruleFiles !== global.ruleFiles || workflowMd !== global.workflowMd) store.policies.add({ ...global, ruleFiles, workflowMd, author: 'system', note: 'Updated the shipped directives' });
     }
@@ -458,7 +459,7 @@ export function createCore(opts: CoreOptions): Core {
         store.meta.set(`roadmap_seq:${repo.id}`, String(number));
         const at = store.iso();
         const task = store.insertTask({
-          id: randomUUID(), repoId: repo.id, kind: 'roadmap', number, title: 'Find features in the roadmap documents', brief: null, url: `https://github.com/${repo.owner}/${repo.name}`, author: actor.id,
+          id: randomUUID(), repoId: repo.id, kind: 'roadmap', number, title: 'Find features in the roadmap documents', brief: null, closesIssue: null, url: `https://github.com/${repo.owner}/${repo.name}`, author: actor.id,
           // asked for by a person, so it does not wait to be started
           contributorOwned: false, labels: [], state: 'discovered', stateReason: null, pausedFrom: null, startedAt: at, priority: 1, complexity: null, scope: [], dependsOn: [], plan: null, baseRef: null, baseSha: null,
           branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null, revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: policyVersion(), createdAt: at,

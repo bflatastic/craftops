@@ -90,8 +90,9 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   const { store } = ctx;
   const { github, workspace } = ctx.ports;
 
-  /** A feature's number is not an issue's: its commit and pull request must not point at one. */
-  const templateFor = (task: Task, template: string) => (task.kind === 'feature' ? withoutIssue(template) : template);
+  /** A feature's number is not an issue's: its commit and pull request point at one only when the feature answers that issue. */
+  const templateFor = (task: Task, template: string) => (task.kind === 'feature' && task.closesIssue === null ? withoutIssue(template) : template);
+  const issueOf = (task: Task) => String(task.closesIssue ?? task.number);
   const repoOf = (task: Task): Repo => {
     const repo = store.repo(task.repoId);
     if (!repo) throw new Error(`Task ${task.id} belongs to an unknown repository`);
@@ -100,7 +101,10 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   const itemOf = async (task: Task, repo: Repo): Promise<WorkItem> => {
     // a feature has no item on GitHub: what it is to build is kept with its task
     if (task.kind === 'feature') {
-      return { kind: 'feature', number: task.number, title: task.title, body: task.brief ?? '', url: task.url, state: 'open', merged: false, draft: false, author: task.author, authorAssociation: 'OWNER', labels: [], assignees: [], milestone: null, updatedAt: task.updatedAt, pr: null };
+      // the issue it answers is part of the request; when GitHub cannot be asked, the brief is enough to work from
+      const issue = task.closesIssue === null ? null : await github.getWorkItem(repo, task.closesIssue).catch(() => null);
+      const asked = issue ? `\n\nThe open issue that asks for this, #${issue.number} "${issue.title}":\n${issue.body}` : '';
+      return { kind: 'feature', number: task.number, title: task.title, body: `${task.brief ?? ''}${asked}`, url: task.url, state: 'open', merged: false, draft: false, author: task.author, authorAssociation: 'OWNER', labels: [], assignees: [], milestone: null, updatedAt: task.updatedAt, pr: null };
     }
     const item = await github.getWorkItem(repo, task.number);
     if (!item) throw new RunFailure('provider_error', `${taskRef(task)} was not found on GitHub`);
@@ -314,15 +318,25 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const ws = await openWorkspace(task, repo, policy);
     // what was cancelled may be listed again: someone can have changed their mind
     const tracked = () => store.tasksIn(repo.id).filter((t) => ownWork(t) && t.state !== 'cancelled');
+    // what is open on GitHub, whatever the rules pick up: a feature can already be someone's pull request, or be asked for in an issue
+    const open = (await github.listWorkItems(repo)).filter((item) => item.state === 'open');
     const { output, result } = await rt.agent(stage, 'plan', {
-      cwd: ws.path, readOnly: true, system: SYSTEM_PROMPT.plan(ctx.ruleFiles(repo.id, 'feature')), resumeSession: null, prompt: planPrompt(repo, policy.features.documents, tracked()),
+      cwd: ws.path, readOnly: true, system: SYSTEM_PROMPT.plan(ctx.ruleFiles(repo.id, 'feature')), resumeSession: null, prompt: planPrompt(repo, policy.features.documents, tracked(), open),
     });
 
     rt.complete(run, {}, () => {
       const same = (title: string) => title.trim().toLowerCase().replace(/\s+/g, ' ');
       const known = new Set(tracked().map((t) => same(t.title)));
+      const openIssues = new Set(open.filter((item) => !item.pr).map((item) => item.number));
+      // an issue that is a task here, or that a feature already answers, is being taken care of
+      const answered = new Set(tracked().map((t) => (t.kind === 'issue' ? t.number : t.closesIssue)));
+      const taken = (issue: number | null) => issue !== null && answered.has(issue);
       // a model repeats itself, and lists what it was told is tracked: the same title is one feature
-      const fresh = output.features.filter((f) => f.title.trim() && f.brief.trim() && !known.has(same(f.title)) && known.add(same(f.title))).slice(0, MAX_FEATURES);
+      const fresh = output.features
+        .filter((f) => f.title.trim() && f.brief.trim() && !taken(f.issue) && !known.has(same(f.title)) && known.add(same(f.title)))
+        .slice(0, MAX_FEATURES);
+      // a number a model wrote counts only when it is an open issue; of several features naming one issue, the last finishes it
+      const closes = new Map(fresh.flatMap((f, index) => (f.issue !== null && openIssues.has(f.issue) ? [[f.issue, index] as const] : [])));
       const home = `https://github.com/${repo.owner}/${repo.name}`;
       const first = Number(store.meta.get(`feature_seq:${repo.id}`) ?? 0) + 1;
       fresh.forEach((feature, index) => {
@@ -330,7 +344,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         // a path a model wrote goes into a link only when it is a plain path
         const linkable = /^[\w.-][\w./ -]*$/.test(source) && !source.split('/').includes('..');
         store.insertTask({
-          id: randomUUID(), repoId: repo.id, kind: 'feature', number: first + index, title: firstLine(feature.title), brief: `${feature.brief.trim()}${source ? `\n\nSource: ${source}` : ''}`,
+          id: randomUUID(), repoId: repo.id, kind: 'feature', number: first + index, title: firstLine(feature.title), brief: `${feature.brief.trim()}${source ? `\n\nSource: ${source}` : ''}`, closesIssue: feature.issue !== null && closes.get(feature.issue) === index ? feature.issue : null,
           url: linkable ? `${home}/blob/${repo.defaultBranch}/${encodeURI(source)}` : home, author: task.author, contributorOwned: false, labels: [], state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null,
           priority: 2, complexity: null, scope: [], dependsOn: [], plan: null, baseRef: null, baseSha: null, branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null,
           // in the order they were listed: the most valuable first
@@ -341,7 +355,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       const documents = output.documents.map((path) => path.trim()).filter(Boolean);
       const from = documents.length ? ` in ${documents.slice(0, 6).join(', ')}${documents.length > 6 ? ', …' : ''}` : '';
       const reason = !documents.length ? 'No roadmap, parity, TODO or plan document was found' : fresh.length ? `Found ${plural(fresh.length, 'feature')}${from}. Pick the ones to work on.` : `Nothing new was found${from}`;
-      store.event({ type: 'roadmap.read', repoId: repo.id, taskId: task.id, runId: run.id, message: `${taskRef(task)}: ${reason}`, data: { documents, features: fresh.length, listed: output.features.length } });
+      store.event({ type: 'roadmap.read', repoId: repo.id, taskId: task.id, runId: run.id, message: `${taskRef(task)}: ${reason}`, data: { documents, features: fresh.length, listed: output.features.length, answerIssues: [...closes.keys()] } });
       // `closed`, not `completed`: that one means a pull request was merged
       store.transition(task.id, 'closed', { runId: run.id, reason, patch: { plan: output.summary } });
     }, result);
@@ -406,7 +420,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
           else store.transition(task.id, 'blocked', { runId: run.id, reason });
         }, result);
       }
-      subject = renderTemplate(templateFor(task, policy.publishing.commitFormat), { type: output.commitType, summary: commitSubject(output.summary), issue: String(task.number) });
+      subject = renderTemplate(templateFor(task, policy.publishing.commitFormat), { type: output.commitType, summary: commitSubject(output.summary), issue: issueOf(task) });
       await workspace.commitAll(ws.path, subject);
     }
     const head = await workspace.headSha(ws.path);
@@ -681,7 +695,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         const { publishing } = ctx.policy(repo.id);
         const local = store.checksOf(taskId).filter((c) => c.sha === head && c.source === 'local');
         const review = reviewSummary(taskId, head);
-        const vars = { issue: String(task.number), validation: validationSummary(local), review: review === null ? 'No review was required by the rules.' : publishable(review, 4000) };
+        const vars = { issue: issueOf(task), validation: validationSummary(local), review: review === null ? 'No review was required by the rules.' : publishable(review, 4000) };
         const created = await github.createDraftPr(repo, {
           head: branch, base: repo.defaultBranch, title: renderTemplate(templateFor(task, publishing.prTitle), { ...vars, summary: firstLine(task.title) }),
           body: renderTemplate(templateFor(task, publishing.prBodyTemplate), { ...vars, summary: publishable(task.plan ?? task.title, 6000) }),

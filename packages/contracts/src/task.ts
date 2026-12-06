@@ -133,6 +133,8 @@ export const Task = z.object({
   title: z.string(),
   /** what a feature task is to build, as the roadmap documents say it; null for everything else */
   brief: z.string().nullable(),
+  /** the open issue a feature answers, when there is one: its pull request closes that issue; null for everything else */
+  closesIssue: z.number().int().nullable(),
   url: z.string(),
   author: z.string(),
   /** true when the source PR's head branch is owned by someone other than the bot */

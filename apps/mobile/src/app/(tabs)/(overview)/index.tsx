@@ -200,7 +200,7 @@ function GetStarted() {
   return (
     <>
       <SectionHeader title="Get started" />
-      <NavRow label="Choose a repository" description="Nothing is switched on yet. Once you enable a repository, its open issues and pull requests are listed here, and nothing starts until you pick it." onPress={() => router.push('/repositories')} />
+      <NavRow label="Choose a repository" description="Nothing is switched on yet. Once you enable a repository, its open issues and pull requests are listed here, and Find features lists what its roadmap documents still ask for. Nothing starts until you pick it." onPress={() => router.push('/repositories')} />
     </>
   );
 }

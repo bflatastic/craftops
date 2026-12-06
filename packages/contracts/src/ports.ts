@@ -170,6 +170,8 @@ export const PlanOutput = z.object({
       brief: z.string(),
       /** path of the document it comes from */
       source: z.string(),
+      /** number of the open issue that asks for this feature, when one does */
+      issue: z.number().int().nullable(),
     }),
   ),
   summary: z.string(),

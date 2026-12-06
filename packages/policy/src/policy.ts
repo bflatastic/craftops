@@ -191,7 +191,7 @@ export const DEFAULT_RULE_FILES: RuleFile[] = [
     text: `Applies to features taken from the repository's planning documents (roadmap, parity, TODO, plan): to listing them, and to building the one you were given.
 
 When listing features
-1. Read the documents together with the code. List what is still missing: leave out what is built, what is already tracked, and what an open pull request covers.
+1. Read the documents together with the code. List what is still missing: leave out what is built, what is already tracked, and what an open pull request covers. When an open issue asks for the same thing, link the feature to that issue instead of treating it as new.
 2. One feature is one pull request: something one agent can finish and a person can review in one sitting. Cut a larger entry into steps that each work by themselves, in the order they have to be built.
 3. Keep the documents' own priorities: what they put first, or call blocking, comes first. Among the rest, what can be built without waiting for another feature comes first.
 4. Write each brief so it can be worked from without the document: what to build, where it belongs in the code, and how to tell it is done. When the document names something to match (another product, a reference, a design), say exactly what has to match.
@@ -211,23 +211,27 @@ When building a feature
 ];
 
 /** Counts up whenever the shipped rule files or WORKFLOW.md change, so a server takes each change once (`upgradeRuleFiles`, `upgradeWorkflowMd`). */
-export const RULE_FILES_VERSION = 2;
-/** Shipped files this version adds: a server that has none of that name gets it. One it deleted later stays deleted. */
-const NEW_RULE_FILES = ['Features'];
-/** The shipped files of earlier versions that this version rewords ("Issues" and "Bug fixes" of version 1), by fingerprint. */
-const REWORDED_RULE_FILES: ReadonlySet<string> = new Set(['dcf186b012c709e59c3c42488094c95e0a5aa3e18bf07b0f7f1e03e1f0028b6d', '4c29e6af854631a5268e18141deaa62121ad01d4109d6ec2f85dd46775617c6e']);
+export const RULE_FILES_VERSION = 3;
+/** The version that added a shipped file (1 when not named): a server from before it gets the file, unless it has one of that name. One it deleted later stays deleted. */
+const ADDED_IN: Record<string, number> = { Features: 2 };
+/** Wordings of earlier versions that a later one replaced, by fingerprint: "Issues" and "Bug fixes" of version 1, "Features" of version 2. */
+const REWORDED_RULE_FILES: ReadonlySet<string> = new Set([
+  'dcf186b012c709e59c3c42488094c95e0a5aa3e18bf07b0f7f1e03e1f0028b6d',
+  '4c29e6af854631a5268e18141deaa62121ad01d4109d6ec2f85dd46775617c6e',
+  'c4bc961572b3334d74788285aacc7b900e38b069b3d1b24f8f6664fc6473fa86',
+]);
 const fingerprint = (text: string): string => createHash('sha256').update(text).digest('hex');
 export const ruleFileFingerprint = (file: RuleFile): string => fingerprint(JSON.stringify([file.name, file.appliesTo, file.text]));
 
 /**
- * The global rule files of a server from an earlier version, brought up to this one: a shipped file nobody edited gets the
+ * The global rule files of a server from version `from`, brought up to this one: a shipped file nobody edited gets the
  * current wording, and a shipped file that is new is added. Whatever an admin wrote, edited or deleted stays as it is.
  * Returns the same array when there is nothing to do.
  */
-export function upgradeRuleFiles(files: RuleFile[], reworded: ReadonlySet<string> = REWORDED_RULE_FILES): RuleFile[] {
+export function upgradeRuleFiles(files: RuleFile[], from: number, reworded: ReadonlySet<string> = REWORDED_RULE_FILES): RuleFile[] {
   const shipped = new Map(DEFAULT_RULE_FILES.map((file) => [file.name, file]));
   const names = new Set(files.map((file) => file.name));
-  const added = NEW_RULE_FILES.filter((name) => !names.has(name)).map((name) => shipped.get(name)!);
+  const added = DEFAULT_RULE_FILES.filter((file) => (ADDED_IN[file.name] ?? 1) > from && !names.has(file.name));
   const current = files.map((file) => (reworded.has(ruleFileFingerprint(file)) ? (shipped.get(file.name) ?? file) : file));
   return added.length || current.some((file, i) => file !== files[i]) ? [...current, ...added] : files;
 }

@@ -112,4 +112,6 @@ export const MIGRATIONS: readonly string[] = [
   `,
   // Features taken from a repository's roadmap documents: what each one is to build is kept with its task.
   'ALTER TABLE tasks ADD COLUMN brief TEXT;',
+  // A feature can answer an open issue: its pull request then closes it.
+  'ALTER TABLE tasks ADD COLUMN closes_issue INTEGER;',
 ];

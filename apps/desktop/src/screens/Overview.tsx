@@ -33,7 +33,7 @@ function GetStarted() {
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 flex-col gap-1 border-b border-line px-4 py-4">
         <h2 className="text-lg font-semibold">Choose a repository</h2>
-        <p className="max-w-[60rem] text-muted">Switch on the repositories CraftOps should work in. It then lists their open issues and pull requests on this page, and nothing starts until you pick it.</p>
+        <p className="max-w-[60rem] text-muted">Switch on the repositories CraftOps should work in. It then lists their open issues and pull requests on this page, and Find features lists what their roadmap documents still ask for. Nothing starts until you pick it.</p>
       </div>
       <SetupProblems />
       <RepoList />
@@ -48,8 +48,8 @@ const PickRow = memo(function PickRow({ task, checked, busy, gate, onToggle, onS
       <Checkbox hideLabel label={`Select ${taskRef(task)}`} checked={checked} onChange={() => onToggle(task.id)} />
       <span className="w-16 shrink-0 text-muted">{KIND_LABELS[task.kind]}</span>
       <Link href={taskPath(task.id)} className={TASK_LINK}>
-        {/* the column before it already says Feature */}
-        {task.kind !== 'feature' && <span className="shrink-0 text-muted">{taskRef(task)}</span>}
+        {/* the column before it already says Feature: the number shown is the issue it answers, when there is one */}
+        {(task.kind !== 'feature' || task.closesIssue !== null) && <span className="shrink-0 text-muted">{task.closesIssue === null ? taskRef(task) : `#${task.closesIssue}`}</span>}
         <span className="truncate" title={task.title}>
           {task.title}
         </span>
