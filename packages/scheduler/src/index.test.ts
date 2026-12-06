@@ -345,6 +345,18 @@ describe('planDispatch: budgets, retries and backoff', () => {
     expect(of(decisions, issue)).toMatchObject({ type: 'start', provider: 'claude' });
   });
 
+  it('sends work to the secondary while its own provider is out, and nowhere when both are', () => {
+    const backup = policy({ models: { secondary: { provider: 'codex', model: 'gpt-x' } } });
+    const issue = task();
+    const out = { claude: NOW + 4 * MIN };
+    expect(of(plan({ tasks: [issue], globalPolicy: backup, providerBackoffUntil: out }), issue)).toMatchObject({ type: 'start', provider: 'codex', model: 'gpt-x' });
+    expect(of(plan({ tasks: [issue], globalPolicy: backup, providerBackoffUntil: { ...out, codex: NOW + MIN } }), issue)).toMatchObject({ type: 'explain', reason: 'claude is rate limited for another 4 min' });
+    expect(of(plan({ tasks: [issue], globalPolicy: backup }), issue)).toMatchObject({ type: 'start', provider: 'claude' });
+    expect(of(plan({ tasks: [issue], providerBackoffUntil: out }), issue)).toMatchObject({ type: 'explain' });
+    const limited = task({ state: 'rate_limited' });
+    expect(plan({ tasks: [limited], globalPolicy: backup, providerBackoffUntil: out })).toEqual([{ type: 'move', taskId: limited.id, to: 'queued', reason: 'Continuing on codex' }]);
+  });
+
   it('re-queues a rate-limited task once provider and task backoff have passed', () => {
     const t = task({ state: 'rate_limited' });
     expect(plan({ tasks: [t], providerBackoffUntil: { claude: NOW + 1 } })).toEqual([]);

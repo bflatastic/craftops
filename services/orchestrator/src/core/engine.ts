@@ -275,7 +275,15 @@ export function createEngine(ctx: Ctx) {
       if (failureClass === 'policy') quarantine(task, run.id);
       else if (failureClass === 'rate_limit' || failureClass === 'quota') {
         const until = slowDown(task, limiter?.who ?? capital(run.provider), limiter?.retryAfterMs ?? result?.retryAfterMs ?? 0, run, failureClass === 'quota' ? 'quota is used up' : 'is rate limited');
-        if (!limiter) store.backoffs.set('provider', run.provider, until);
+        if (!limiter) {
+          store.backoffs.set('provider', run.provider, until);
+          const { secondary } = ctx.policy(task.repoId).models;
+          // with a secondary that is not out itself, the task goes on there at once instead of waiting for this provider
+          if (secondary.provider !== 'none' && secondary.provider !== run.provider && (store.backoffs.all('provider')[secondary.provider] ?? 0) <= ctx.now()) {
+            store.backoffs.clear('task', task.id);
+            store.updateTask(task.id, { stateReason: `${capital(run.provider)} ${failureClass === 'quota' ? 'quota is used up' : 'is rate limited'}; continuing on ${capital(secondary.provider)}` });
+          }
+        }
       } else if (failureClass === 'auth' || failureClass === 'budget') {
         // retrying cannot help: a human has to fix the credentials or look at a run that hit its turn or cost limit
         const reason = failureClass === 'auth' ? `${capital(run.provider)} credentials rejected — check provider settings` : `The ${run.role} run stopped at its limit (${detail}) — needs human review`;
@@ -520,7 +528,7 @@ export function createEngine(ctx: Ctx) {
    * every worktree nobody is working in goes too, at most every ten minutes. A full drive fails every build on it.
    */
   async function watchDisk(): Promise<void> {
-    const read = async () => void (freeDisk = await ports.workspace.freeDiskBytes().catch(() => null));
+    const read = async () => void (freeDisk = await ports.workspace.freeDiskBytes(ctx.policy(null).storage.locations).catch(() => null));
     await read();
     if (stopped) return;
     const open = store.openTasks();

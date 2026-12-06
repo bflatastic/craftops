@@ -242,6 +242,46 @@ describe('workspace manager', { timeout: 90_000 }, () => {
     expect(await manager.freeDiskBytes()).toBeGreaterThan(0);
   });
 
+  it('makes a worktree where the most space is free, and moves one off a nearly full drive unless it holds work that is not committed', async () => {
+    const { dir, remote, root } = fixture();
+    const GB = 1024 ** 3;
+    const far = join(dir, 'far');
+    const free = { home: 200 * GB, far: 100 * GB };
+    const manager = createWorkspaceManager({ rootDir: root, botPrefix: 'agent/', freeBytes: async (folder) => (folder.startsWith(far) ? free.far : free.home) });
+    const prepare = (taskId: string, locations: string[] = [far]) => manager.prepare({ taskId, repo: { owner: 'acme', name: 'widgets' }, cloneUrl: remote, authHeader: null, baseRef: 'main', branch: `agent/${taskId}`, locations });
+    const at = (place: string, taskId: string) => join(place, 'worktrees', taskId);
+
+    const first = await prepare('t1');
+    expect(first.path).toBe(at(root, 't1'));
+    writeFileSync(join(first.path, 'a.txt'), 'a\n');
+    const commit = await manager.commitAll(first.path, 'feat: a');
+
+    // its drive is nearly full and the other folder has more than twice the room: it moves, with the committed work
+    free.home = 10 * GB;
+    const moved = await prepare('t1');
+    expect(moved).toEqual({ ...first, path: at(far, 't1'), headSha: commit!.sha });
+    expect(existsSync(first.path)).toBe(false);
+    expect(readFileSync(join(moved.path, 'a.txt'), 'utf8')).toBe('a\n');
+    expect(await manager.headSha(moved.path)).toBe(commit!.sha);
+    expect(await manager.freeDiskBytes([far])).toBe(100 * GB);
+    expect(await manager.freeDiskBytes()).toBe(10 * GB);
+    expect((await prepare('t2')).path).toBe(at(far, 't2'));
+
+    // the other way round: what is not committed stays where it is, a clean worktree moves
+    free.far = 5 * GB;
+    free.home = 300 * GB;
+    writeFileSync(join(moved.path, 'wip.txt'), 'not committed yet\n');
+    expect((await prepare('t1')).path).toBe(moved.path);
+    expect(readFileSync(join(moved.path, 'wip.txt'), 'utf8')).toBe('not committed yet\n');
+    expect((await prepare('t2')).path).toBe(at(root, 't2'));
+
+    // a folder the rules no longer name keeps its worktrees working
+    expect((await prepare('t1', [])).path).toBe(moved.path);
+    await manager.reclaim('t1');
+    await manager.remove('t1');
+    expect(existsSync(moved.path)).toBe(false);
+  });
+
   it('removes a worktree and can recreate it with the committed work', async () => {
     const { manager, prepare } = fixture();
     const ws = await prepare('t1');

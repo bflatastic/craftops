@@ -86,9 +86,15 @@ export const planDispatch: PlanDispatch = (input) => {
     canTransition(t.state, to) ? { type: 'move', taskId: t.id, to, reason, ...(blockedByTaskIds && { blockedByTaskIds }) } : null;
   const explain = (t: Task, reason: string): SchedulerDecision | null => (reason === t.stateReason ? null : { type: 'explain', taskId: t.id, reason });
 
+  const out = (provider: string) => (input.providerBackoffUntil[provider] ?? 0) > now;
+  /** The secondary, while the provider of a role's own model is out (quota used up, rate limited) and the secondary's is not. */
+  const standIn = (own: RoleModel, { models: { secondary } }: Policy): RoleModel | null =>
+    out(own.provider) && secondary.provider !== 'none' && secondary.provider !== own.provider && !out(secondary.provider) ? { provider: secondary.provider, model: secondary.model } : null;
+
   const start = (t: Task, stage: TaskState, role: AgentRole, lockPaths: string[]): SchedulerDecision | null => {
     const policy = policyOf(t);
-    const model = role === 'validate' ? NO_MODEL : modelFor(role, t, policy);
+    const own = role === 'validate' ? NO_MODEL : modelFor(role, t, policy);
+    const model = own.provider === 'none' ? own : (standIn(own, policy) ?? own);
     const { provider, reasoningEffort } = model;
     const running = count('ai') + count('validation');
     if (diskIsLow(input.freeDiskBytes, running)) return explain(t, `Waiting for disk space (${wholeGb(input.freeDiskBytes)} free, ${wholeGb(DISK_PER_RUN_BYTES * (running + 1))} needed to start another run)`);
@@ -148,8 +154,9 @@ export const planDispatch: PlanDispatch = (input) => {
         return rival ? move(t, 'blocked', `${label(t)} and ${label(rival)} each wait for files the other holds. This one was set aside so the other can finish: retry it afterwards`, [rival.id]) : null;
       }
       case 'rate_limited': {
-        const provider = ownWork(t) || t.kind === 'roadmap' ? modelFor('implement', t, policy).provider : 'none';
-        return ready && now >= (input.providerBackoffUntil[provider] ?? 0) ? move(t, 'queued', 'Rate limit window has passed') : null;
+        const own = ownWork(t) || t.kind === 'roadmap' ? modelFor('implement', t, policy) : null;
+        const other = own && standIn(own, policy);
+        return ready && (!own || other || !out(own.provider)) ? move(t, 'queued', other ? `Continuing on ${other.provider}` : 'Rate limit window has passed') : null;
       }
       case 'queued': {
         if (!ready) return null;

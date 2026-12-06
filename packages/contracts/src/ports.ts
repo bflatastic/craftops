@@ -275,7 +275,8 @@ export interface ValidationResult {
 
 export interface WorkspacePort {
   /** Create or reuse the task's worktree on `branch`, based on `baseRef` (or checked out at `checkoutSha` for PR inspection). */
-  prepare(input: { taskId: string; repo: RepoRef; cloneUrl: string; authHeader: string | null; baseRef: string; branch: string; checkoutSha?: string }): Promise<{ path: string; baseSha: string; headSha: string }>;
+  /** `locations`: more folders a worktree may be in (`storage.locations`): it is made where the most space is free, and moved there from a drive that is nearly full. */
+  prepare(input: { taskId: string; repo: RepoRef; cloneUrl: string; authHeader: string | null; baseRef: string; branch: string; checkoutSha?: string; locations?: readonly string[] }): Promise<{ path: string; baseSha: string; headSha: string }>;
   /** Commit everything in the worktree. Returns null when there is nothing to commit. */
   commitAll(path: string, message: string): Promise<{ sha: string } | null>;
   diff(path: string, baseSha: string): Promise<{ patch: string; files: ChangedFile[] }>;
@@ -292,8 +293,8 @@ export interface WorkspacePort {
   remove(taskId: string): Promise<void>;
   /** which isolation runners are usable on this host */
   capabilities(): Promise<{ container: boolean; detail: string }>;
-  /** Free space on the drive that holds the worktrees, in bytes; null when it cannot be told. */
-  freeDiskBytes(): Promise<number | null>;
+  /** Free space where the next worktree would go, in bytes: on the drive that holds the worktrees, or on the roomiest of `locations`. Null when it cannot be told. */
+  freeDiskBytes(locations?: readonly string[]): Promise<number | null>;
   /** Deletes what git ignores in a task's worktree (build output, installed packages) to win back disk space. The work itself stays, committed or not. */
   reclaim(taskId: string): Promise<void>;
 }
