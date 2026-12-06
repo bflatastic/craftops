@@ -8,6 +8,7 @@ import { errorMessage, useAction, useConnection, useGate, useQuery, useServer } 
 import { setTheme, useTheme, type ThemeChoice } from '../app/theme';
 import { formatDateTime } from '../lib/format';
 import { platform } from '../platform';
+import { SetupChecklist } from './Checklist';
 import { ActionError, Badge, Button, ConfirmDialog, DataState, DefList, EmptyState, Mono, Page, RelativeTime, Row, Rows, Section, Select, Switch, TextField } from '../ui';
 
 const DESKTOP_ONLY = 'Available in the desktop app';
@@ -48,7 +49,6 @@ function ServerSection() {
       />
       {!platform.isTauri && <p className="pt-2 text-sm text-muted">Browser dev mode — token not in keychain. It is kept in this tab’s session storage only.</p>}
       <div className="flex flex-wrap gap-2 pt-3">
-        <Button onClick={() => session.setSetupPending(true)}>Run setup checklist</Button>
         <Button onClick={() => setConfirmRepair(true)}>Re-pair</Button>
         <Button variant="danger" onClick={() => setConfirmSignOut(true)}>
           Sign out this device
@@ -412,6 +412,7 @@ export const Settings = memo(function Settings() {
   return (
     <Page>
       <ServerSection />
+      <SetupChecklist />
       <DevicesSection />
       <AppearanceSection />
       <NotificationsSection />

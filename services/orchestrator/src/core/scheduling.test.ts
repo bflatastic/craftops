@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { HELD_REASON } from '@craftops/contracts';
 import type { AgentRunRequest, Change, TriageOutput } from '@craftops/contracts';
 import { defaultOutput, workItemNumberOf } from '@craftops/test-fixtures';
 import type { FakeStep } from '@craftops/test-fixtures';
@@ -497,29 +498,37 @@ describe('operator controls', () => {
     await h.core.stop();
   });
 
-  it('pauses automation when a repository is enabled: tasks are listed, and nothing starts until a person resumes', async () => {
+  it('where the user picks the work, lists what it finds and starts nothing until a task is started', async () => {
     const h = harness();
     const [repo] = await h.core.syncRepos(USER);
-    h.issue('One');
-    expect(h.core.patchRepo(repo!.id, { enabled: true, mode: 'draft_pr' }, USER)).toMatchObject({ enabled: true, lastSyncedAt: null });
-    expect(h.core.snapshot().server).toMatchObject({ paused: true, pausedReason: 'acme/app was enabled: nothing starts until you resume' });
-    expect(h.core.events({ type: 'server.paused', limit: 5 })).toMatchObject([{ actor: USER, data: { reason: 'repository_enabled' } }]);
-    await h.settle();
-    expect(h.tasks().map((task) => task.state)).toEqual(['discovered']);
-    expect(h.claude.calls).toEqual([]);
-
-    // a change that does not switch the repository on leaves a running server running
-    h.core.setPaused(false, null, USER);
-    h.core.patchRepo(repo!.id, { mode: 'read_only' }, USER);
+    const [one, two, three] = [h.issue('One'), h.issue('Two'), h.issue('Three')];
+    // a repository is on "you pick" unless it is set otherwise, and enabling it does not pause anything
+    expect(h.core.patchRepo(repo!.id, { enabled: true, mode: 'draft_pr' }, USER)).toMatchObject({ enabled: true, autoStart: false, lastSyncedAt: null });
     expect(h.core.snapshot().server.paused).toBe(false);
     await h.settle();
-    expect(h.claude.calls.length).toBeGreaterThan(0);
+    expect(h.tasks().map((task) => [task.state, task.stateReason, task.startedAt])).toEqual(Array(3).fill(['discovered', HELD_REASON, null]));
+    expect(h.claude.calls).toEqual([]);
 
-    // a pause that was already there keeps its own reason
-    h.core.patchRepo(repo!.id, { enabled: false }, USER);
-    h.core.setPaused(true, 'Deploy freeze', USER);
-    h.core.patchRepo(repo!.id, { enabled: true }, USER);
-    expect(h.core.snapshot().server.pausedReason).toBe('Deploy freeze');
+    // starting one works on that one only, and it cannot be started twice
+    expect(h.core.taskAction(h.task(one).id, { action: 'start' }, USER)).toMatchObject({ ok: true });
+    await h.settle();
+    expect(h.task(one)).toMatchObject({ state: 'waiting_ci', startedAt: expect.any(String) });
+    expect(h.core.events({ type: 'task.started', limit: 5 })).toMatchObject([{ taskId: h.task(one).id, actor: USER }]);
+    expect(h.task(two)).toMatchObject({ state: 'discovered', startedAt: null });
+    expect(h.core.taskAction(h.task(one).id, { action: 'start' }, USER)).toMatchObject({ ok: false, error: 'This task does not wait to be started' });
+
+    // resuming a task that was paused before it began is a go-ahead too
+    h.core.taskAction(h.task(two).id, { action: 'pause' }, USER);
+    h.core.taskAction(h.task(two).id, { action: 'resume' }, USER);
+    await h.settle();
+    expect(h.task(two)).toMatchObject({ state: 'waiting_ci', startedAt: expect.any(String) });
+    expect(h.task(three)).toMatchObject({ state: 'discovered', startedAt: null });
+
+    // set to work by itself, the repository takes on the rest; back on "you pick", what has begun goes on
+    h.core.patchRepo(repo!.id, { autoStart: true }, USER);
+    await h.settle();
+    expect(h.task(three)).toMatchObject({ state: 'waiting_ci', startedAt: expect.any(String) });
+    expect(h.core.taskAction(h.task(three).id, { action: 'start' }, USER)).toMatchObject({ ok: false });
     await h.core.stop();
   });
 

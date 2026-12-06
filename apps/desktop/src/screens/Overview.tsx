@@ -1,21 +1,124 @@
-import { AI_ROLES, PRIORITY_LABELS, type AgentRole, type Run, type Task } from '@craftops/contracts';
+import { AI_ROLES, PRIORITY_LABELS, WORK_LABELS, type AgentRole, type Run, type Task } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
 import { CircleDashed, Pause, Play } from 'lucide-react';
-import { memo, useMemo } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { Link } from 'wouter';
 import { taskPath } from '../app/router';
 import { SnapshotGate } from '../app/Shell';
-import { useRecentEvents, useRepoNames, useRuns, useServer, useTasks, useUsageSummary } from '../app/store';
+import { useGate, useRecentEvents, useRepoMap, useRepoNames, useRepos, useRuns, useServer, useTasks, useUsageSummary } from '../app/store';
 import { TaskLabel } from '../app/TaskLabel';
-import { eventMessage, groupOf, NEEDS_YOU, needsYou, upcomingTasks } from '../lib/tasks';
-import { cn, Elapsed, EmptyState, Meter, Money, Mono, Page, RelativeTime, Row, Rows, Section, StateIcon, StatusBadge, useMediaQuery } from '../ui';
+import { eventMessage, groupOf, NEEDS_YOU, needsYou, NOT_STARTED, pickableTasks, toggleSelection, upcomingTasks } from '../lib/tasks';
+import { Button, Checkbox, cn, Elapsed, EmptyState, Meter, Money, Mono, Page, RelativeTime, Row, Rows, Section, StateIcon, StatusBadge, useMediaQuery } from '../ui';
+import { SetupProblems } from './Checklist';
+import { RepoList } from './Repositories';
+import { useTaskActions } from './taskActions';
 
 /** enough to see every blocker on a typical day while Queue and Spend stay on the first screen at 1280×800 */
 const ATTENTION_SHOWN = 8;
 const UPCOMING_SHOWN = 8;
+/** what to start is chosen here from the top of the list; the whole list is one click away in Tasks */
+const PICK_SHOWN = 8;
+const NONE: ReadonlySet<string> = new Set();
 const ACTIVITY_SHOWN = 10;
 const LINK = 'rounded-sm text-accent-text hover:underline';
 const TASK_LINK = 'flex min-w-0 flex-[3] items-center gap-1.5 rounded-sm hover:underline';
+
+/* ───────────── where do I begin? ───────────── */
+
+/** Nothing is enabled yet: the first page is where a repository is chosen. */
+function GetStarted() {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 flex-col gap-1 border-b border-line px-4 py-4">
+        <h2 className="text-lg font-semibold">Choose a repository</h2>
+        <p className="max-w-[60rem] text-muted">Switch on the repositories CraftOps should work in. It then lists their open issues and pull requests on this page, and nothing starts until you pick it.</p>
+      </div>
+      <SetupProblems />
+      <RepoList />
+    </div>
+  );
+}
+
+const PickRow = memo(function PickRow({ task, checked, busy, gate, onToggle, onStart }: { task: Task; checked: boolean; busy: boolean; gate: string | null; onToggle: (id: string) => void; onStart: (task: Task) => void }) {
+  const repo = useRepoNames().get(task.repoId);
+  return (
+    <Row>
+      <Checkbox hideLabel label={`Select #${task.number}`} checked={checked} onChange={() => onToggle(task.id)} />
+      <span className="w-16 shrink-0 text-muted">{task.kind === 'pr_review' ? 'PR review' : 'Issue'}</span>
+      <Link href={taskPath(task.id)} className={TASK_LINK}>
+        <span className="shrink-0 text-muted">#{task.number}</span>
+        <span className="truncate" title={task.title}>
+          {task.title}
+        </span>
+      </Link>
+      {/* as in the attention list: the title needs the width first */}
+      <span className="max-w-32 shrink-0 truncate text-muted max-[1440px]:hidden">{repo}</span>
+      <span className="w-14 shrink-0 text-right text-muted">{PRIORITY_LABELS[task.priority]}</span>
+      <Button icon={<Play size={14} aria-hidden />} disabled={busy} disabledReason={gate} onClick={() => onStart(task)}>
+        {/* the number is part of the accessible name, so the buttons differ */}
+        Start<span className="sr-only"> #{task.number}</span>
+      </Button>
+    </Row>
+  );
+});
+
+/** What was found and waits for a go-ahead, in the repositories where the user picks the work. */
+function PickWork({ tasks }: { tasks: readonly Task[] }) {
+  const repos = useRepoMap();
+  const paused = useServer()?.paused ?? false;
+  const gate = useGate();
+  const actions = useTaskActions();
+  const waiting = useMemo(() => pickableTasks(tasks, repos), [tasks, repos]);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(NONE);
+  const toggle = useCallback((id: string) => setSelected((prev) => toggleSelection(prev, [], id, null, false)), []);
+  // the rows keep one handler while the action state changes around it
+  const request = useRef(actions.request);
+  request.current = actions.request;
+  const start = useCallback((task: Task) => request.current([task], { action: 'start' }), []);
+
+  const picking = useMemo(() => [...repos.values()].filter((r) => r.enabled && !r.autoStart), [repos]);
+  // every enabled repository works by itself: there is nothing to pick
+  if (!picking.length && !waiting.length) return null;
+  const shown = waiting.slice(0, PICK_SHOWN);
+  // a task that was started meanwhile has left the list, and the selection with it
+  const chosen = shown.filter((t) => selected.has(t.id));
+  const looking = picking.find((r) => r.lastSyncedAt === null);
+  return (
+    <Section
+      title="Pick what to work on"
+      aside={
+        <>
+          {waiting.length > PICK_SHOWN && <Link href={`/tasks?status=${NOT_STARTED}`} className={LINK}>{`All ${waiting.length}`}</Link>}
+          {chosen.length > 0 && (
+            <Button variant="primary" icon={<Play size={14} aria-hidden />} pending={actions.pending === 'start'} disabledReason={gate} onClick={() => actions.request(chosen, { action: 'start' })}>
+              Start {chosen.length} selected
+            </Button>
+          )}
+        </>
+      }
+    >
+      {shown.length ? (
+        <>
+          <Rows label="Tasks waiting to be started">
+            {shown.map((t) => (
+              <PickRow key={t.id} task={t} checked={selected.has(t.id)} busy={!!actions.pending} gate={gate} onToggle={toggle} onStart={start} />
+            ))}
+          </Rows>
+          <p className="pt-1.5 text-sm text-muted">
+            {paused ? 'Automation is paused: what you start begins when you resume. ' : 'Nothing here runs or costs anything until you start it. '}
+            To have a repository take on everything by itself, set its work to {WORK_LABELS.automatic} in{' '}
+            <Link href="/repositories" className={LINK}>
+              Repositories
+            </Link>
+            .
+          </p>
+        </>
+      ) : (
+        <EmptyState title={looking ? `Looking for open issues and pull requests in ${looking.owner}/${looking.name}…` : 'Nothing is waiting to be started. New issues and pull requests in your repositories show up here.'} />
+      )}
+    </Section>
+  );
+}
 
 /* ───────────── is it running? ───────────── */
 
@@ -252,7 +355,8 @@ const UpcomingRow = memo(function UpcomingRow({ task, position }: { task: Task; 
 });
 
 function Upcoming({ tasks }: { tasks: readonly Task[] }) {
-  const upcoming = useMemo(() => upcomingTasks(tasks), [tasks]);
+  const repos = useRepoMap();
+  const upcoming = useMemo(() => upcomingTasks(tasks, repos), [tasks, repos]);
   return (
     <Section title="Upcoming work" aside={upcoming.length > UPCOMING_SHOWN && <Link href="/tasks?status=g%3Abacklog" className={LINK}>{`All ${upcoming.length}`}</Link>}>
       {upcoming.length ? (
@@ -265,7 +369,7 @@ function Upcoming({ tasks }: { tasks: readonly Task[] }) {
           <p className="pt-1.5 text-sm text-muted">Ordered by priority, then age. The scheduler also applies scope locks, dependencies and limits when it dispatches.</p>
         </>
       ) : (
-        <EmptyState title="The queue is empty. New work appears when an enabled repository has eligible issues or pull requests." />
+        <EmptyState title="Nothing is lined up. Work you start, and eligible work in a repository set to Automatic, appears here." />
       )}
     </Section>
   );
@@ -313,45 +417,48 @@ function RecentActivity() {
 const COLUMN = 'flex min-w-0 flex-col gap-8';
 
 export const Overview = memo(function Overview() {
+  return <SnapshotGate>{useRepos().some((r) => r.enabled) ? <Dashboard /> : <GetStarted />}</SnapshotGate>;
+});
+
+function Dashboard() {
   const tasks = useTasks();
   // the DOM order is the reading order in both layouts, so focus never jumps around the page
   const twoColumns = useMediaQuery('(min-width: 1200px)');
   const status = <StatusLine />;
+  const pick = <PickWork tasks={tasks} />;
   const agents = <AgentSlots />;
   const attention = <Attention tasks={tasks} />;
   const queue = <Queue tasks={tasks} />;
   const spend = <Spend />;
   const upcoming = <Upcoming tasks={tasks} />;
   const recent = <RecentActivity />;
-  return (
-    <SnapshotGate>
-      {twoColumns ? (
-        <Page wide className="max-w-[92rem]">
-          <div className="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] items-start gap-x-12">
-            <div className={COLUMN}>
-              {status}
-              {attention}
-              {upcoming}
-              {recent}
-            </div>
-            <div className={COLUMN}>
-              {agents}
-              {queue}
-              {spend}
-            </div>
-          </div>
-        </Page>
-      ) : (
-        <Page wide>
+  return twoColumns ? (
+    <Page wide className="max-w-[92rem]">
+      <div className="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] items-start gap-x-12">
+        <div className={COLUMN}>
           {status}
-          {agents}
+          {pick}
           {attention}
-          {queue}
-          {spend}
           {upcoming}
           {recent}
-        </Page>
-      )}
-    </SnapshotGate>
+        </div>
+        <div className={COLUMN}>
+          {agents}
+          {queue}
+          {spend}
+        </div>
+      </div>
+    </Page>
+  ) : (
+    <Page wide>
+      {status}
+      {pick}
+      {agents}
+      {attention}
+      {queue}
+      {spend}
+      {upcoming}
+      {recent}
+    </Page>
   );
-});
+}

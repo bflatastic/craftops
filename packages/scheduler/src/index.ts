@@ -1,4 +1,4 @@
-import { ACTIVE_STATES, AI_ROLES, canTransition, isActive } from '@craftops/contracts';
+import { ACTIVE_STATES, AI_ROLES, HELD_REASON, awaitsStart, canTransition, isActive } from '@craftops/contracts';
 import type { AgentRole, PlanDispatch, Policy, RoleModel, SchedulerDecision, ScopeLock, Task, TaskState } from '@craftops/contracts';
 
 /** An empty path ("./", ".") is the repository root, so it locks everything. */
@@ -105,6 +105,8 @@ export const planDispatch: PlanDispatch = (input) => {
     if (t.usage.costUsd >= policy.budgets.perTaskUsd) return move(t, 'blocked', `Task budget reached (${usd(t.usage.costUsd)} of ${usd(policy.budgets.perTaskUsd)})`);
     if (t.attempts >= policy.retries.maxAttempts) return move(t, 'failed', `Gave up after ${t.attempts} of ${policy.retries.maxAttempts} dispatch attempts`);
     if (!repos.get(t.repoId)?.enabled) return explain(t, 'Repository is disabled');
+    // where the user picks the work, nothing runs for a task until someone starts it: no triage, no queue, no lock
+    if (awaitsStart(t, repos.get(t.repoId))) return explain(t, HELD_REASON);
     const ready = now >= (input.taskNotBefore[t.id] ?? 0);
 
     switch (t.state) {

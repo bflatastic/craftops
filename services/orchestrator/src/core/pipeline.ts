@@ -380,7 +380,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       if (fixing) {
         // our commit on their branch: remembered with the commit on GitHub it sits on, until it is pushed
         if (fixBase(task.id) === null) store.note.set('fix_base', task.id, task.headSha);
-        store.note.set('fix_commits', task.id, JSON.stringify([...fixCommits(task.id), { sha: head, subject: firstLine(subject) } satisfies FixCommit]));
+        store.note.set('fix_commits', task.id, JSON.stringify([...fixCommits(task.id), { sha: head, subject: subject.split('\n', 1)[0]! } satisfies FixCommit]));
       }
       const restricted = paths.filter((p) => matchesAny(p, policy.paths.restricted));
       if (restricted.length) {
@@ -430,11 +430,13 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       return;
     }
 
-    // code CraftOps did not write runs only where the rules allow it: in a container, or on this computer. Otherwise CI is the evidence.
-    const runner = !commands.length ? null : runContributorCode === 'host' ? 'host' : runContributorCode === 'container_only' && (await workspace.capabilities()).container ? 'container' : null;
+    // Code CraftOps did not write runs only where the rules allow it: in a container, or on this computer once a review has read it
+    // and CraftOps is fixing it. A commit nobody has looked at yet is never run here: CI is its evidence.
+    const fixing = fixBase(task.id) !== null;
+    const runner = !commands.length ? null : runContributorCode === 'host' && fixing ? 'host' : runContributorCode === 'container_only' && (await workspace.capabilities()).container ? 'container' : null;
     const results = runner ? await workspace.validate(ws.path, commands, { runner, signal, onLog: log }) : null;
     // GitHub has no checks for a fix that is not pushed yet
-    const ci = fixBase(task.id) === null ? cleanCi(await github.getChecks(repo, head, task.baseRef ?? undefined)) : [];
+    const ci = fixing ? [] : cleanCi(await github.getChecks(repo, head, task.baseRef ?? undefined));
     rt.complete(run, { sha: head }, () => {
       const local = results ? results.map((r) => localToCheck(r, store.iso())) : ci.length ? [] : [skipped('This code is not executed; read-only inspection only.')];
       const checks = [...store.setChecks(task.id, head, 'local', local), ...store.setChecks(task.id, head, 'ci', ci.map((c) => ciToCheck(c, store.iso())))];

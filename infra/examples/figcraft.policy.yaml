@@ -20,7 +20,7 @@ validation:
   # Wait for FigCraft's own required GitHub checks before a PR is shown as ready for merge review.
   requireCi: true
   # Community PRs are inspected read-only; their code is never executed on the host.
-  # "host" runs it on this computer, and is needed for publishing.fixReviewedPrs.
+  # "host" runs it on this computer once a review has read it, and is needed for publishing.fixReviewedPrs.
   runContributorCode: never
 
 branches:

@@ -119,6 +119,8 @@ describe('model-written text on its way out (M3)', () => {
     expect(commitSubject('--amend --no-verify\nFixes #99')).toBe('amend --no-verify');
     expect(commitSubject(' - Add <T> support, closes #4 @bob')).toBe('Add <T> support, #4 @‍bob');
     expect(commitSubject('y'.repeat(200))).toHaveLength(73);
+    // a long subject ends at a word
+    expect(commitSubject('word '.repeat(20))).toBe(`${Array(14).fill('word').join(' ')}…`);
     expect(commitSubject('\n')).toBe('Update');
   });
 

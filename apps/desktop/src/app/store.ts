@@ -39,6 +39,7 @@ function derived<K extends object, V>(compute: (slice: K) => V) {
   };
 }
 const tasksById = derived((tasks: readonly Task[]) => new Map(tasks.map((t) => [t.id, t])));
+const reposById = derived((repos: readonly Repo[]) => new Map(repos.map((r) => [r.id, r])));
 const repoNames = derived((repos: readonly Repo[]) => new Map(repos.map((r) => [r.id, `${r.owner}/${r.name}`])));
 const runningByTask = derived((runs: readonly Run[]) => {
   const byTask = new Map<string, Run>();
@@ -46,10 +47,13 @@ const runningByTask = derived((runs: readonly Run[]) => {
   return byTask;
 });
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
+const NO_REPOS: ReadonlyMap<string, Repo> = new Map();
 
 export const useTask = (id: string | null) => useRealtime((s) => (id && s.snapshot ? (tasksById(s.snapshot.tasks).get(id) ?? null) : null));
 /** repo id → "owner/name" */
 export const useRepoNames = (): ReadonlyMap<string, string> => useRealtime((s) => (s.snapshot ? repoNames(s.snapshot.repos) : NO_NAMES));
+/** repo id → repository */
+export const useRepoMap = (): ReadonlyMap<string, Repo> => useRealtime((s) => (s.snapshot ? reposById(s.snapshot.repos) : NO_REPOS));
 /** The run working on a task right now, if any. */
 export const useRunningRun = (taskId: string) => useRealtime((s) => (s.snapshot ? runningByTask(s.snapshot.runs).get(taskId) : undefined));
 

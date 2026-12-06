@@ -15,7 +15,7 @@ export const makeTask = (over: Partial<Task> = {}): Task => ({
   labels: ['agent'],
   state: 'queued',
   stateReason: null,
-  pausedFrom: null,
+  pausedFrom: null, startedAt: null,
   priority: 2,
   complexity: null,
   scope: [],
@@ -40,7 +40,7 @@ export const makeTask = (over: Partial<Task> = {}): Task => ({
   ...over,
 });
 
-export const makeRepo = (over: Partial<Repo> = {}): Repo => ({ id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: NOW, ...over });
+export const makeRepo = (over: Partial<Repo> = {}): Repo => ({ id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', autoStart: true, priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: NOW, ...over });
 
 export const makeRun = (over: Partial<Run> = {}): Run => ({
   id: 'run1',

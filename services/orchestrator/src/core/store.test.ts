@@ -7,9 +7,9 @@ import { MIGRATIONS } from './migrations';
 import { createStore } from './store';
 import type { ChangeBatch } from './types';
 
-const repo: Repo = { id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null };
+const repo: Repo = { id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', autoStart: true, priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null };
 const blank: Omit<Task, 'version' | 'updatedAt'> = {
-  id: 't1', repoId: 'r1', kind: 'issue', number: 1, title: 'A task', url: '', author: 'alice', contributorOwned: false, labels: ['agent'], state: 'discovered', stateReason: null, pausedFrom: null,
+  id: 't1', repoId: 'r1', kind: 'issue', number: 1, title: 'A task', url: '', author: 'alice', contributorOwned: false, labels: ['agent'], state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null,
   priority: 2, complexity: null, scope: ['src/a/'], dependsOn: [], plan: null, baseRef: null, baseSha: null, branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null,
   prNumber: null, prUrl: null, revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: 1, createdAt: '2026-01-15T12:00:00.000Z',
 };
@@ -92,10 +92,18 @@ describe('task transitions', () => {
 });
 
 describe('migrations', () => {
+  /** Fills a database of an older schema through today's store, which also writes columns that came later: they are lent for the writes and taken back. */
+  const LATER = [['repos', 'auto_start INTEGER NOT NULL DEFAULT 0'], ['tasks', 'started_at TEXT']] as const;
+  function fillOld(db: ReturnType<typeof openDb>, fill: (store: ReturnType<typeof createStore>) => void): void {
+    for (const [table, column] of LATER) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column}`);
+    fill(createStore(db, () => Date.UTC(2026, 0, 15, 12)));
+    for (const [table, column] of LATER) db.exec(`ALTER TABLE ${table} DROP COLUMN ${column.split(' ')[0]}`);
+  }
+
   it('lets a reopened item have a second task on a database that already holds tasks and their evidence', () => {
     const db = openDb(':memory:');
     migrate(db, 'core', MIGRATIONS.slice(0, 1));
-    const v1 = createStore(db, () => Date.UTC(2026, 0, 15, 12));
+    fillOld(db, (v1) => {
     v1.saveRepo(repo);
     v1.insertTask({ ...blank, state: 'closed' });
     v1.insertRun({
@@ -105,12 +113,19 @@ describe('migrations', () => {
     v1.setChecks('t1', 'abc', 'local', [{ name: 'test', required: true, status: 'passed', command: 'npm test', durationMs: 1, outputTail: null, url: null, finishedAt: null }]);
     v1.lock({ id: 't1', repoId: 'r1' }, ['src/a/']);
     expect(() => v1.insertTask({ ...blank, id: 't1-r2' })).toThrow(/UNIQUE/);
+    // a second item, which was worked on beyond triage
+    v1.insertTask({ ...blank, id: 't2', number: 2, state: 'closed' });
+    v1.insertRun({ ...v1.runsOf('t1')[0]!, id: 'run2', taskId: 't2', role: 'implement', stage: 'implementing' });
+    });
 
     migrate(db, 'core', MIGRATIONS);
     const store = createStore(db, () => Date.UTC(2026, 0, 15, 12));
     // nothing was lost, and what points at the task still does
     expect(store.task('t1')).toMatchObject({ id: 't1', state: 'closed', labels: ['agent'], scope: ['src/a/'] });
     expect(store.runsOf('t1')).toHaveLength(1);
+    // what was worked on counts as started, and what was only triaged waits to be picked; no repository starts work by itself
+    expect([store.task('t1')?.startedAt, store.task('t2')?.startedAt]).toEqual([null, blank.createdAt]);
+    expect(store.repo('r1')?.autoStart).toBe(false);
     expect(store.checksOf('t1')).toHaveLength(1);
     expect(store.locks()).toEqual([{ taskId: 't1', repoId: 'r1', paths: ['src/a/'] }]);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -120,18 +135,18 @@ describe('migrations', () => {
     store.insertTask({ ...blank, id: 't1-r2' });
     expect(store.tasksOfItem('r1', 'issue', 1)).toBe(2);
     // reconciliation works on the newest task of an item; the finished one stays as history
-    expect(store.tasksIn('r1').map((t) => t.id)).toEqual(['t1-r2']);
-    expect(store.tasks().map((t) => t.id)).toEqual(['t1', 't1-r2']);
+    expect(store.tasksIn('r1').map((t) => t.id)).toEqual(['t1-r2', 't2']);
+    expect(store.tasks().map((t) => t.id)).toEqual(['t1', 't1-r2', 't2']);
     // running it again is a no-op
     migrate(db, 'core', MIGRATIONS);
-    expect(store.taskCount()).toBe(2);
+    expect(store.taskCount()).toBe(3);
   });
 
   it('moves stored policies off the names the service used on GitHub, so they still validate', () => {
     const db = openDb(':memory:');
-    migrate(db, 'core', MIGRATIONS.slice(0, -1));
+    migrate(db, 'core', MIGRATIONS.slice(0, -2));
     const old = 'eligibility:\n  trustedLabels:\n    - craftops\nbranches:\n  botPrefix: craftops/\npublishing:\n  prBodyTemplate: "Closes #{issue}\\n\\n_Opened as a draft by CraftOps. A human must review and merge._"\n';
-    createStore(db, () => Date.UTC(2026, 0, 15, 12)).saveRepo({ ...repo, policyOverride: 'branches:\n  botPrefix: "craftops/"\n' });
+    fillOld(db, (store) => store.saveRepo({ ...repo, policyOverride: 'branches:\n  botPrefix: "craftops/"\n' }));
     db.prepare("INSERT INTO policy_versions (repo_id, version, yaml, workflow_md, author, note, created_at) VALUES (NULL, 1, ?, ?, '{}', NULL, '2026-01-15T12:00:00.000Z')").run(old, 'label `craftops`, branch `craftops/issue-1`');
     expect(parsePolicyYaml(old).ok).toBe(false);
 

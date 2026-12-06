@@ -4,7 +4,7 @@ import type { Repo, WorkItem } from '@craftops/contracts';
 import { branchNameFor, checkEligibility, isBotBranch, isProtectedBranch, matchesAny, priorityFor, renderTemplate } from './index';
 
 const repo = (over: Partial<Repo> = {}): Repo => ({
-  id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null,
+  id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', autoStart: true, priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null,
   ...over,
 });
 const issue = (over: Partial<WorkItem> = {}): WorkItem => ({

@@ -333,6 +333,13 @@ export const CODE = {
 +  return quarterTurn ? { width: image.height, height: image.width } : { width: image.width, height: image.height };
  }
 `),
+  exportFolder: patch('src/export/batch/dialog.ts', 21, `
+ export function openBatchExport(photos: Photo[]): BatchExportDialog {
+-  return new BatchExportDialog(photos, { folder: defaultFolder() });
++  // offer the folder chosen last time, when it still exists
++  return new BatchExportDialog(photos, { folder: settings.get('batchExport.folder') ?? defaultFolder() });
+ }
+`),
   curves: changes(
     patch('src/adjust/curves/histogram.ts', 10, `
 -export function histogram(pixels: Uint8ClampedArray): Uint32Array {

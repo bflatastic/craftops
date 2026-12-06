@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createHarness, makeSnapshot, type Harness } from '../test/harness';
+import { createHarness, makeRepo, makeSnapshot, makeTask, type Harness } from '../test/harness';
 import { NAV } from './router';
 import { Shell } from './Shell';
 
@@ -55,6 +55,69 @@ describe('global pause control', () => {
     act(() => h.push([{ entity: 'server', data: { ...makeSnapshot().server, paused: true, pausedReason: 'Budget reached' } }]));
     await waitFor(() => expect(pauseButton().textContent).toBe('Resume'));
     expect(screen.getAllByText(/Budget reached/).length).toBeGreaterThan(0);
+  });
+});
+
+describe('the first page', () => {
+  const main = () => within(screen.getByRole('main'));
+
+  it('asks for a repository, with the list right there, while none is enabled', async () => {
+    h.dispose();
+    h = createHarness(makeSnapshot({ repos: [makeRepo({ enabled: false })], tasks: [], runs: [] }));
+    h.routes.set('GET /setup/health', () => ({ items: [{ id: 'claude', label: 'Claude', status: 'error', detail: 'Not signed in.', action: 'Sign in to Claude on the server, then check again.' }, { id: 'policy', label: 'Rules', status: 'warn', detail: 'No validation commands.', action: null }], liveReady: false }));
+    await h.connect();
+    h.render(<Shell />);
+    expect(main().getByRole('heading', { name: 'Choose a repository' })).toBeTruthy();
+    expect(main().getByRole('switch', { name: 'Enable acme/app' })).toBeTruthy();
+    // only what stops work is said here; the whole checklist is in Settings
+    await waitFor(() => expect(main().getByText(/Claude: Not signed in\. Sign in to Claude/)).toBeTruthy());
+    expect(main().queryByText(/No validation commands/)).toBeNull();
+    expect(main().queryByRole('heading', { name: 'Pick what to work on' })).toBeNull();
+  });
+
+  it('lists what was found where the user picks the work, and starts only what is asked for', async () => {
+    h.dispose();
+    const found = [makeTask({ id: 'p1', number: 201, title: 'Crash on paste', state: 'discovered', priority: 2 }), makeTask({ id: 'p2', number: 202, title: 'Dark mode flicker', state: 'discovered', priority: 0 }), makeTask({ id: 'p3', number: 203, title: 'Slow export', state: 'discovered', priority: 3 })];
+    h = createHarness(makeSnapshot({ repos: [makeRepo({ autoStart: false })], tasks: [...found, makeTask({ id: 'q1', number: 204, title: 'Already going', startedAt: '2026-12-01T00:00:00Z' })] }));
+    const sent: unknown[] = [];
+    h.routes.set('POST /tasks/p2/actions', (body) => (sent.push(body), { taskId: 'p2', ok: true, error: null }));
+    h.routes.set('POST /tasks/bulk', (body) => (sent.push(body), [{ taskId: 'p1', ok: true, error: null }, { taskId: 'p3', ok: true, error: null }]));
+    await h.connect();
+    h.render(<Shell />);
+    const pick = within(main().getByRole('list', { name: 'Tasks waiting to be started' }));
+    // most important first; what is already going is not offered again
+    expect(pick.getAllByRole('listitem').map((row) => /#\d+/.exec(row.textContent!)![0])).toEqual(['#202', '#201', '#203']);
+    expect(within(main().getByRole('list', { name: 'Next tasks in dispatch order' })).getAllByRole('listitem').map((row) => /#\d+/.exec(row.textContent!)![0])).toEqual(['#204']);
+
+    fireEvent.click(pick.getByRole('button', { name: /^Start ?#202$/ }));
+    await waitFor(() => expect(sent).toEqual([{ action: 'start' }]));
+
+    fireEvent.click(pick.getByRole('checkbox', { name: 'Select #201' }));
+    fireEvent.click(pick.getByRole('checkbox', { name: 'Select #203' }));
+    fireEvent.click(main().getByRole('button', { name: 'Start 2 selected' }));
+    await waitFor(() => expect(sent[1]).toEqual({ taskIds: ['p1', 'p3'], action: { action: 'start' } }));
+  });
+
+  it('has nothing to pick where every enabled repository works by itself', async () => {
+    await h.connect();
+    h.render(<Shell />);
+    expect(main().getByRole('heading', { name: 'Needs your attention' })).toBeTruthy();
+    expect(main().queryByRole('heading', { name: 'Pick what to work on' })).toBeNull();
+  });
+
+  it('resumes from the paused strip, after saying what resuming does', async () => {
+    h.dispose();
+    h = createHarness(makeSnapshot({ repos: [makeRepo({ autoStart: false })], server: { ...makeSnapshot().server, paused: true, pausedReason: 'Deploy freeze' } }));
+    let resumed = false;
+    h.routes.set('POST /server/resume', () => ((resumed = true), { ...makeSnapshot().server, paused: false }));
+    await h.connect();
+    h.render(<Shell />);
+    const strip = screen.getByText(/Automation is paused — nothing runs/).closest('[role="status"]') as HTMLElement;
+    fireEvent.click(within(strip).getByRole('button', { name: 'Resume' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('Nothing else starts until you start it.');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Resume automation' }));
+    await waitFor(() => expect(resumed).toBe(true));
   });
 });
 

@@ -54,14 +54,10 @@ export function harness(options: HarnessOptions = {}) {
       return found;
     },
     detail: (number: number, kind: Task['kind'] = 'issue') => core.taskDetail(h.task(number, kind).id)!,
-    /** registers the fake repository and switches it on */
-    async enable(mode: 'draft_pr' | 'read_only' = 'draft_pr') {
+    /** registers the fake repository and switches it on. It works by itself, as most tests are about the work; `autoStart: false` leaves the picking to the test. */
+    async enable(mode: 'draft_pr' | 'read_only' = 'draft_pr', autoStart = true) {
       const [repo] = await core.syncRepos(USER);
-      const running = !core.snapshot().server.paused;
-      const enabled = core.patchRepo(repo!.id, { enabled: true, mode }, USER)!;
-      // enabling pauses automation: the tests that follow are about the work, so they start it as a person would
-      if (running) core.setPaused(false, null, USER);
-      return enabled;
+      return core.patchRepo(repo!.id, { enabled: true, mode, autoStart }, USER)!;
     },
     /** an eligible issue (carries the trusted label) */
     issue: (title: string, input: Partial<ItemInput> = {}) => github.addIssue(REPO, { title, labels: ['agent'], author: 'maintainer', ...input }).number,

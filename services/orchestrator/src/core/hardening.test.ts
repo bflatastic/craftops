@@ -252,7 +252,7 @@ describe('retry of a task that never got through triage (M6)', () => {
 });
 
 describe('live mode pause (M7)', () => {
-  it('starts paused, and keeps what the user chose across restarts', async () => {
+  it('can be made to start paused, and keeps what the user chose across restarts', async () => {
     const dbPath = tempDb();
     const first = harness({ dbPath, core: { startPaused: true } });
     expect(first.core.snapshot().server.paused).toBe(true);

@@ -60,7 +60,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
     const task = store.insertTask({
       id: previous ? `${previous.id.replace(/-r\d+$/, '')}${round}` : randomUUID(),
       repoId: repo.id, kind, number: item.number, title: item.title, url: item.url, author: item.author,
-      contributorOwned: item.pr !== null && !isOwn(repo, item), labels: item.labels, state: 'discovered', stateReason: null, pausedFrom: null,
+      contributorOwned: item.pr !== null && !isOwn(repo, item), labels: item.labels, state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null,
       priority: priorityFor(item.labels, policy), complexity: null, scope: [], dependsOn: [], plan: null, baseRef: item.pr?.baseRef ?? null, baseSha: item.pr?.baseSha ?? null,
       // new work on a reopened issue gets its own branch (and pull request): the earlier one may be merged, or still checked out
       branch: item.pr?.headRef ?? (previous ? `${branchNameFor(item, policy)}${round}` : null), headSha: item.pr?.headSha ?? null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null,

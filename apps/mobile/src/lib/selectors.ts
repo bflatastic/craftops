@@ -1,5 +1,5 @@
 import type { RealtimeState } from '@craftops/api-client';
-import { ATTENTION_STATES, type ActivityEvent, type Repo, type Run, type Task, type TaskState } from '@craftops/contracts';
+import { ATTENTION_STATES, awaitsStart, type ActivityEvent, type Repo, type Run, type Task, type TaskState } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META, type StateMeta } from '@craftops/design-tokens';
 
 export type Group = StateMeta['group'];
@@ -33,6 +33,14 @@ const needsAttention = (state: TaskState) => (ATTENTION_STATES as readonly TaskS
 /** Blocked and failed first, then ready for merge review. */
 export const needsYou = (tasks: Task[]) => tasks.filter((t) => needsAttention(t.state)).sort(byWorkOrder);
 export const countNeedsYou = (s: RealtimeState) => selectTasks(s).reduce((n, t) => n + (needsAttention(t.state) ? 1 : 0), 0);
+
+/** Found in an enabled repository where the user picks the work, and not asked for yet: nothing runs for it until it is started. */
+export const waitsForStart = (task: Task, repo: Pick<Repo, 'enabled' | 'autoStart'> | undefined) => !!repo?.enabled && awaitsStart(task, repo);
+/** What the user can start, most important first, then the oldest. */
+export function pickable(tasks: Task[], repos: Repo[]): Task[] {
+  const byId = new Map(repos.map((repo) => [repo.id, repo]));
+  return tasks.filter((t) => waitsForStart(t, byId.get(t.repoId))).sort(byWorkOrder);
+}
 
 export const isGroupFilter = (value: unknown): value is GroupFilter => value === 'open' || STATE_GROUPS.some((g) => g.id === value);
 

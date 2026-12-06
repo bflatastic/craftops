@@ -68,7 +68,7 @@ side states:      waiting_dependency · waiting_scope_lock · rate_limited · pa
 
 ## Demo mode
 
-Demo mode is the same core, scheduler, gate and pipeline running on fake ports and seeded fictional data (`packages/test-fixtures`). It is the default; live mode requires explicit configuration and stays paused until you start it from an app. That choice is stored and survives restarts; the startup banner prints the actual state.
+Demo mode is the same core, scheduler, gate and pipeline running on fake ports and seeded fictional data (`packages/test-fixtures`). It is the default; live mode requires explicit configuration. There a task runs only once someone starts it (`Task.startedAt`), unless its repository is set to start work by itself (`Repo.autoStart`); the scheduler holds everything else. The global pause is stored and survives restarts; the startup banner prints the actual state.
 
 ## Relation to OpenAI Symphony
 

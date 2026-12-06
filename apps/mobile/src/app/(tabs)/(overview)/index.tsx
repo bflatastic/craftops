@@ -1,4 +1,4 @@
-import { resumeSummary } from '@craftops/contracts';
+import { resumeSummary, type Task } from '@craftops/contracts';
 import { STATE_GROUPS, radius, space, type Tone } from '@craftops/design-tokens';
 import { router } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
@@ -9,15 +9,16 @@ import { EventRow } from '@/components/EventRow';
 import { Icon, type IconName } from '@/components/Icon';
 import { StatusStrip } from '@/components/StatusStrip';
 import { TaskRow } from '@/components/TaskRow';
-import { Button, ListPlaceholder, Note, Row, SectionHeader, T, useRefresh } from '@/components/ui';
+import { Button, ListPlaceholder, NavRow, Note, Row, SectionHeader, T, useRefresh } from '@/components/ui';
 import { controlBlock } from '@/lib/actions';
 import { ROLE_LABELS, formatElapsed, formatUsd, percentOf } from '@/lib/format';
 import { confirm, confirmed } from '@/lib/perform';
-import { activeWorkers, groupCounts, needsYou, repoLabel, selectEvents, selectLive, selectPhase, selectRepos, selectRuns, selectServer, selectTasks, selectUsage } from '@/lib/selectors';
+import { activeWorkers, groupCounts, needsYou, pickable, repoLabel, selectEvents, selectLive, selectPhase, selectRepos, selectRuns, selectServer, selectTasks, selectUsage } from '@/lib/selectors';
 import { getActive, resync, until, useRealtime } from '@/lib/session';
 import { toneColor, useColors } from '@/lib/theme';
 
 const NEEDS_YOU_SHOWN = 20;
+const PICK_SHOWN = 10;
 const RECENT_EVENTS_SHOWN = 5;
 const ELAPSED_TICK_MS = 30_000;
 /** Share of a spending limit at which the bar turns to a warning. */
@@ -53,7 +54,7 @@ function Status() {
   return (
     <>
       {server.paused ? (
-        <StateLine icon="pause" tone="warning" title="Automation paused" detail={server.pausedReason ?? 'No new work starts until it is resumed.'} />
+        <StateLine icon="pause" tone="warning" title="Automation paused" detail={server.pausedReason ?? 'Nothing runs until it is resumed, including tasks you started.'} />
       ) : (
         <StateLine icon="circle-check" tone="success" title="Automation running" detail={server.mode === 'demo' ? 'Demo server — agents are simulated.' : null} />
       )}
@@ -118,31 +119,56 @@ function Workers() {
   );
 }
 
-function NeedsYou() {
-  const tasks = useRealtime(selectTasks);
+/** A capped list of tasks under a heading: how many there are, the first of them, and where the rest is. */
+function TaskSection({ title, tasks, shown, empty, startable }: { title: string; tasks: Task[]; shown: number; empty: string; startable?: boolean }) {
   const repos = useRealtime(selectRepos);
   const block = useControlBlock();
-  const waiting = useMemo(() => needsYou(tasks), [tasks]);
   const repoNames = useMemo(() => new Map(repos.map((repo) => [repo.id, repoLabel(repo)])), [repos]);
   return (
     <>
-      <SectionHeader title="Needs you" detail={waiting.length ? String(waiting.length) : undefined} />
-      {waiting.length === 0 ? (
+      <SectionHeader title={title} detail={tasks.length ? String(tasks.length) : undefined} />
+      {tasks.length === 0 ? (
         <Row>
           <T variant="secondary" color="textMuted">
-            Nothing is waiting on you.
+            {empty}
           </T>
         </Row>
       ) : (
-        waiting.slice(0, NEEDS_YOU_SHOWN).map((task) => <TaskRow key={task.id} task={task} repo={repoNames.get(task.repoId) ?? 'Unknown repository'} block={block} />)
+        tasks.slice(0, shown).map((task) => <TaskRow key={task.id} task={task} repo={repoNames.get(task.repoId) ?? 'Unknown repository'} block={block} startable={startable} />)
       )}
-      {waiting.length > NEEDS_YOU_SHOWN ? (
+      {tasks.length > shown ? (
         <Row>
           <T variant="secondary" color="textMuted">
-            And {waiting.length - NEEDS_YOU_SHOWN} more in Tasks.
+            And {tasks.length - shown} more in Tasks.
           </T>
         </Row>
       ) : null}
+    </>
+  );
+}
+
+/** What was found and waits for a go-ahead, in the repositories where the user picks the work. */
+function PickWork() {
+  const tasks = useRealtime(selectTasks);
+  const repos = useRealtime(selectRepos);
+  const waiting = useMemo(() => pickable(tasks, repos), [tasks, repos]);
+  // every enabled repository works by itself: there is nothing to pick
+  if (!waiting.length && !repos.some((repo) => repo.enabled && !repo.autoStart)) return null;
+  return <TaskSection title="Pick what to work on" tasks={waiting} shown={PICK_SHOWN} empty="Nothing is waiting to be started. New issues and pull requests show up here." startable />;
+}
+
+function NeedsYou() {
+  const tasks = useRealtime(selectTasks);
+  const waiting = useMemo(() => needsYou(tasks), [tasks]);
+  return <TaskSection title="Needs you" tasks={waiting} shown={NEEDS_YOU_SHOWN} empty="Nothing is waiting on you." />;
+}
+
+/** Nothing is enabled yet: the first screen says where to begin. */
+function GetStarted() {
+  return (
+    <>
+      <SectionHeader title="Get started" />
+      <NavRow label="Choose a repository" description="Nothing is switched on yet. Once you enable a repository, its open issues and pull requests are listed here, and nothing starts until you pick it." onPress={() => router.push('/repositories')} />
     </>
   );
 }
@@ -234,10 +260,10 @@ function PauseBar() {
     const next = !paused;
     const { api, realtime } = getActive().client;
     const { snapshot } = realtime.getState();
-    // resuming starts unattended work: say what it sets in motion first
+    // resuming lets agent runs start again: say which first
     const agreed = next
       ? confirm('Pause automation?', 'Running agents will be stopped. Tasks keep their place.', 'Pause', 'Keep running')
-      : confirm('Start working?', resumeSummary(snapshot?.tasks ?? [], snapshot?.repos ?? []), 'Resume', 'Stay paused');
+      : confirm('Resume automation?', resumeSummary(snapshot?.tasks ?? [], snapshot?.repos ?? []), 'Resume', 'Stay paused');
     if (!(await agreed)) return;
     setError(null);
     setPending(next ? 'Pausing…' : 'Resuming…');
@@ -273,6 +299,7 @@ function PauseBar() {
 export default function OverviewScreen() {
   const phase = useRealtime(selectPhase);
   const error = useRealtime((s) => s.error);
+  const started = useRealtime((s) => s.snapshot?.repos.some((repo) => repo.enabled) ?? false);
   const { refreshControl } = useRefresh(resync);
 
   return (
@@ -287,11 +314,18 @@ export default function OverviewScreen() {
         {phase === 'ready' ? (
           <>
             <Status />
-            <Workers />
-            <NeedsYou />
-            <Queue />
-            <Spend />
-            <RecentEvents />
+            {started ? (
+              <>
+                <PickWork />
+                <Workers />
+                <NeedsYou />
+                <Queue />
+                <Spend />
+                <RecentEvents />
+              </>
+            ) : (
+              <GetStarted />
+            )}
           </>
         ) : (
           <ListPlaceholder phase={phase} error={error} onRetry={() => getActive().client.realtime.retryNow()} title="" />

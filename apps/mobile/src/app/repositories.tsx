@@ -1,4 +1,4 @@
-import { PRIORITY_LABELS, ENABLE_HOLD, REPO_LIMITS, REPO_MODE_LABELS, grantsMore, repoGrants, type Repo, type RepoPatch } from '@craftops/contracts';
+import { PRIORITY_LABELS, REPO_LIMITS, REPO_MODE_LABELS, WORK_LABELS, automaticNote, enableNote, grantsMore, repoGrants, type Repo, type RepoPatch } from '@craftops/contracts';
 import { space } from '@craftops/design-tokens';
 import { Stack } from 'expo-router';
 import { useDeferredValue, useMemo, useState } from 'react';
@@ -15,6 +15,7 @@ import { useColors } from '@/lib/theme';
 const HEALTH_LABELS: Record<Repo['health'], string> = { ok: 'Healthy', degraded: 'Degraded', unreachable: 'Unreachable', unknown: 'Health unknown' };
 const MODES = Object.keys(REPO_MODE_LABELS) as Repo['mode'][];
 const SYNC = 'sync';
+const workLabel = (repo: Pick<Repo, 'autoStart'>) => WORK_LABELS[repo.autoStart ? 'automatic' : 'pick'];
 const keyOf = (repo: Repo) => repo.id;
 /** enabled first, then by priority, then by name: the same order as the desktop app */
 const byUse = (a: Repo, b: Repo) => Number(b.enabled) - Number(a.enabled) || a.priority - b.priority || repoLabel(a).localeCompare(repoLabel(b));
@@ -50,14 +51,16 @@ export default function RepositoriesScreen() {
 
   const change = async (repo: Repo, patch: RepoPatch) => {
     const name = repoLabel(repo);
-    // enabling a repository, or letting an enabled one publish, asks first and says exactly what is granted
+    // enabling a repository, or letting an enabled one publish or start work by itself, asks first and says exactly what is granted
     if (grantsMore(repo, patch)) {
       const mode = patch.mode ?? repo.mode;
       const grants = repoGrants(mode)
         .map((grant) => `• ${grant}`)
         .join('\n');
-      const agreed = await confirm(patch.enabled ? `Enable ${name}?` : `Allow draft pull requests in ${name}?`, `In ${REPO_MODE_LABELS[mode]} mode CraftOps may:\n${grants}\n\n${REPO_LIMITS}${patch.enabled ? `\n\n${ENABLE_HOLD}` : ''}`, patch.enabled ? 'Enable' : 'Allow draft PRs', 'Not now');
-      if (!agreed) return;
+      const agreed = patch.autoStart
+        ? confirm(`Set ${name} to ${WORK_LABELS.automatic}?`, automaticNote(repo, getActive().client.realtime.getState().snapshot?.tasks ?? []), `Set to ${WORK_LABELS.automatic}`, 'Not now')
+        : confirm(patch.enabled ? `Enable ${name}?` : `Allow draft pull requests in ${name}?`, `In ${REPO_MODE_LABELS[mode]} mode CraftOps may:\n${grants}\n\n${REPO_LIMITS}${patch.enabled ? `\n\n${enableNote(repo)}` : ''}`, patch.enabled ? 'Enable' : 'Allow draft PRs', 'Not now');
+      if (!(await agreed)) return;
     }
     await run(
       repo.id,
@@ -75,6 +78,7 @@ export default function RepositoriesScreen() {
 
   const choices: Choice[] = editing
     ? [
+        { id: 'work', label: `Work: switch to ${WORK_LABELS[editing.autoStart ? 'pick' : 'automatic']}`, onPress: () => void change(editing, { autoStart: !editing.autoStart }) },
         ...MODES.filter((mode) => mode !== editing.mode).map((mode) => ({ id: mode, label: `Switch to ${REPO_MODE_LABELS[mode]}`, onPress: () => void change(editing, { mode }) })),
         ...PRIORITY_LABELS.flatMap((label, priority) => (priority === editing.priority ? [] : [{ id: `priority-${priority}`, label: `Priority: ${label}`, onPress: () => void change(editing, { priority }) }])),
       ]
@@ -92,7 +96,7 @@ export default function RepositoriesScreen() {
           onPress={() => void run(SYNC, async () => void (await getActive().client.api.syncRepos()), 'Repositories synced from GitHub.')}
         />
       </Stack.Toolbar>
-      {editing ? <ActionSheet title={repoLabel(editing)} message={block ?? editing.healthDetail ?? `${REPO_MODE_LABELS[editing.mode]} · ${PRIORITY_LABELS[editing.priority]} priority · branch ${editing.defaultBranch}`} choices={block ? [] : choices} onClose={() => setEditingId(null)} /> : null}
+      {editing ? <ActionSheet title={repoLabel(editing)} message={block ?? editing.healthDetail ?? `${workLabel(editing)} · ${REPO_MODE_LABELS[editing.mode]} · ${PRIORITY_LABELS[editing.priority]} priority · branch ${editing.defaultBranch}`} choices={block ? [] : choices} onClose={() => setEditingId(null)} /> : null}
       <FlatList
         data={visible}
         keyExtractor={keyOf}
@@ -118,13 +122,13 @@ export default function RepositoriesScreen() {
           </View>
         }
         renderItem={({ item }) => (
-          <Row style={styles.row} onPress={() => setEditingId(item.id)} accessibilityLabel={`${repoLabel(item)}, ${REPO_MODE_LABELS[item.mode]}, ${PRIORITY_LABELS[item.priority]} priority, ${HEALTH_LABELS[item.health]}`} accessibilityHint="Opens mode and priority.">
+          <Row style={styles.row} onPress={() => setEditingId(item.id)} accessibilityLabel={`${repoLabel(item)}, ${workLabel(item)}, ${REPO_MODE_LABELS[item.mode]}, ${PRIORITY_LABELS[item.priority]} priority, ${HEALTH_LABELS[item.health]}`} accessibilityHint="Opens who picks the work, mode and priority.">
             <View style={styles.fill}>
               <T numberOfLines={1} ellipsizeMode="middle">
                 {repoLabel(item)}
               </T>
               <T variant="secondary" color={item.health === 'ok' || item.health === 'unknown' ? 'textMuted' : 'warning'}>
-                {REPO_MODE_LABELS[item.mode]} · {PRIORITY_LABELS[item.priority]}
+                {workLabel(item)} · {REPO_MODE_LABELS[item.mode]} · {PRIORITY_LABELS[item.priority]}
                 {item.health === 'ok' ? '' : ` · ${HEALTH_LABELS[item.health]}`}
               </T>
             </View>

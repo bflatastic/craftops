@@ -11,14 +11,14 @@ const task = (over: Partial<Task> = {}): Task => {
   const n = ++seq;
   return {
     id: `t${n}`, repoId: 'r1', kind: 'issue', number: n, title: `Task ${n}`, url: '', author: 'alice', contributorOwned: false, labels: [],
-    state: 'queued', stateReason: null, pausedFrom: null, priority: 2, complexity: null, scope: [`area${n}/`], dependsOn: [], plan: null,
+    state: 'queued', stateReason: null, pausedFrom: null, startedAt: null, priority: 2, complexity: null, scope: [`area${n}/`], dependsOn: [], plan: null,
     baseRef: null, baseSha: null, branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null,
     revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: 1, createdAt: new Date(NOW - 1e9 + n * 1000).toISOString(), updatedAt: '', version: 1,
     ...over,
   };
 };
 const repo = (over: Partial<Repo> = {}): Repo => ({
-  id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null,
+  id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', autoStart: true, priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null,
   ...over,
 });
 const run = (over: Partial<Run> = {}): Run => ({
@@ -334,6 +334,14 @@ describe('planDispatch: invariants', () => {
       { type: 'explain', taskId: a.id, reason: 'Repository is disabled' },
       { type: 'explain', taskId: b.id, reason: 'Repository is disabled' },
     ]);
+  });
+
+  it('starts nothing for a task nobody started, where the user picks the work', () => {
+    const [found, pr, started, elsewhere] = [task({ state: 'discovered' }), task({ kind: 'pr_review', state: 'discovered' }), task({ startedAt: '2026-01-01T00:00:00Z' }), task({ repoId: 'auto', state: 'discovered' })];
+    const decisions = plan({ tasks: [found, pr, started, elsewhere], repos: [repo({ autoStart: false }), repo({ id: 'auto' })], globalPolicy: roomy });
+    // not even triage, or the free step that takes a pull request's scope from its files
+    expect([of(decisions, found), of(decisions, pr)]).toEqual([found, pr].map((t) => ({ type: 'explain', taskId: t.id, reason: 'Waiting for you to start it' })));
+    expect(starts(decisions).map((d) => d.taskId).sort()).toEqual([started.id, elsewhere.id].sort());
   });
 
   it('does not repeat an explanation the task already carries', () => {

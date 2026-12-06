@@ -80,7 +80,7 @@ export const Policy = z.object({
         .enum(['never', 'container_only', 'host'])
         .default('never')
         .describe(
-          'Whether code from other people’s pull requests may be executed. "never" = their pull requests are only read. "container_only" = the validation commands run on them inside a container. "host" = the validation commands run directly on this computer, under your account, for every author: a pull request can then run anything here. Fixing pull requests needs "host".',
+          'Whether code from other people’s pull requests may be executed. "never" = their pull requests are only read. "container_only" = the validation commands run on them inside a container. "host" = a pull request that CraftOps fixes (publishing.fixReviewedPrs) is built and checked directly on this computer, under your account, whoever wrote it: its code can then run anything here. It is read and reviewed first, and one the review hands to a human is never run.',
         ),
     })
     .prefault({}),

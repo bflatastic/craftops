@@ -97,6 +97,8 @@ export type SendMessage = z.input<typeof SendMessage>;
 export type SendMessageBody = z.infer<typeof SendMessage>;
 
 export const TaskAction = z.discriminatedUnion('action', [
+  // work on this task: the go-ahead a repository on "you pick" waits for
+  z.object({ action: z.literal('start') }),
   z.object({ action: z.literal('pause') }),
   z.object({ action: z.literal('resume') }),
   z.object({ action: z.literal('cancel') }),
@@ -181,10 +183,10 @@ export const PolicyValidation = z.object({ ok: z.boolean(), issues: z.array(Poli
 export type PolicyValidation = z.infer<typeof PolicyValidation>;
 export const PolicyHistory = z.array(PolicyVersion);
 
-export const RepoPatch = Repo.pick({ enabled: true, mode: true, priority: true, policyOverride: true }).partial();
+export const RepoPatch = Repo.pick({ enabled: true, mode: true, autoStart: true, priority: true, policyOverride: true }).partial();
 export type RepoPatch = z.infer<typeof RepoPatch>;
-/** Whether a change lets CraftOps do more in a repository (enable it, or let an enabled one publish): the apps ask before sending it. */
-export const grantsMore = (repo: Pick<Repo, 'enabled'>, patch: RepoPatch) => patch.enabled === true || (repo.enabled && patch.mode === 'draft_pr');
+/** Whether a change lets CraftOps do more in a repository (enable it, let an enabled one publish, or let it start work by itself): the apps ask before sending it. */
+export const grantsMore = (repo: Pick<Repo, 'enabled'>, patch: RepoPatch) => patch.enabled === true || (repo.enabled && (patch.mode === 'draft_pr' || patch.autoStart === true));
 
 export const SetupItem = z.object({
   id: z.enum(['server', 'github', 'repositories', 'claude', 'codex', 'isolation', 'policy', 'push']),

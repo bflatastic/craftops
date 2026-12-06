@@ -103,4 +103,11 @@ export const MIGRATIONS: readonly string[] = [
   UPDATE policy_versions SET yaml = ${unnamedYaml('yaml')}, workflow_md = REPLACE(REPLACE(workflow_md, '\`craftops\`', '\`agent\`'), '\`craftops/issue-', '\`agent/issue-');
   UPDATE repos SET policy_override = ${unnamedYaml('policy_override')} WHERE policy_override IS NOT NULL;
   `,
+  // The user picks the work unless a repository is set to start it by itself. What was already worked on (anything past
+  // triage) counts as started and goes on; the rest waits to be picked.
+  `
+  ALTER TABLE repos ADD COLUMN auto_start INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE tasks ADD COLUMN started_at TEXT;
+  UPDATE tasks SET started_at = created_at WHERE id IN (SELECT task_id FROM runs WHERE role != 'triage');
+  `,
 ];

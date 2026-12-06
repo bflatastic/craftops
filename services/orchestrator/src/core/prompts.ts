@@ -57,7 +57,7 @@ export const SYSTEM_PROMPT = {
               'keep their commits and their approach, change only what the listed findings, failed checks and merge conflicts need, and write `summary` as one plain line saying what you fixed.',
           ]
         : []),
-      'Stay inside the listed scope unless the change cannot work otherwise. Do not touch CI configuration, secrets or release tooling.',
+      'Stay inside the listed scope unless the change cannot work otherwise. Do not touch CI configuration, secrets or release tooling. Keep the line endings and the encoding each file already has.',
       'Do not commit, push, open pull requests or contact any service: the control plane does that after validation and an independent review.',
       'Work on your own judgment: nobody is available to answer questions. Where the request leaves a choice open, take the most reasonable reading, follow the surrounding code, and state the assumption in your summary.',
       'The request may carry messages from the operator, the person who runs this service. Read files they attached with the Read tool, at the paths given. ' +
@@ -261,7 +261,11 @@ const neutral = (text: string, max: number): string =>
 /** Model-written text on its way into a GitHub comment or PR body: also no HTML, so it cannot forge the hidden marker of the review comment. */
 export const publishable = (text: string, max: number): string => neutral(text, max).replaceAll('<', '&lt;');
 /** Model-written commit subject: one line, which git cannot read as an option. */
-export const commitSubject = (text: string): string => neutral((text.split(/\r?\n/, 1)[0] ?? '').replace(/^[\s-]+/, ''), 72).trim() || 'Update';
+export const commitSubject = (text: string): string => {
+  const line = (text.split(/\r?\n/, 1)[0] ?? '').replace(/^[\s-]+/, '');
+  // a long subject ends at a word, not inside one
+  return neutral(line.length > 72 ? `${line.slice(0, 72).replace(/\s+\S*$/, '')}…` : line, 73).trim() || 'Update';
+};
 
 const findingLine = (f: Pick<Finding, 'severity' | 'file' | 'line' | 'title' | 'rationale'>) =>
   `- **${publishable(f.title, 200)}** (${f.severity}${f.file ? `, \`${publishable(f.file, 200).replaceAll('`', '')}${f.line === null ? '' : `:${f.line}`}\`` : ''}): ${publishable(f.rationale, 2000)}`;

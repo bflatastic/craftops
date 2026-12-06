@@ -7,11 +7,11 @@ import { errorMessage, useGate, useRepos, useServer, useTasks } from './store';
 /** Asked before automation starts. Mounted only while open, so the shell does not re-render with every task change. */
 function ResumeDialog({ onClose, onConfirm }: { onClose: () => void; onConfirm: () => Promise<void> }) {
   const summary = resumeSummary(useTasks(), useRepos());
-  return <ConfirmDialog open onOpenChange={(open) => !open && onClose()} title="Start working?" description={summary} confirmLabel="Resume automation" onConfirm={onConfirm} />;
+  return <ConfirmDialog open onOpenChange={(open) => !open && onClose()} title="Resume automation?" description={summary} confirmLabel="Resume automation" onConfirm={onConfirm} />;
 }
 
 /**
- * Global automation pause. Pausing is one click; resuming starts unattended work, so it asks first. Never optimistic: `paused` is what the server last confirmed, `pending` is true while the
+ * Global automation pause. Pausing is one click; resuming lets agent runs start again, so it asks first and says which. Never optimistic: `paused` is what the server last confirmed, `pending` is true while the
  * request is in flight, and the value only flips from the server's answer (or its realtime change).
  */
 export function usePause() {

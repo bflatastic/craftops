@@ -3,7 +3,7 @@ import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { backup as sqliteBackup } from 'node:sqlite';
-import { RuleFile, canTransition, chatFilesProblem, isTerminal, repoSlug, resumeTarget, ruleFilesProblem } from '@craftops/contracts';
+import { RuleFile, awaitsStart, canTransition, chatFilesProblem, isTerminal, repoSlug, resumeTarget, ruleFilesProblem } from '@craftops/contracts';
 import type { ActionResult, Actor, Change, Policy, PolicyDocument, PolicyIssue, PolicyUpdate, Repo, SendMessageBody, ServerStatus, SetupItem, Task, TaskAction, TaskState } from '@craftops/contracts';
 import { DEFAULT_POLICY_YAML, DEFAULT_RULE_FILES, DEFAULT_WORKFLOW_MD, resolvePolicy } from '@craftops/policy';
 import { scopesOverlap } from '@craftops/scheduler';
@@ -123,7 +123,7 @@ export function createCore(opts: CoreOptions): Core {
     }
     // never again: deleting them afterwards is the admin's choice
     store.meta.set(DIRECTIVES_ADDED, '1');
-    if (store.meta.get('paused') === null) store.meta.set('paused', (opts.startPaused ?? opts.mode === 'live') ? '1' : '0');
+    if (store.meta.get('paused') === null) store.meta.set('paused', opts.startPaused ? '1' : '0');
   });
   if (opts.mode === 'demo' && !store.repos().length && !store.taskCount()) loadDemoSeed(opts.ports.demoSeed ?? buildDemoSeed(now()));
   // whatever was running when the previous process ended has no worker any more
@@ -159,7 +159,14 @@ export function createCore(opts: CoreOptions): Core {
   function act(task: Task, action: TaskAction, actor: Actor): string | null {
     const already = `Task is already ${words(task.state)}`;
     const cancelRun = (detail: string) => engine.cancelRuns(detail, (run) => run.taskId === task.id);
+    // an explicit go-ahead for this task: it no longer waits to be picked
+    const started = { startedAt: task.startedAt ?? store.iso() };
     switch (action.action) {
+      case 'start':
+        if (!awaitsStart(task, store.repo(task.repoId))) return 'This task does not wait to be started';
+        store.updateTask(task.id, { ...started, stateReason: null });
+        store.event({ type: 'task.started', repoId: task.repoId, taskId: task.id, actor, message: `#${task.number} was started by ${actor.id}` });
+        return null;
       case 'pause':
         if (!canTransition(task.state, 'paused')) return already;
         cancelRun('Paused by an operator');
@@ -167,7 +174,7 @@ export function createCore(opts: CoreOptions): Core {
         return null;
       case 'resume':
         if (task.state !== 'paused') return 'Task is not paused';
-        store.transition(task.id, resumeTarget(task.pausedFrom), { actor, reason: `Resumed by ${actor.id}` });
+        store.transition(task.id, resumeTarget(task.pausedFrom), { actor, reason: `Resumed by ${actor.id}`, patch: started });
         return null;
       case 'cancel':
         if (!canTransition(task.state, 'cancelled')) return already;
@@ -181,7 +188,7 @@ export function createCore(opts: CoreOptions): Core {
         // a fresh attempt budget and no leftover backoff, or the scheduler would park it again at once.
         // An issue that never got a scope is triaged first: the scheduler sends it there from the queue.
         store.backoffs.clear('task', task.id);
-        store.transition(task.id, 'queued', { actor, reason: `Retry requested by ${actor.id}`, patch: { attempts: 0 } });
+        store.transition(task.id, 'queued', { actor, reason: `Retry requested by ${actor.id}`, patch: { attempts: 0, ...started } });
         return null;
       case 'delete':
         // a worker that was stopped still reports back until it exits, and must find its task
@@ -282,7 +289,7 @@ export function createCore(opts: CoreOptions): Core {
       store.write(() => {
         store.note.set('chat_taken', id, newest.id);
         store.backoffs.clear('task', id);
-        store.transition(id, 'queued', { reason: 'A new message from the operator', patch: { attempts: 0, revision: 0 } });
+        store.transition(id, 'queued', { reason: 'A new message from the operator', patch: { attempts: 0, revision: 0, startedAt: task.startedAt ?? store.iso() } });
       });
     }
   }
@@ -417,15 +424,9 @@ export function createCore(opts: CoreOptions): Core {
         // a newly enabled repository is listed in full: the marker of an earlier time would hide what was deleted or missed since
         const next = store.saveRepo({ ...store.repo(id)!, ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)), ...(enabling && { lastSyncedAt: null }) });
         if (repo.enabled && !next.enabled) engine.cancelRuns('Repository was disabled', (run) => run.repoId === id);
+        // enabling is not starting: what is found is listed, and a task begins when a person starts it, unless the repository is set to start work by itself
         if (next.enabled) reconciler.markDirty(id);
-        // enabling is not starting: work is picked up and shown, and begins when a person resumes. Runs in flight elsewhere finish.
-        if (enabling && !paused()) {
-          store.meta.set('paused', '1');
-          store.meta.set('paused_reason', `${repoSlug(next)} was enabled: nothing starts until you resume`);
-          store.event({ type: 'server.paused', level: 'warn', actor, message: `Automation paused: ${repoSlug(next)} was enabled, and nothing starts until someone resumes`, data: { reason: 'repository_enabled' } });
-          serverChanged();
-        }
-        store.event({ type: 'repo.updated', repoId: id, actor, message: `${repoSlug(next)} settings changed`, data: { enabled: next.enabled, mode: next.mode, priority: next.priority } });
+        store.event({ type: 'repo.updated', repoId: id, actor, message: `${repoSlug(next)} settings changed`, data: { enabled: next.enabled, mode: next.mode, autoStart: next.autoStart, priority: next.priority } });
         return next;
       });
     },
@@ -437,7 +438,7 @@ export function createCore(opts: CoreOptions): Core {
           const existing = known.find((r) => r.owner === owner && r.name === name);
           if (existing?.defaultBranch === defaultBranch) continue;
           // new repositories start disabled and read-only: activation is always an explicit human step
-          const added: Repo = { id: `${owner}--${name}`.toLowerCase(), owner, name, defaultBranch, enabled: false, mode: 'read_only', priority: 2, policyOverride: null, health: 'unknown', healthDetail: null, lastSyncedAt: null };
+          const added: Repo = { id: `${owner}--${name}`.toLowerCase(), owner, name, defaultBranch, enabled: false, mode: 'read_only', autoStart: false, priority: 2, policyOverride: null, health: 'unknown', healthDetail: null, lastSyncedAt: null };
           store.saveRepo(existing ? { ...existing, defaultBranch } : added);
         }
         store.event({ type: 'repos.synced', actor, message: `Repository list synced from GitHub (${listed.length} visible)`, data: { count: listed.length } });

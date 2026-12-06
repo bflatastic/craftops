@@ -42,9 +42,7 @@ describe('end to end with real git', () => {
       const core = createCore({ dbPath: ':memory:', mode: 'live', version: '0.0.0-test', tickMs: 0, reconcileMs: 0, startPaused: false, ports: { github, adapters: { claude, codex }, workspace } });
 
       const [repo] = await core.syncRepos(USER);
-      core.patchRepo(repo!.id, { enabled: true, mode: 'draft_pr' }, USER);
-      // enabling pauses automation; a person starts it
-      core.setPaused(false, null, USER);
+      core.patchRepo(repo!.id, { enabled: true, mode: 'draft_pr', autoStart: true }, USER);
       core.updatePolicy({ repoId: null, yaml: 'validation:\n  commands:\n    - { name: smoke, run: \'node -e "process.exit(0)"\' }\n' }, USER);
       github.addIssue('acme/app', { title: 'Say hello', labels: ['agent'] });
       for (let i = 0; i < 20 && core.snapshot().tasks[0]?.state !== 'waiting_ci'; i++) {

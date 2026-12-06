@@ -7,12 +7,12 @@ const SHA = 'a1b2c3';
 const BRANCH = 'agent/issue-7-fix-zoom';
 
 const repo = (over: Partial<Repo> = {}): Repo => ({
-  id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null,
+  id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', autoStart: true, priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null,
   ...over,
 });
 const task = (over: Partial<Task> = {}): Task => ({
   id: 't1', repoId: 'r1', kind: 'issue', number: 7, title: 'Fix zoom', url: '', author: 'alice', contributorOwned: false, labels: ['agent'],
-  state: 'reviewing', stateReason: null, pausedFrom: null, priority: 2, complexity: 'small', scope: ['src/canvas/'], dependsOn: [], plan: null,
+  state: 'reviewing', stateReason: null, pausedFrom: null, startedAt: null, priority: 2, complexity: 'small', scope: ['src/canvas/'], dependsOn: [], plan: null,
   baseRef: 'main', baseSha: 'base', branch: BRANCH, headSha: SHA, validatedSha: SHA, reviewedSha: SHA, reviewVerdict: 'approve', prNumber: null, prUrl: null,
   revision: 0, attempts: 1, usage: ZERO_USAGE, policyVersion: 1, createdAt: '', updatedAt: '', version: 1,
   ...over,

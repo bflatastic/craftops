@@ -1,26 +1,62 @@
 import { describe, expect, it } from 'vitest';
-import { resumeSummary } from './task';
+import { automaticNote, awaitsStart, enableNote, resumeSummary } from './task';
 
-const AFTER = ' After that the agents keep taking on every eligible issue and pull request in the enabled repositories, and spend budget, until you pause.';
-const repos = [{ id: 'a', enabled: true }, { id: 'b', enabled: true }, { id: 'off', enabled: false }];
+const PICK = ' Nothing else starts until you start it.';
+const AUTOMATIC = ' In the 1 repository set to Automatic, the agents keep taking on every eligible issue and pull request, and spend budget, until you pause.';
+const pick = { id: 'a', enabled: true, autoStart: false };
+const automatic = { id: 'b', enabled: true, autoStart: true };
+const off = { id: 'off', enabled: false, autoStart: true };
+const started = '2026-01-01T00:00:00Z';
 
-describe('resumeSummary', () => {
-  it('counts only tasks that would start: not finished, not paused by hand, not waiting for a person, in an enabled repository', () => {
-    const tasks = [
-      { state: 'discovered', repoId: 'a' },
-      { state: 'queued', repoId: 'a' },
-      { state: 'waiting_ci', repoId: 'b' },
-      { state: 'blocked', repoId: 'b' },
-      { state: 'paused', repoId: 'a' },
-      { state: 'completed', repoId: 'a' },
-      { state: 'queued', repoId: 'off' },
-    ] as const;
-    expect(resumeSummary(tasks, repos)).toBe(`Work starts or continues on 3 tasks in 2 repositories.${AFTER}`);
-    expect(resumeSummary(tasks.slice(1, 2), repos)).toBe(`Work starts or continues on 1 task in 1 repository.${AFTER}`);
+describe('awaitsStart', () => {
+  it('holds a task nobody started, only where the user picks the work', () => {
+    expect(awaitsStart({ state: 'discovered', startedAt: null }, pick)).toBe(true);
+    expect(awaitsStart({ state: 'queued', startedAt: null }, pick)).toBe(true);
+    expect(awaitsStart({ state: 'discovered', startedAt: started }, pick)).toBe(false);
+    expect(awaitsStart({ state: 'discovered', startedAt: null }, automatic)).toBe(false);
+    expect(awaitsStart({ state: 'discovered', startedAt: null }, undefined)).toBe(false);
   });
 
-  it('says so when nothing is waiting, and when no repository is enabled', () => {
-    expect(resumeSummary([], repos)).toBe(`No task is waiting yet.${AFTER}`);
-    expect(resumeSummary([{ state: 'queued', repoId: 'off' }], repos.slice(2))).toBe(`No repository is enabled, so nothing starts.${AFTER}`);
+  it('leaves finished work alone, and work that is resumed or retried instead', () => {
+    for (const state of ['completed', 'cancelled', 'paused', 'blocked', 'failed'] as const) expect(awaitsStart({ state, startedAt: null }, pick)).toBe(false);
+  });
+});
+
+describe('resumeSummary', () => {
+  it('counts only tasks that go on: started or in an automatic repository, not finished, not paused by hand, not waiting for a person', () => {
+    const tasks = [
+      { state: 'discovered', repoId: 'a', startedAt: null },
+      { state: 'queued', repoId: 'a', startedAt: started },
+      { state: 'discovered', repoId: 'b', startedAt: null },
+      { state: 'waiting_ci', repoId: 'b', startedAt: started },
+      { state: 'blocked', repoId: 'b', startedAt: started },
+      { state: 'paused', repoId: 'a', startedAt: started },
+      { state: 'completed', repoId: 'a', startedAt: started },
+      { state: 'queued', repoId: 'off', startedAt: started },
+    ] as const;
+    expect(resumeSummary(tasks, [pick, automatic, off])).toBe(`Work starts or continues on 3 tasks in 2 repositories.${AUTOMATIC}`);
+    expect(resumeSummary(tasks, [pick, off])).toBe(`Work starts or continues on 1 task in 1 repository.${PICK}`);
+  });
+
+  it('says so when nothing is started, and when no repository is enabled', () => {
+    expect(resumeSummary([{ state: 'discovered', repoId: 'a', startedAt: null }], [pick])).toBe(`No started task is waiting.${PICK}`);
+    expect(resumeSummary([{ state: 'queued', repoId: 'off', startedAt: started }], [off])).toBe('No repository is enabled, so nothing starts.');
+  });
+});
+
+describe('what the apps say before a repository may do more', () => {
+  it('says whether enabling starts anything', () => {
+    expect(enableNote(pick)).toMatch(/^Nothing starts by itself\./);
+    expect(enableNote(automatic)).toContain('starts as soon as it is enabled');
+  });
+
+  it('counts what would start when a repository is set to work by itself', () => {
+    const tasks = [
+      { state: 'discovered', repoId: 'a', startedAt: null },
+      { state: 'queued', repoId: 'a', startedAt: started },
+      { state: 'discovered', repoId: 'b', startedAt: null },
+    ] as const;
+    expect(automaticNote(pick, tasks)).toContain('starting with the 1 task waiting now');
+    expect(automaticNote(pick, [])).not.toContain('starting with');
   });
 });

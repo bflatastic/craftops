@@ -1,7 +1,7 @@
 import type { RealtimeState } from '@craftops/api-client';
 import { describe, expect, it } from 'vitest';
 
-import { activeWorkers, connectionAnnouncement, countNeedsYou, eventMessage, filterTasks, groupCounts, isGroupFilter, mergeEvents, needsYou, selectPhase, selectTasks } from './selectors';
+import { activeWorkers, connectionAnnouncement, countNeedsYou, eventMessage, filterTasks, groupCounts, isGroupFilter, mergeEvents, needsYou, pickable, selectPhase, selectTasks } from './selectors';
 import { event, run, snapshot, task } from './test-data';
 
 const state = (over: Partial<RealtimeState> = {}): RealtimeState => ({ status: 'live', snapshot: snapshot(), syncedAt: 1, stale: false, error: null, ...over });
@@ -39,6 +39,22 @@ describe('needsYou', () => {
     // b is the most urgent by priority, but it only waits for a merge review
     expect(needsYou(tasks).map((t) => t.id)).toEqual(['a', 'd', 'b']);
     expect(countNeedsYou(state({ snapshot: snapshot({ tasks }) }))).toBe(needsYou(tasks).length);
+  });
+});
+
+describe('pickable', () => {
+  it('lists what nobody started in an enabled repository where the user picks the work, most important first', () => {
+    const [repo] = snapshot().repos;
+    const repos = [{ ...repo!, id: 'r1', enabled: true, autoStart: false }, { ...repo!, id: 'r2', enabled: true, autoStart: true }, { ...repo!, id: 'r3', enabled: false, autoStart: false }];
+    const found = [
+      task({ id: 'p', state: 'discovered', priority: 2 }),
+      task({ id: 'q', state: 'discovered', priority: 0 }),
+      task({ id: 'r', state: 'queued', startedAt: '2026-12-01T10:00:00.000Z' }),
+      task({ id: 's', state: 'discovered', repoId: 'r2' }),
+      task({ id: 't', state: 'discovered', repoId: 'r3' }),
+      task({ id: 'u', state: 'failed' }),
+    ];
+    expect(pickable(found, repos).map((t) => t.id)).toEqual(['q', 'p']);
   });
 });
 

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { AI_ROLES, ROLE_OUTPUT, ZERO_USAGE, addUsage, canTransition } from '@craftops/contracts';
+import { AI_ROLES, ROLE_OUTPUT, ZERO_USAGE, addUsage, awaitsStart, canTransition } from '@craftops/contracts';
 import type { AgentRole, AgentRunRequest, AgentRunResult, FailureClass, Policy, RuleFile, Run, SchedulerDecision, SchedulerInput, Task, TaskKind, Usage } from '@craftops/contracts';
 import { backoffMs, planDispatch, scopesOverlap } from '@craftops/scheduler';
 import { redactSecrets } from '@craftops/worker';
@@ -348,7 +348,7 @@ export function createEngine(ctx: Ctx) {
   function claim(d: StartDecision): Run | null {
     return store.write(() => {
       const task = store.task(d.taskId);
-      if (!task || busy.has(task.id) || ctx.paused()) return null;
+      if (!task || busy.has(task.id) || ctx.paused() || awaitsStart(task, store.repo(task.repoId))) return null;
       if (task.state !== d.stage && !(task.state === 'queued' && canTransition('queued', d.stage))) return null;
       const holding = occupied();
       if (holding.some((r) => r.taskId === task.id)) return null;
@@ -363,8 +363,10 @@ export function createEngine(ctx: Ctx) {
         sha: task.headSha, fencingToken: store.nextFencingToken(), sessionRef: null, lastActivity: null, usage: ZERO_USAGE, startedAt: at, heartbeatAt: at, endedAt: null,
       });
       store.lock(task, d.lockPaths);
-      if (task.state !== d.stage) store.transition(task.id, d.stage, { runId: run.id, patch: { policyVersion: ctx.policyVersion() } });
-      else if (explained.has(task.id)) store.updateTask(task.id, { stateReason: null });
+      // work has begun: it goes on to its end, also when the repository is switched to "you pick" meanwhile
+      const began = task.startedAt === null && d.role !== 'triage' ? { startedAt: at } : {};
+      if (task.state !== d.stage) store.transition(task.id, d.stage, { runId: run.id, patch: { policyVersion: ctx.policyVersion(), ...began } });
+      else if (explained.has(task.id) || began.startedAt) store.updateTask(task.id, { ...(explained.has(task.id) && { stateReason: null }), ...began });
       explained.delete(task.id);
       store.event({ type: 'run.started', repoId: run.repoId, taskId: run.taskId, runId: run.id, message: `${capital(run.role)} run started${run.model ? ` on ${run.provider} (${run.model})` : ''}`, data: { stage: run.stage, fencingToken: run.fencingToken } });
       return run;
