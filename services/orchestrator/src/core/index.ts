@@ -505,6 +505,7 @@ export function createCore(opts: CoreOptions): Core {
     onChange: store.feed.subscribe,
     changesSince: store.feed.since,
     onLog: engine.onLog,
+    liveLog: engine.liveLog,
 
     tick,
     idle: engine.idle,

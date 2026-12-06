@@ -195,7 +195,9 @@ export function createClient(opts: ClientOptions) {
 
   let state: RealtimeState = { status: 'idle', snapshot: null, syncedAt: null, stale: true, error: null };
   const listeners = new Set<() => void>();
-  const logListeners = new Map<string, Set<(lines: string[]) => void>>();
+  const logListeners = new Map<string, Set<LogListener>>();
+  /** What the run working on each followed task has logged so far. An entry is replaced, never changed, so it can be a store snapshot. */
+  const runLogs = new Map<string, RunLog>();
   let socket: WebSocket | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
   let attempt = 0;
@@ -258,7 +260,13 @@ export function createClient(opts: ClientOptions) {
         if (msg.seq !== snap.seq + 1) return void resync();
         set({ snapshot: applyChanges(snap, msg.seq, msg.changes), syncedAt: Date.now() });
       } else if (msg.type === 'log') {
-        logListeners.get(msg.taskId)?.forEach((l) => l(msg.lines));
+        const listening = logListeners.get(msg.taskId);
+        if (!listening) return;
+        const kept = runLogs.get(msg.taskId);
+        // a replay is the whole run so far, and another run starts over
+        const lines = msg.replay || kept?.runId !== msg.runId ? msg.lines : [...kept.lines, ...msg.lines].slice(-RUN_LOG_LINES);
+        runLogs.set(msg.taskId, { runId: msg.runId, lines });
+        listening.forEach((l) => l(msg.lines, msg.replay === true));
       } else if (msg.type === 'error' && msg.code === 'unauthorized') {
         wanted = false;
         set({ status: 'unauthorized', stale: true, error: msg.message });
@@ -302,6 +310,8 @@ export function createClient(opts: ClientOptions) {
       if (socket?.readyState === 1) await resync();
       else realtime.retryNow();
     },
+    /** What the run working on a task has logged so far, while `subscribeLogs` follows that task. The same object until it changes. */
+    runLog: (taskId: string): RunLog | undefined => runLogs.get(taskId),
     /** Reconnect immediately (app foregrounded, network came back). */
     retryNow() {
       if (!wanted || socket) return;
@@ -310,8 +320,11 @@ export function createClient(opts: ClientOptions) {
       attempt = 0;
       open();
     },
-    /** Live sanitized log lines for one task. Returns the unsubscribe function. */
-    subscribeLogs(taskId: string, listener: (lines: string[]) => void) {
+    /**
+     * Live sanitized log lines for one task. Returns the unsubscribe function. `replay`: the lines are everything the
+     * working run has logged so far, sent once after subscribing (and after a reconnect), not lines that are new.
+     */
+    subscribeLogs(taskId: string, listener: LogListener) {
       let set_ = logListeners.get(taskId);
       if (!set_) {
         logListeners.set(taskId, (set_ = new Set()));
@@ -322,6 +335,7 @@ export function createClient(opts: ClientOptions) {
         set_.delete(listener);
         if (set_.size === 0) {
           logListeners.delete(taskId);
+          runLogs.delete(taskId);
           send({ type: 'unsubscribe_logs', taskId });
         }
       };
@@ -332,3 +346,10 @@ export function createClient(opts: ClientOptions) {
 }
 
 export type CraftOpsClient = ReturnType<typeof createClient>;
+export interface RunLog {
+  runId: string;
+  lines: readonly string[];
+}
+type LogListener = (lines: string[], replay: boolean) => void;
+/** as many lines as the server keeps of a run */
+const RUN_LOG_LINES = 500;

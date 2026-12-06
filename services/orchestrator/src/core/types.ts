@@ -121,6 +121,8 @@ export interface Core {
   changesSince(seq: number): ChangeBatch[] | null;
   /** Sanitized live log lines for running runs. */
   onLog(listener: (taskId: string, runId: string, lines: string[]) => void): () => void;
+  /** What the run working on a task has logged so far; null when none is working. */
+  liveLog(taskId: string): { runId: string; lines: string[] } | null;
 
   /** Run one scheduler + pipeline pass now. Resolves when the decisions are claimed (not when runs finish). */
   tick(): Promise<void>;

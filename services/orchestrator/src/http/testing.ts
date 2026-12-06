@@ -52,6 +52,7 @@ export interface StubCore extends Core {
 export function createStubCore(): StubCore {
   const changeListeners = new Set<(batch: ChangeBatch) => void>();
   const logListeners = new Set<(taskId: string, runId: string, lines: string[]) => void>();
+  const liveLogs = new Map<string, { runId: string; lines: string[] }>();
   const deliveries = new Set<string>();
   const server: ServerStatus = { version: '0.0.0-test', mode: 'demo', paused: false, pausedReason: null, startedAt: AT, policyVersion: 1, slots: { aiLimit: 2, aiActive: 0, validationLimit: 1, validationActive: 0 } };
   const repo = makeRepo();
@@ -76,6 +77,8 @@ export function createStubCore(): StubCore {
       for (const listener of changeListeners) listener(batch);
     },
     emitLog(taskId, runId, lines) {
+      const kept = liveLogs.get(taskId);
+      liveLogs.set(taskId, { runId, lines: kept?.runId === runId ? [...kept.lines, ...lines] : lines });
       for (const listener of logListeners) listener(taskId, runId, lines);
     },
 
@@ -129,6 +132,7 @@ export function createStubCore(): StubCore {
       logListeners.add(listener);
       return () => void logListeners.delete(listener);
     },
+    liveLog: (taskId) => liveLogs.get(taskId) ?? null,
     tick: async () => {},
     idle: async () => {},
     start() {},

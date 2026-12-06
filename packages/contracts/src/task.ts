@@ -405,3 +405,32 @@ export function splitChat(messages: readonly ChatMessage[], runningRunId: string
   for (const message of messages) (message.status === 'queued' && !(message.runId && message.runId === runningRunId) ? waiting : thread).push(message);
   return { thread, waiting };
 }
+
+/** How a tool call reads in a run's log, next to the agent's own words: this writes the line, `runSteps` reads it back. */
+export const toolLogLine = (name: string, summary: string): string => `[${name}] ${summary}`;
+// shortcut: a line of the agent's own that starts with one bracketed word reads as a tool call; send typed log entries when that shows
+const TOOL_LINE = /^\[([\w.:-]+)\] ?(.*)$/;
+/** One step of a working run, as a chat shows it: something the agent said, or a tool it used. */
+export type RunStep = { kind: 'said'; text: string } | { kind: 'tool'; name: string; summary: string };
+/** A run's log lines as steps. Consecutive lines the agent said are one step. */
+export function runSteps(lines: readonly string[]): RunStep[] {
+  const steps: RunStep[] = [];
+  for (const line of lines) {
+    const tool = TOOL_LINE.exec(line);
+    const last = steps.at(-1);
+    if (tool) steps.push({ kind: 'tool', name: tool[1]!, summary: tool[2]! });
+    else if (last?.kind === 'said') last.text += `\n${line}`;
+    else steps.push({ kind: 'said', text: line });
+  }
+  return steps;
+}
+/** The agents' own tool names are written for programs: these are the words a chat shows instead. */
+const TOOL_WORDS: Record<string, string> = {
+  Read: 'Read', Edit: 'Edit', MultiEdit: 'Edit', NotebookEdit: 'Edit', apply_patch: 'Edit', Write: 'Write', Bash: 'Run', shell: 'Run', Grep: 'Search', Glob: 'Find files',
+  WebSearch: 'Search the web', web_search: 'Search the web', WebFetch: 'Open', TodoWrite: 'Plan', Task: 'Agent',
+};
+/** `mcp__screen__screenshot` and `screen.screenshot` both read "Screenshot". */
+export function toolLabel(name: string): string {
+  const word = name.split(/__|\./).at(-1)!.replace(/[_-]+/g, ' ');
+  return TOOL_WORDS[name] ?? word.charAt(0).toUpperCase() + word.slice(1);
+}

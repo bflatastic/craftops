@@ -231,7 +231,8 @@ export const ServerMessage = z.discriminatedUnion('type', [
   /** auth ok. resync=true means the client's lastSeq is too old to replay: fetch the snapshot. */
   z.object({ type: z.literal('ready'), seq: z.number().int(), resync: z.boolean() }),
   z.object({ type: z.literal('change'), seq: z.number().int(), changes: z.array(Change) }),
-  z.object({ type: z.literal('log'), taskId: z.string(), runId: z.string(), lines: z.array(z.string()) }),
+  /** `replay`: sent on subscribing while a run is working. The lines are everything that run has logged so far and replace what the client holds. */
+  z.object({ type: z.literal('log'), taskId: z.string(), runId: z.string(), lines: z.array(z.string()), replay: z.boolean().optional() }),
   z.object({ type: z.literal('pong') }),
   z.object({ type: z.literal('error'), code: z.enum(['unauthorized', 'bad_message', 'rate_limited']), message: z.string() }),
 ]);

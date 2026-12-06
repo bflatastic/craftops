@@ -1,10 +1,10 @@
 import { accepted } from '@craftops/api-client';
-import { CHAT_IMAGE, CHAT_LIMITS, chatFilesProblem, splitChat, taskRef, type ChatAttachment, type ChatMessage, type Task } from '@craftops/contracts';
+import { CHAT_IMAGE, CHAT_LIMITS, chatFilesProblem, runSteps, splitChat, taskRef, toolLabel, type ChatAttachment, type ChatMessage, type Run, type Task } from '@craftops/contracts';
 import { layout, radius, space } from '@craftops/design-tokens';
 import { File } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { Stack, useLocalSearchParams } from 'expo-router';
-import { useRef, useState, type ComponentRef } from 'react';
+import { useMemo, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, Alert, FlatList, Image, KeyboardAvoidingView, StyleSheet, TextInput, View, type ImageSourcePropType } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -14,7 +14,7 @@ import { Button, IconButton, ListPlaceholder, Note, T } from '@/components/ui';
 import { controlBlock } from '@/lib/actions';
 import { ROLE_LABELS, formatBytes, formatSyncTime } from '@/lib/format';
 import { confirmed } from '@/lib/perform';
-import { getActive, useRealtime } from '@/lib/session';
+import { getActive, useRealtime, useRunLog } from '@/lib/session';
 import { useTaskDetail } from '@/lib/task-detail';
 import { type, useColors } from '@/lib/theme';
 
@@ -82,6 +82,59 @@ function Message({ message, reading }: { message: ChatMessage; reading: boolean 
         {reading ? 'Being read · ' : ''}
         {sentAt(message)}
       </T>
+    </View>
+  );
+}
+
+const NO_LINES: readonly string[] = [];
+/** how much of a working run a phone shows: its latest steps, or the end of a validation's output */
+const STEPS_SHOWN = 40;
+
+/** The run that is working, as it happens: what the agent says and every tool it uses, the way a coding agent shows its own work. */
+function Working({ run }: { run: Run }) {
+  const c = useColors();
+  const log = useRunLog(run.taskId);
+  const lines = log?.runId === run.id ? log.lines : NO_LINES;
+  // a validation run prints what the repository's own commands print: shown as it is
+  const output = run.role === 'validate';
+  const steps = useMemo(() => (output ? [] : runSteps(lines).slice(-STEPS_SHOWN)), [output, lines]);
+  return (
+    <View style={styles.work}>
+      {lines.length > 0 ? (
+        <T variant="caption" color="textMuted">
+          {ROLE_LABELS[run.role]} · {run.provider} · working now
+        </T>
+      ) : null}
+      {output && lines.length > 0 ? (
+        <View style={[styles.output, { backgroundColor: c.surfaceRaised }]}>
+          <T variant="mono" selectable>
+            {lines.slice(-STEPS_SHOWN).join('\n')}
+          </T>
+        </View>
+      ) : null}
+      {steps.map((step, index) =>
+        step.kind === 'tool' ? (
+          <View key={index} accessible accessibilityLabel={`${toolLabel(step.name)} ${step.summary}`} style={styles.tool}>
+            <T variant="secondary" color="textMuted" weight="semibold">
+              {toolLabel(step.name)}
+            </T>
+            <T variant="mono" color="textMuted" numberOfLines={1} style={styles.fill}>
+              {step.summary}
+            </T>
+          </View>
+        ) : (
+          <T key={index} selectable>
+            {step.text}
+          </T>
+        ),
+      )}
+      <View style={styles.working} accessible accessibilityRole="progressbar" accessibilityLabel={`${ROLE_LABELS[run.role]} is working`}>
+        <ActivityIndicator size="small" color={c.textMuted} />
+        <T variant="secondary" color="textMuted" numberOfLines={2} style={styles.fill}>
+          {/* the last step says what it is doing; without steps the run's own last activity does */}
+          {ROLE_LABELS[run.role]} is working{lines.length === 0 && run.lastActivity ? ` — ${run.lastActivity}` : '…'}
+        </T>
+      </View>
     </View>
   );
 }
@@ -232,16 +285,7 @@ export default function ChatScreen() {
             keyboardDismissMode="interactive"
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={styles.thread}
-            ListHeaderComponent={
-              running ? (
-                <View style={styles.working} accessible accessibilityRole="progressbar" accessibilityLabel={`${ROLE_LABELS[running.role]} is working`}>
-                  <ActivityIndicator size="small" color={c.textMuted} />
-                  <T variant="secondary" color="textMuted" numberOfLines={2} style={styles.fill}>
-                    {ROLE_LABELS[running.role]} is working{running.lastActivity ? ` — ${running.lastActivity}` : '…'}
-                  </T>
-                </View>
-              ) : undefined
-            }
+            ListHeaderComponent={running ? <Working run={running} /> : undefined}
           />
         )}
         <SafeAreaView edges={['bottom', 'left', 'right']} style={{ backgroundColor: c.bg }}>
@@ -270,6 +314,9 @@ const styles = StyleSheet.create({
   mine: { alignItems: 'flex-end', gap: space[2], paddingLeft: space[10] },
   bubble: { paddingHorizontal: space[5], paddingVertical: space[4], borderRadius: radius.lg },
   working: { flexDirection: 'row', alignItems: 'center', gap: space[4] },
+  work: { gap: space[4] },
+  tool: { flexDirection: 'row', alignItems: 'baseline', gap: space[3] },
+  output: { paddingHorizontal: space[5], paddingVertical: space[4], borderRadius: radius.md },
   chip: { flexDirection: 'row', alignItems: 'center', maxWidth: '100%', borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.md, overflow: 'hidden' },
   chipBody: { flexDirection: 'row', alignItems: 'center', gap: space[3], flexShrink: 1, minHeight: layout.touchTarget, paddingHorizontal: space[4] },
   thumb: { width: 96, height: 72, marginHorizontal: -space[4] },

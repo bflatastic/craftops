@@ -103,6 +103,10 @@ export function createHarness(initial: Snapshot = makeSnapshot()) {
       snapshot = { ...snapshot, seq: snapshot.seq + 1 };
       sockets.at(-1)!.emit({ type: 'change', seq: snapshot.seq, changes });
     },
+    /** Log lines of a run from the "server"; `replay`: everything that run has logged so far. */
+    log(taskId: string, runId: string, lines: string[], replay = false) {
+      sockets.at(-1)!.emit({ type: 'log', taskId, runId, lines, ...(replay && { replay }) });
+    },
     /** Server becomes unreachable: the socket drops and every request fails at the network. */
     goOffline() {
       state.reachable = false;

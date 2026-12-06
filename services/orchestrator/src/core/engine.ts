@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { AI_ROLES, ROLE_OUTPUT, ZERO_USAGE, addUsage, awaitsStart, canTransition, taskRef } from '@craftops/contracts';
+import { AI_ROLES, ROLE_OUTPUT, ZERO_USAGE, addUsage, awaitsStart, canTransition, taskRef, toolLogLine } from '@craftops/contracts';
 import type { AgentRole, AgentRunRequest, AgentRunResult, FailureClass, Policy, RuleFile, Run, SchedulerDecision, SchedulerInput, Task, TaskKind, Usage } from '@craftops/contracts';
 import { backoffMs, planDispatch, scopesOverlap } from '@craftops/scheduler';
 import { redactSecrets } from '@craftops/worker';
@@ -95,7 +95,7 @@ export function createEngine(ctx: Ctx) {
   /** tasks whose stateReason is a scheduler explanation, cleared when they start */
   const explained = new Set<string>();
   const inflight = new Set<Promise<unknown>>();
-  const tails = new Map<string, { lines: string[]; savedAt: number }>();
+  const tails = new Map<string, { runId: string; lines: string[]; savedAt: number }>();
   const logListeners = new Set<(taskId: string, runId: string, lines: string[]) => void>();
   const secrets = (ctx.opts.secrets ?? []).filter((secret) => secret.length >= 8);
   let heartbeat: NodeJS.Timeout | null = null;
@@ -123,7 +123,8 @@ export function createEngine(ctx: Ctx) {
   function log(run: Run, line: string): void {
     if (stopped) return;
     const clean = redactSecrets(line, secrets);
-    const tail = tails.get(run.taskId) ?? { lines: [], savedAt: ctx.now() };
+    const kept = tails.get(run.taskId);
+    const tail = kept?.runId === run.id ? kept : { runId: run.id, lines: [], savedAt: ctx.now() };
     tail.lines.push(clean);
     if (tail.lines.length > LOG_TAIL_LINES) tail.lines.splice(0, tail.lines.length - LOG_TAIL_LINES);
     tails.set(run.taskId, tail);
@@ -376,7 +377,7 @@ export function createEngine(ctx: Ctx) {
   function launch(run: Run, reasoningEffort: StartDecision['reasoningEffort']): void {
     const entry: LiveRun = { run, controller: new AbortController(), cancelled: false, stoppedAt: null, usage: null, reasoningEffort, lastTouch: -Infinity };
     live.set(run.id, entry);
-    tails.set(run.taskId, { lines: [], savedAt: ctx.now() });
+    tails.set(run.taskId, { runId: run.id, lines: [], savedAt: ctx.now() });
     heartbeat ??= setInterval(beat, HEARTBEAT_MS);
     heartbeat.unref();
     const stage: StageContext = { run, signal: entry.controller.signal, log: (line) => log(run, line) };
@@ -448,7 +449,7 @@ export function createEngine(ctx: Ctx) {
               if (entry) entry.usage = event.usage;
               touch({ usage: event.usage });
             } else {
-              emit(`[${event.name}] ${event.summary}`);
+              emit(toolLogLine(event.name, event.summary));
               touch({ lastActivity: redactSecrets(`${event.name}: ${event.summary}`, secrets).slice(0, 200) });
             }
           },
@@ -549,6 +550,11 @@ export function createEngine(ctx: Ctx) {
       setTimeout(() => void remove(), WORKER_EXIT_GRACE_MS).unref();
     },
     liveTail: (taskId: string) => tails.get(taskId)?.lines,
+    /** What the run working on a task has logged so far (its tail); null when none is working. */
+    liveLog(taskId: string): { runId: string; lines: string[] } | null {
+      const tail = tails.get(taskId);
+      return tail ? { runId: tail.runId, lines: [...tail.lines] } : null;
+    },
     onLog(listener: (taskId: string, runId: string, lines: string[]) => void): () => void {
       logListeners.add(listener);
       return () => void logListeners.delete(listener);
