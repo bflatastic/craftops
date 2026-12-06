@@ -1,6 +1,7 @@
 import { NativeTabs } from 'expo-router/native-tabs';
 
-import { countNeedsYou } from '@/lib/selectors';
+import { useInboxSeen } from '@/lib/inbox';
+import { countNeedsYou, countUnread } from '@/lib/selectors';
 import { useRealtime } from '@/lib/session';
 import { FONT, useColors } from '@/lib/theme';
 
@@ -8,6 +9,8 @@ export default function TabsLayout() {
   const c = useColors();
   // a number, so the tab bar re-renders only when the count itself changes
   const needsYou = useRealtime(countNeedsYou);
+  const seen = useInboxSeen();
+  const unread = useRealtime((s) => countUnread(s, seen));
 
   return (
     <NativeTabs
@@ -21,6 +24,11 @@ export default function TabsLayout() {
         <NativeTabs.Trigger.Label>Overview</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon sf="square.grid.2x2" md="dashboard" />
         <NativeTabs.Trigger.Badge hidden={needsYou === 0}>{String(needsYou)}</NativeTabs.Trigger.Badge>
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="inbox">
+        <NativeTabs.Trigger.Label>Inbox</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf="tray" md="inbox" />
+        <NativeTabs.Trigger.Badge hidden={unread === 0}>{String(unread)}</NativeTabs.Trigger.Badge>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="tasks">
         <NativeTabs.Trigger.Label>Tasks</NativeTabs.Trigger.Label>

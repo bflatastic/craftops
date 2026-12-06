@@ -1,4 +1,4 @@
-import { Activity, Bot, ChartColumn, FolderGit2, GitPullRequest, LayoutDashboard, ListTodo, type LucideIcon, ScrollText, Settings } from 'lucide-react';
+import { Activity, Bot, ChartColumn, FolderGit2, GitPullRequest, Inbox, LayoutDashboard, ListTodo, type LucideIcon, ScrollText, Settings } from 'lucide-react';
 import { useSyncExternalStore } from 'react';
 
 /**
@@ -39,6 +39,7 @@ export interface NavItem {
 
 export const NAV: readonly NavItem[] = [
   { id: 'overview', path: '/', label: 'Overview', icon: LayoutDashboard, key: 'o' },
+  { id: 'inbox', path: '/inbox', label: 'Inbox', icon: Inbox, key: 'i' },
   { id: 'tasks', path: '/tasks', label: 'Tasks', icon: ListTodo, key: 't' },
   { id: 'pull-requests', path: '/pull-requests', label: 'Pull Requests', icon: GitPullRequest, key: 'p' },
   { id: 'agents', path: '/agents', label: 'Agents', icon: Bot, key: 'a' },

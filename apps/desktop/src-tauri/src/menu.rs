@@ -8,9 +8,10 @@ use tauri::{
     App, AppHandle, Emitter, Manager, State, Wry,
 };
 
-/// `navigate:<slug>` payloads, in sidebar order; Cmd+1..9 on macOS.
-const PAGES: [(&str, &str); 9] = [
+/// `navigate:<slug>` payloads, in sidebar order; Cmd+1..9 on macOS, then Cmd+0.
+const PAGES: [(&str, &str); 10] = [
     ("overview", "Overview"),
+    ("inbox", "Inbox"),
     ("tasks", "Tasks"),
     ("pull-requests", "Pull Requests"),
     ("agents", "Agents"),
@@ -98,7 +99,7 @@ fn app_menu(app: &AppHandle, pause: &MenuItem<Wry>) -> tauri::Result<Menu<Wry>> 
         .item(&item("command-palette", "Command Palette…", "CmdOrCtrl+K")?)
         .separator();
     for (index, (slug, label)) in PAGES.iter().enumerate() {
-        let accelerator = format!("CmdOrCtrl+{}", index + 1);
+        let accelerator = format!("CmdOrCtrl+{}", (index + 1) % 10);
         view = view.item(&item(&format!("navigate:{slug}"), label, &accelerator)?);
     }
     MenuBuilder::new(app)

@@ -44,6 +44,8 @@ export const PREF = {
   savedViews: 'craftops.tasks.saved',
   /** the address a phone reaches the server at, for the pairing QR code */
   phoneAddress: 'craftops.pair.phoneAddress',
+  /** when the newest inbox entry this device has shown happened (ms) */
+  inboxSeen: 'craftops.inbox.seen',
 } as const;
 
 export interface NotifyPrefs {

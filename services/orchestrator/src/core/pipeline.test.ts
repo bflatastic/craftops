@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_POLICY } from '@craftops/contracts';
+import { DEFAULT_POLICY, noticeState } from '@craftops/contracts';
 import type { GitHubPort, ReviewOutput } from '@craftops/contracts';
 import { branchNameFor } from '@craftops/policy';
 import { createFakeGitHub, createFakeWorkspace, workItemNumberOf } from '@craftops/test-fixtures';
@@ -916,6 +916,10 @@ describe('a waiting pull request that starts to conflict with its base branch', 
     await h.round();
     expect(h.task(issue).state).toBe('completed');
     expect(h.github.item(REPO, task.prNumber!).merged).toBe(true);
+    // the inbox: only the transitions a person is told about, the latest first
+    const told = h.core.events({ notices: '1', limit: 500 });
+    expect(told[0]!.data.to).toBe('completed');
+    expect(told).toEqual(h.core.events({ type: 'task.transition', limit: 500 }).filter((event) => noticeState(event) !== null));
     await h.core.stop();
   });
 

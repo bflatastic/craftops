@@ -1,5 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog';
-import { ATTENTION_STATES, taskRef, type Task, type TaskState } from '@craftops/contracts';
+import { ATTENTION_STATES, taskRef, unreadNotices, type Task, type TaskState } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
 import { CircleAlert, FlaskConical, Loader, Pause, Play, RefreshCw, Search, Wifi, WifiOff, X } from 'lucide-react';
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
@@ -12,7 +12,7 @@ import { Overview } from '../screens/Overview';
 import { Button, cn, Count, ErrorState, FLOAT, IconButton, Kbd, Money, SkeletonRows, Strip, Tooltip } from '../ui';
 import { CommandPalette } from './CommandPalette';
 import { usePause, type PauseState } from './pause';
-import { DEFAULT_NOTIFY, PREF, readPref, withNotifyDefaults, type NotifyPrefs } from './prefs';
+import { DEFAULT_NOTIFY, PREF, readPref, usePref, withNotifyDefaults, type NotifyPrefs } from './prefs';
 import { NAV, navForPath, navigate } from './router';
 import { useSession } from './session';
 import { useConnection, useHasSnapshot, useRealtime, useServer, useTask, useTasks, useUsageSummary } from './store';
@@ -48,6 +48,7 @@ const LIST_KEYS: ReadonlyArray<readonly [string, string]> = [
 
 /** Every screen but the first one is its own chunk, fetched when its route is first opened. */
 const screen = <K extends string, P>(load: () => Promise<Record<K, ComponentType<P>>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));
+const Inbox = screen(() => import('../screens/Inbox'), 'Inbox');
 const Tasks = screen(() => import('../screens/Tasks'), 'Tasks');
 const PullRequests = screen(() => import('../screens/PullRequests'), 'PullRequests');
 const Agents = screen(() => import('../screens/Agents'), 'Agents');
@@ -74,14 +75,16 @@ const Sidebar = memo(function Sidebar({ path }: { path: string }) {
     }
     return { attention, ready };
   }, [tasks]);
+  const [seen] = usePref(PREF.inboxSeen, 0);
+  // a number, so the sidebar re-renders only when the count itself changes
+  const unread = useRealtime((s) => (s.snapshot ? unreadNotices(s.snapshot.recentEvents, seen) : 0));
   const current = navForPath(path);
   return (
     <nav aria-label="Main" className="lit flex w-(--co-layout-sidebar-width) shrink-0 flex-col gap-0.5 border-r border-line bg-surface p-2 max-[1100px]:w-12">
       {NAV.map((n) => {
         const active = n === current;
-        // one meaning per badge: Tasks counts the attention group, Pull Requests counts what waits for a human merge review
-        const count = n.id === 'tasks' ? counts.attention : n.id === 'pull-requests' ? counts.ready : 0;
-        const countLabel = (n.id === 'tasks' ? ATTENTION_LABEL : STATE_META.ready_for_merge.label).toLowerCase();
+        // one meaning per badge: Inbox counts what was not shown yet, Tasks the attention group, Pull Requests what waits for a human merge review
+        const [count, countLabel, tone] = n.id === 'inbox' ? ([unread, 'new', 'info'] as const) : n.id === 'tasks' ? ([counts.attention, ATTENTION_LABEL.toLowerCase(), 'warning'] as const) : n.id === 'pull-requests' ? ([counts.ready, STATE_META.ready_for_merge.label.toLowerCase(), 'success'] as const) : ([0, '', 'neutral'] as const);
         return (
           <Link
             key={n.id}
@@ -95,7 +98,7 @@ const Sidebar = memo(function Sidebar({ path }: { path: string }) {
             {count > 0 && (
               // on the rail the badge keeps its text size and sits on the icon's corner
               <span className="max-[1100px]:absolute max-[1100px]:-top-1 max-[1100px]:-right-1">
-                <Count value={count} tone={n.id === 'tasks' ? 'warning' : 'success'} className="max-[1100px]:h-4 max-[1100px]:min-w-4 max-[1100px]:px-0.5" />
+                <Count value={count} tone={tone} className="max-[1100px]:h-4 max-[1100px]:min-w-4 max-[1100px]:px-0.5" />
                 <span className="sr-only"> {countLabel}</span>
               </span>
             )}
@@ -386,6 +389,7 @@ export function Shell() {
             <Suspense fallback={<SkeletonRows rows={8} />}>
               <Switch>
                 <Route path="/" component={Overview} />
+                <Route path="/inbox" component={Inbox} />
                 <Route path="/tasks/:id?">{(params) => <Tasks taskId={params.id ?? null} />}</Route>
                 <Route path="/pull-requests" component={PullRequests} />
                 <Route path="/agents" component={Agents} />

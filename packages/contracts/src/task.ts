@@ -288,6 +288,29 @@ export const ActivityEvent = z.object({
 });
 export type ActivityEvent = z.infer<typeof ActivityEvent>;
 
+/** The state changes a person is told about: each is a push notification and an inbox entry. `pull`: worded by its pull request. */
+export const NOTICES: Partial<Record<TaskState, { kind: 'prReady' | 'merged' | 'blocker' | 'failure'; title: string; pull?: true }>> = {
+  ready_for_merge: { kind: 'prReady', title: 'PR ready for your review', pull: true },
+  // a task completes only on a merge, by CraftOps or by someone on GitHub
+  completed: { kind: 'merged', title: 'Pull request merged', pull: true },
+  blocked: { kind: 'blocker', title: 'Task blocked' },
+  failed: { kind: 'failure', title: 'Task failed' },
+};
+export const NOTICE_STATES = Object.keys(NOTICES) as TaskState[];
+export function noticeOf(state: TaskState, task: Pick<Task, 'number' | 'prNumber' | 'title'>, reason: string | null) {
+  const notice = NOTICES[state];
+  if (!notice) return null;
+  return { kind: notice.kind, title: notice.title, body: notice.pull ? `#${task.prNumber ?? task.number} ${task.title}` : reason ? `${task.title}: ${reason}` : task.title };
+}
+/** The state an event told a person about, when it is such a transition. */
+export const noticeState = (event: Pick<ActivityEvent, 'type' | 'data'>): TaskState | null =>
+  event.type === 'task.transition' && NOTICE_STATES.includes(event.data.to as TaskState) ? (event.data.to as TaskState) : null;
+/** The inbox entries among these events. */
+export const noticesIn = (events: ActivityEvent[]) => events.filter((event) => event.taskId !== null && noticeState(event) !== null);
+/** `seen`: when the newest entry a device has shown happened (ms). A time, not an event number, so it holds for any server. */
+export const noticeIsNew = (event: Pick<ActivityEvent, 'ts'>, seen: number) => Date.parse(event.ts) > seen;
+export const unreadNotices = (events: ActivityEvent[], seen: number) => noticesIn(events).reduce((n, event) => n + (noticeIsNew(event, seen) ? 1 : 0), 0);
+
 export const Repo = z.object({
   id: z.string(),
   owner: z.string(),
