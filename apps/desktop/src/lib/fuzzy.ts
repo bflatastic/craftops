@@ -29,3 +29,13 @@ export function fuzzyFilter<T>(query: string, items: readonly T[], text: (item: 
     .slice(0, limit)
     .map((m) => m.item);
 }
+
+/** Whether every word of `query` occurs in a text, in any order and case. An empty query matches everything. */
+export function wordMatcher(query: string): (text: string) => boolean {
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length) return () => true;
+  return (text) => {
+    const haystack = text.toLowerCase();
+    return terms.every((term) => haystack.includes(term));
+  };
+}

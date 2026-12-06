@@ -1,5 +1,6 @@
 import { ATTENTION_STATES, awaitsStart, canTransition, isActive, isTerminal, TASK_STATES, type ActionResult, type AgentRole, type Repo, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META, type StateMeta } from '@craftops/design-tokens';
+import { wordMatcher } from './fuzzy';
 
 export const ROLE_LABEL: Record<AgentRole, string> = { triage: 'Triage', implement: 'Implement', review: 'Review', validate: 'Validate' };
 
@@ -84,7 +85,7 @@ export const fullText = (task: Task, number = task.number) => `#${number} ${task
 export const hasBlocker = (task: Task) => groupOf(task.state) === 'waiting' || groupOf(task.state) === 'attention';
 
 export function filterTasks(tasks: readonly Task[], view: TaskView, repoNames: ReadonlyMap<string, string>, repos: RepoLookup = NO_REPOS): Task[] {
-  const terms = view.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = wordMatcher(view.q);
   const group = view.status.startsWith('g:') ? view.status.slice(2) : null;
   return tasks.filter((t) => {
     if (view.repo && t.repoId !== view.repo) return false;
@@ -94,9 +95,7 @@ export function filterTasks(tasks: readonly Task[], view: TaskView, repoNames: R
     if (view.kind && t.kind !== view.kind) return false;
     if (view.priority && t.priority !== Number(view.priority)) return false;
     if (view.blocker && !hasBlocker(t)) return false;
-    if (!terms.length) return true;
-    const haystack = `${t.title} #${t.number} ${repoNames.get(t.repoId) ?? ''}`.toLowerCase();
-    return terms.every((term) => haystack.includes(term));
+    return matches(`${t.title} #${t.number} ${repoNames.get(t.repoId) ?? ''}`);
   });
 }
 

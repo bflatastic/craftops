@@ -13,9 +13,18 @@ export const HARD_RULES = {
   maxRevisionsCeiling: 5,
 } as const;
 
+/**
+ * The models each provider is known to take, offered in the Rules editors (for Codex: what its own model list shows, 2026-12-06).
+ * `default` is the model the provider's own app is set to. Any other id can still be written in the YAML.
+ */
+export const MODEL_IDS: Readonly<Record<string, readonly string[]>> = {
+  claude: ['default', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+  codex: ['default', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-luna'],
+};
+
 const RoleModel = z.object({
   provider: z.enum(['claude', 'codex', 'mock']),
-  model: z.string().describe('Provider model id. Configure at setup time; ids change.'),
+  model: z.string().describe('The model this role runs on. "default" is the one the provider’s own app is set to.'),
   reasoningEffort: z.enum(['low', 'medium', 'high']).optional(),
 });
 export type RoleModel = z.infer<typeof RoleModel>;
