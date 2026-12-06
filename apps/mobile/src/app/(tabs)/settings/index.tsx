@@ -15,7 +15,7 @@ import { formatSyncTime } from '@/lib/format';
 import { PUSH_KINDS, type PushKind } from '@/lib/notify';
 import { confirm, haptic } from '@/lib/perform';
 import { enablePush, setNotifyPref, useNotifyPrefs, usePushPermission, type PushPermission } from '@/lib/push';
-import { selectServer } from '@/lib/selectors';
+import { selectAccounts, selectServer } from '@/lib/selectors';
 import { forgetDevice, getActive, signOut, usePushRegistered, useRealtime } from '@/lib/session';
 import { useColors } from '@/lib/theme';
 
@@ -142,12 +142,14 @@ function Notifications() {
 
 export default function SettingsScreen() {
   const scheme = useColorScheme() === 'dark' ? 'Dark' : 'Light';
+  const hasAccounts = useRealtime((s) => selectAccounts(s).length > 0);
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" stickyHeaderIndices={[0]} contentContainerStyle={styles.content}>
       <StatusStrip />
       <SectionHeader title="Automation" />
       <NavRow label="Repositories" description="Where CraftOps works, and what it may do there." onPress={() => router.push('/repositories')} />
       <NavRow label="Rules" description="Limits, budgets and what gets picked up." onPress={() => router.push('/rules')} />
+      {hasAccounts ? <NavRow label="Claude accounts" description="The subscriptions work runs on, and what each has left." onPress={() => router.push('/accounts')} /> : null}
       <Server />
       <ThisDevice />
       <Notifications />

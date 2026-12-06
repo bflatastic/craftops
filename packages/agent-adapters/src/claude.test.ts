@@ -210,6 +210,72 @@ describe('claude adapter', () => {
     expect(await h.adapter.available()).toEqual(process.platform === 'darwin' ? { ok: true, detail: expect.stringContaining('cannot be checked') } : { ok: false, detail: expect.stringContaining('No Claude Code login') });
   });
 
+  it('with several accounts: a run one account refuses goes on with the next, each on its own login', async () => {
+    const dirs = { own: undefined, second: 'D:/accounts/second', third: 'D:/accounts/third' } as const;
+    const out: [string, number | null][] = [];
+    const accounts = (ids: (keyof typeof dirs)[]) => ({
+      pick: (except?: ReadonlySet<string>) => ids.filter((id) => !except?.has(id)).map((id) => ({ id, dir: dirs[id], name: `${id}@example.com` }))[0] ?? null,
+      out: (id: string, retryAfterMs: number | null) => void out.push([id, retryAfterMs]),
+    });
+    const refused = async function* (options: Options): AsyncGenerator<SDKMessage> {
+      if (options.env!.CLAUDE_CONFIG_DIR === dirs.third) return void (yield result({ structured_output: { summary: 'fixed' } }));
+      yield message({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: Math.floor(Date.now() / 1000) + 600 } });
+      yield result({ subtype: 'error_during_execution', is_error: true, errors: ['Limit reached'] });
+    };
+
+    const h = harness(refused, { auth: 'cli', accounts: accounts(['own', 'second', 'third']) });
+    expect(await h.run(request())).toMatchObject({ status: 'succeeded', output: { summary: 'fixed' } });
+    expect(h.calls.map((call) => call.options.env!.CLAUDE_CONFIG_DIR)).toEqual([undefined, dirs.second, dirs.third]);
+    expect(out.map(([id]) => id)).toEqual(['own', 'second']);
+    expect(out[0]![1]).toBeGreaterThan(590_000);
+    expect(h.events.filter((e) => e.type === 'log').map((e) => e.type === 'log' && e.line)).toEqual([
+      'Claude refused own@example.com (rate limited); continuing on second@example.com.',
+      'Claude refused second@example.com (rate limited); continuing on third@example.com.',
+    ]);
+
+    // nobody left: the refusal is the answer, as with one account
+    const all = harness(refused, { auth: 'cli', accounts: accounts(['own', 'second']) });
+    expect(await all.run(request())).toMatchObject({ status: 'failed', failureClass: 'rate_limit' });
+    expect(all.calls).toHaveLength(2);
+
+    // an overloaded service refuses every account alike: nobody is rested and nothing is tried twice
+    out.length = 0;
+    const overloaded = harness(async function* () {
+      yield result({ is_error: true, api_error_status: 529, result: 'API Error: 529 overloaded_error' });
+    }, { auth: 'cli', accounts: accounts(['own', 'second']) });
+    expect(await overloaded.run(request())).toMatchObject({ status: 'failed', failureClass: 'rate_limit' });
+    expect([overloaded.calls.length, out]).toEqual([1, []]);
+
+    // a sign-in that stopped working: the next account takes over; with nobody to take over it is reported as it is
+    const signedOut = async function* (options: Options): AsyncGenerator<SDKMessage> {
+      if (options.env!.CLAUDE_CONFIG_DIR === dirs.second) return void (yield result({ structured_output: { summary: 'fixed' } }));
+      yield assistant([{ type: 'text', text: 'Please run /login' }], 'authentication_failed');
+      yield result({ is_error: true, api_error_status: 401, result: 'Invalid authentication credentials' });
+    };
+    const moved = harness(signedOut, { auth: 'cli', accounts: accounts(['own', 'second']) });
+    expect(await moved.run(request())).toMatchObject({ status: 'succeeded' });
+    expect(out.map(([id]) => id)).toEqual(['own']);
+    expect(moved.events).toContainEqual({ type: 'log', line: 'Claude refused own@example.com (its sign-in was refused); continuing on second@example.com.' });
+    out.length = 0;
+    const alone = harness(signedOut, { auth: 'cli', accounts: accounts(['own']) });
+    expect(await alone.run(request())).toMatchObject({ status: 'failed', failureClass: 'auth' });
+    expect(out).toEqual([]);
+
+    // a key has no accounts: one run, on the key
+    const keyed = harness(refused, { apiKey: KEY, accounts: accounts(['own', 'second']) });
+    expect(await keyed.run(request())).toMatchObject({ status: 'failed', failureClass: 'rate_limit' });
+    expect(keyed.calls).toHaveLength(1);
+  });
+
+  it('starts over without a session that is not kept under the login it runs on', async () => {
+    const h = harness(async function* (options) {
+      if (options.resume) return void (yield result({ subtype: 'error_during_execution', is_error: true, errors: ['No conversation found with session ID: sess-0'] }));
+      yield result({ structured_output: { summary: 'fixed' } });
+    });
+    expect(await h.run(request({ resumeSession: 'sess-0' }))).toMatchObject({ status: 'succeeded', sessionRef: 'sess-1' });
+    expect(h.calls.map((call) => call.options.resume)).toEqual(['sess-0', undefined]);
+  });
+
   it('times out a run that never finishes and aborts the SDK', async () => {
     const h = harness(async function* () {
       yield assistant([{ type: 'text', text: 'thinking' }]);

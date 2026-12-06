@@ -47,6 +47,41 @@ export const UsageSummary = z.object({
 });
 export type UsageSummary = z.infer<typeof UsageSummary>;
 
+/** One row of a subscription's limits as its provider reports it: the 5-hour window, the week, the week of one model. */
+export const PlanLimit = z.object({ label: z.string(), percent: z.number(), resetsAt: z.string().nullable() });
+export type PlanLimit = z.infer<typeof PlanLimit>;
+
+/** The account the computer's own Claude Code is signed in to. The others are registered here and take over while it is out. */
+export const OWN_ACCOUNT = 'default';
+
+/** A Claude sign-in that work runs on, with what its subscription has left. */
+export const AgentAccount = z.object({
+  id: z.string(),
+  /** null until the first check, or with no sign-in */
+  email: z.string().nullable(),
+  plan: z.string().nullable(),
+  state: z.enum(['ready', 'signing_in', 'signed_out']),
+  /** while signing in: the page to sign in on, for a browser that is not the server's own */
+  signInUrl: z.string().nullable(),
+  /** what is wrong with the sign-in, in plain words */
+  detail: z.string().nullable(),
+  /** empty when the provider reports none */
+  limits: z.array(PlanLimit),
+  /** refused by the provider until then */
+  outUntil: z.string().nullable(),
+  /** the one the next run uses */
+  active: z.boolean(),
+});
+export type AgentAccount = z.infer<typeof AgentAccount>;
+export const AccountSignIn = z.object({
+  /** the account to sign in again; without it a new one is registered */
+  id: z.string().max(80).optional(),
+  /** filled in on the sign-in page, so the browser does not offer the account it is already signed in to */
+  email: z.email().max(200).optional(),
+});
+export type AccountSignIn = z.infer<typeof AccountSignIn>;
+export const AccountCode = z.object({ code: z.string().trim().min(4).max(2000) });
+
 /** Authoritative state. Clients render this and apply `change` messages on top; on any gap they refetch it. */
 export const Snapshot = z.object({
   seq: z.number().int(),
@@ -58,6 +93,8 @@ export const Snapshot = z.object({
   usage: UsageSummary,
   /** newest first, capped */
   recentEvents: z.array(ActivityEvent),
+  /** empty where work does not run on subscription sign-ins (demo data aside), and from a server older than this field */
+  accounts: z.array(AgentAccount).default([]),
 });
 export type Snapshot = z.infer<typeof Snapshot>;
 
@@ -218,6 +255,7 @@ export const Change = z.discriminatedUnion('entity', [
   z.object({ entity: z.literal('server'), data: ServerStatus }),
   z.object({ entity: z.literal('usage'), data: UsageSummary }),
   z.object({ entity: z.literal('event'), data: ActivityEvent }),
+  z.object({ entity: z.literal('accounts'), data: z.array(AgentAccount) }),
 ]);
 export type Change = z.infer<typeof Change>;
 
@@ -265,6 +303,9 @@ export type ServerMessage = z.infer<typeof ServerMessage>;
  *  POST   /repos/sync                  admin; re-read installation repositories → Repo[]
  *  POST   /repos/:id/roadmap           operator; read the repository's roadmap documents and list features → ActionResult (taskId = the roadmap task)
  *  GET    /setup/health                → SetupHealth
+ *  POST   /accounts/sign-in            admin; AccountSignIn → AgentAccount (the sign-in opens in the server's browser; `signInUrl` is the same page for any other)
+ *  POST   /accounts/:id/code           admin; AccountCode: what the sign-in page shows when it was opened on another device → 204
+ *  DELETE /accounts/:id                admin; signs the account out and forgets it → 204
  *  GET    /devices                     → Device[]
  *  POST   /devices/pairing-codes       admin; { role } → PairingCode
  *  DELETE /devices/:id                 admin, or the device itself → 204
@@ -295,6 +336,9 @@ export const ROUTES = {
   reposSync: '/repos/sync',
   repoRoadmap: (id: string) => `/repos/${encodeURIComponent(id)}/roadmap`,
   setupHealth: '/setup/health',
+  accountSignIn: '/accounts/sign-in',
+  accountCode: (id: string) => `/accounts/${encodeURIComponent(id)}/code`,
+  account: (id: string) => `/accounts/${encodeURIComponent(id)}`,
   devices: '/devices',
   device: (id: string) => `/devices/${encodeURIComponent(id)}`,
   pairingCodes: '/devices/pairing-codes',

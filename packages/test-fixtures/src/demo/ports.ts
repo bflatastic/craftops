@@ -1,5 +1,7 @@
 import { repoSlug } from '@craftops/contracts';
 import type { AgentRunRequest, ImplementOutput, Provider, ReviewOutput, TriageOutput } from '@craftops/contracts';
+import { createFakeAccounts, demoAccounts } from '../accounts';
+import type { FakeAccounts } from '../accounts';
 import { createFakeAdapter, isFeature, operatorWrote, workItemRefOf } from '../adapter';
 import type { FakeAdapter, FakeStep } from '../adapter';
 import { createFakeGitHub } from '../github';
@@ -29,6 +31,7 @@ export interface DemoPorts {
   github: FakeGitHub;
   adapters: { claude: FakeAdapter; codex: FakeAdapter };
   workspace: FakeWorkspace;
+  accounts: FakeAccounts;
   /** the data these fakes were built from; the core loads the same object into an empty database */
   demoSeed: DemoSeed;
 }
@@ -189,5 +192,5 @@ export function createDemoPorts({ speed = 1, seed = buildDemoSeed(Date.now()), n
     });
   }
 
-  return { github, adapters: { claude: adapter('claude'), codex: adapter('codex') }, workspace, demoSeed: seed };
+  return { github, adapters: { claude: adapter('claude'), codex: adapter('codex') }, workspace, accounts: createFakeAccounts(demoAccounts(now()), { signInMs: ms(8) }), demoSeed: seed };
 }

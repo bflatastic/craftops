@@ -21,6 +21,7 @@ export default function RootLayout() {
           <Stack.Screen name="chat/[id]" options={{ title: 'Chat' }} />
           <Stack.Screen name="repositories" options={{ title: 'Repositories' }} />
           <Stack.Screen name="rules" options={{ title: 'Rules' }} />
+          <Stack.Screen name="accounts" options={{ title: 'Claude accounts' }} />
         </Stack.Protected>
         <Stack.Protected guard={!paired} redirectTo="/">
           <Stack.Screen name="welcome" options={{ headerShown: false }} />

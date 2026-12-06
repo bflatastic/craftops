@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { Change, Snapshot, TaskDetail, UsageReport } from '@craftops/contracts';
 import type { GitHubEvent, Policy } from '@craftops/contracts';
+import { createFakeAccounts, demoAccounts } from '@craftops/test-fixtures';
 import { PolicyError } from './index';
 import { outputSchema } from './prompts';
 import { REPO, USER, harness } from './testing';
@@ -247,6 +248,31 @@ describe('policy', () => {
 });
 
 describe('change feed and read models', () => {
+  it('shows the accounts work runs on, reads their limits again every five minutes, and tells clients when they change', async () => {
+    expect(harness().core.snapshot().accounts).toEqual([]);
+
+    const accounts = createFakeAccounts(demoAccounts(0));
+    let reads = 0;
+    accounts.refresh = async () => void reads++;
+    const h = harness({ accounts });
+    expect(h.core.snapshot().accounts.map((account) => [account.email, account.active])).toEqual([['you@example.com', true], ['studio@example.com', false]]);
+    expect(h.core.accounts).toBe(accounts);
+
+    await h.core.tick();
+    await h.core.tick();
+    expect(reads).toBe(1);
+    h.clock.advance(5 * 60_000);
+    await h.core.tick();
+    expect(reads).toBe(2);
+
+    const batches: ChangeBatch[] = [];
+    h.core.onChange((batch) => batches.push(batch));
+    const started = await accounts.signIn({ email: 'third@example.com' });
+    expect(batches.at(-1)!.changes).toEqual([{ entity: 'accounts', data: accounts.list() }]);
+    expect(h.core.snapshot()).toMatchObject({ seq: batches.at(-1)!.seq, accounts: [{}, {}, { id: started!.id, state: 'signing_in' }] });
+    expect(() => Change.parse(batches.at(-1)!.changes[0])).not.toThrow();
+  });
+
   it('numbers batches strictly, replays them, and reports when a client is too far behind', async () => {
     const h = harness();
     const batches: ChangeBatch[] = [];

@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { DEFAULT_POLICY, type ActivityEvent, type Change, type PolicyIssue, type Repo, type Run, type ServerStatus, type Snapshot, type Task, type UsageSummary } from '@craftops/contracts';
+import { createFakeAccounts, demoAccounts, type FakeAccounts } from '@craftops/test-fixtures';
 import type { ChangeBatch, Core } from '../core/types';
 import { openDb } from '../db';
 
@@ -32,6 +33,8 @@ export const makeRun = (over: Partial<Run> = {}): Run => ({
 export const makeUsage = (over: Partial<UsageSummary> = {}): UsageSummary => ({ todayUsd: 0, monthUsd: 0, dailyLimitUsd: 25, monthlyLimitUsd: 300, estimated: false, ...over });
 
 export interface StubCore extends Core {
+  /** two signed-in accounts; set to null for a server that runs on keys */
+  accounts: FakeAccounts | null;
   seq: number;
   batches: ChangeBatch[];
   /** batches at or below this seq are "no longer retained" */
@@ -65,6 +68,7 @@ export function createStubCore(): StubCore {
     forgottenThrough: -1,
     notifications: {},
     usageSummary: makeUsage(),
+    accounts: createFakeAccounts(demoAccounts(Date.parse(AT))),
     audits: [],
     pauseCalls: [],
     backupDirs: [],
@@ -82,7 +86,7 @@ export function createStubCore(): StubCore {
       for (const listener of logListeners) listener(taskId, runId, lines);
     },
 
-    snapshot: (): Snapshot => ({ seq: stub.seq, server: { ...server }, repos: [repo], tasks: [task], runs: [], usage: stub.usageSummary, recentEvents: [] }),
+    snapshot: (): Snapshot => ({ seq: stub.seq, server: { ...server }, repos: [repo], tasks: [task], runs: [], usage: stub.usageSummary, recentEvents: [], accounts: [] }),
     taskDetail: (id) => (id === task.id ? { task, timeline: [], runs: [], checks: [], findings: [], changedFiles: [], diff: null, logTail: [], blockedByTaskIds: [], reviewStale: false, messages: [], chatClosed: null } : null),
     sendMessage: async (id, input, _actor, author) => {
       stub.sent.push({ taskId: id, author, text: input.text, now: input.now, files: input.attachments.map((file) => file.name) });

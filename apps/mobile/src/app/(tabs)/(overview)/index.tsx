@@ -1,20 +1,21 @@
 import { accepted } from '@craftops/api-client';
 import { resumeSummary, taskRef, type Repo, type Task } from '@craftops/contracts';
-import { STATE_GROUPS, radius, space, type Tone } from '@craftops/design-tokens';
+import { STATE_GROUPS, limitTone, space, type Tone } from '@craftops/design-tokens';
 import { router } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-screens/experimental';
 
+import { AccountUsage } from '@/components/AccountUsage';
 import { EventRow } from '@/components/EventRow';
 import { Icon, type IconName } from '@/components/Icon';
 import { StatusStrip } from '@/components/StatusStrip';
 import { TaskRow } from '@/components/TaskRow';
-import { ActionSheet, Button, ListPlaceholder, NavRow, Note, Row, SectionHeader, T, useRefresh } from '@/components/ui';
+import { ActionSheet, Bar, Button, ListPlaceholder, NavRow, Note, Row, SectionHeader, T, useRefresh } from '@/components/ui';
 import { controlBlock } from '@/lib/actions';
 import { ROLE_LABELS, formatElapsed, formatUsd, percentOf } from '@/lib/format';
 import { confirm, confirmed } from '@/lib/perform';
-import { activeWorkers, groupCounts, needsYou, pickable, repoLabel, selectEvents, selectLive, selectPhase, selectRepos, selectRuns, selectServer, selectTasks, selectUsage } from '@/lib/selectors';
+import { activeWorkers, groupCounts, needsYou, pickable, repoLabel, selectAccounts, selectEvents, selectLive, selectPhase, selectRepos, selectRuns, selectServer, selectTasks, selectUsage } from '@/lib/selectors';
 import { getActive, resync, until, useRealtime } from '@/lib/session';
 import { toneColor, useColors } from '@/lib/theme';
 
@@ -23,7 +24,6 @@ const PICK_SHOWN = 10;
 const RECENT_EVENTS_SHOWN = 5;
 const ELAPSED_TICK_MS = 30_000;
 /** Share of a spending limit at which the bar turns to a warning. */
-const SPEND_WARN_PERCENT = 80;
 
 
 function useControlBlock() {
@@ -231,9 +231,7 @@ function Queue() {
 }
 
 function SpendRow({ label, spent, limit }: { label: string; spent: number; limit: number }) {
-  const c = useColors();
   const percent = percentOf(spent, limit);
-  const tone: Tone = percent === null || percent < SPEND_WARN_PERCENT ? 'neutral' : percent < 100 ? 'warning' : 'danger';
   const summary = percent === null ? `${formatUsd(spent)}, no limit set` : `${formatUsd(spent)} of ${formatUsd(limit)}, ${percent}% of the limit`;
   return (
     <Row accessible accessibilityLabel={`${label}: ${summary}`}>
@@ -241,11 +239,7 @@ function SpendRow({ label, spent, limit }: { label: string; spent: number; limit
       <T color="textMuted" style={styles.tabular}>
         {percent === null ? formatUsd(spent) : `${formatUsd(spent)} of ${formatUsd(limit)} · ${percent}%`}
       </T>
-      {percent === null ? null : (
-        <View style={[styles.track, { backgroundColor: c.surfaceActive }]}>
-          <View style={[styles.bar, { width: `${Math.min(percent, 100)}%`, backgroundColor: toneColor(c, tone) }]} />
-        </View>
-      )}
+      {percent === null ? null : <Bar percent={percent} tone={limitTone(percent)} />}
     </Row>
   );
 }
@@ -258,6 +252,22 @@ function Spend() {
       <SectionHeader title="Spend" detail={usage.estimated ? 'Includes estimates' : undefined} />
       <SpendRow label="Today" spent={usage.todayUsd} limit={usage.dailyLimitUsd} />
       <SpendRow label="This month" spent={usage.monthUsd} limit={usage.monthlyLimitUsd} />
+    </>
+  );
+}
+
+const openAccounts = () => router.push('/accounts');
+
+/** What each Claude subscription has left; nothing where work runs on keys. */
+function PlanUsage() {
+  const accounts = useRealtime(selectAccounts);
+  if (!accounts.length) return null;
+  return (
+    <>
+      <SectionHeader title="Claude usage" />
+      {accounts.map((account) => (
+        <AccountUsage key={account.id} account={account} onPress={openAccounts} hint="Opens the Claude accounts." />
+      ))}
     </>
   );
 }
@@ -352,6 +362,7 @@ export default function OverviewScreen() {
                 <Workers />
                 <NeedsYou />
                 <Queue />
+                <PlanUsage />
                 <Spend />
                 <RecentEvents />
               </>
@@ -373,7 +384,5 @@ const styles = StyleSheet.create({
   content: { paddingBottom: space[8] },
   line: { flexWrap: 'nowrap', alignItems: 'flex-start' },
   tabular: { fontVariant: ['tabular-nums'] },
-  track: { flexBasis: '100%', height: space[2], borderRadius: radius.full, overflow: 'hidden' },
-  bar: { height: space[2], borderRadius: radius.full },
   pauseBar: { gap: space[4], paddingHorizontal: space[6], paddingVertical: space[5], borderTopWidth: StyleSheet.hairlineWidth },
 });

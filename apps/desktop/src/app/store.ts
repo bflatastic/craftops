@@ -1,5 +1,5 @@
 import { accepted, type CraftOpsClient, type RealtimeState, type RunLog } from '@craftops/api-client';
-import { ROLE_RANK, type DeviceRole, type Repo, type Run, type Task, type TaskAction } from '@craftops/contracts';
+import { ROLE_RANK, type AgentAccount, type DeviceRole, type Repo, type Run, type Task, type TaskAction } from '@craftops/contracts';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { toast, type QueryLike } from '../ui';
 import { useSession } from './session';
@@ -25,6 +25,8 @@ export const useRuns = () => useRealtime((s) => s.snapshot?.runs ?? EMPTY);
 export const useRecentEvents = () => useRealtime((s) => s.snapshot?.recentEvents ?? EMPTY);
 export const useServer = () => useRealtime((s) => s.snapshot?.server ?? null);
 export const useUsageSummary = () => useRealtime((s) => s.snapshot?.usage ?? null);
+/** the Claude sign-ins work runs on; empty where it runs on keys */
+export const useAccounts = () => useRealtime((s) => s.snapshot?.accounts ?? (EMPTY as AgentAccount[]));
 export const useConnection = () => useRealtime((s) => s.status);
 /** false until the first snapshot arrives: lists show skeletons */
 export const useHasSnapshot = () => useRealtime((s) => s.snapshot !== null);

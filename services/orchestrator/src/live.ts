@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { createClaudeAdapter, createCodexAdapter, createScreenDriver, parseCodexPrices } from '@craftops/agent-adapters';
+import { createClaudeAccounts, createClaudeAdapter, createCodexAdapter, createScreenDriver, parseCodexPrices } from '@craftops/agent-adapters';
 import { DEFAULT_POLICY } from '@craftops/contracts';
 import { createGitHubApp, createGitHubUser } from '@craftops/github';
 import { createWorkspaceManager } from '@craftops/worker';
@@ -50,12 +50,15 @@ export function createLivePorts(config: Config): { ports: Ports; secrets: string
   }
   // one for the whole server: it is what makes runs take turns at the screen
   const screen = createScreenDriver();
+  // a key has no plan limits to show and no second sign-in to move to
+  const accounts = cli ? createClaudeAccounts({ root: join(config.dataDir, 'claude-accounts') }) : undefined;
   return {
     ports: {
       screen,
+      ...(accounts && { accounts }),
       github: config.github ? createGitHubApp(config.github) : createGitHubUser({ token: token! }),
       // both are offered: an adapter without a credential reports that itself in the setup checklist
-      adapters: { claude: createClaudeAdapter({ auth: config.agentAuth, screen }), codex: createCodexAdapter({ auth: config.agentAuth, prices }) },
+      adapters: { claude: createClaudeAdapter({ auth: config.agentAuth, screen, accounts }), codex: createCodexAdapter({ auth: config.agentAuth, prices }) },
       workspace: createWorkspaceManager({
         rootDir: join(config.dataDir, 'workspaces'),
         // fixed at the shipped prefix: a policy that names another prefix cannot widen where the service may push

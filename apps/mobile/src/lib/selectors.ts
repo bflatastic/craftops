@@ -1,5 +1,5 @@
 import type { RealtimeState } from '@craftops/api-client';
-import { ATTENTION_STATES, awaitsStart, unreadNotices, type ActivityEvent, type Repo, type Run, type Task, type TaskState } from '@craftops/contracts';
+import { ATTENTION_STATES, awaitsStart, unreadNotices, type ActivityEvent, type AgentAccount, type Repo, type Run, type Task, type TaskState } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META, type StateMeta } from '@craftops/design-tokens';
 
 export type Group = StateMeta['group'];
@@ -18,6 +18,8 @@ export const selectRepos = (s: RealtimeState): Repo[] => s.snapshot?.repos ?? NO
 export const selectEvents = (s: RealtimeState): ActivityEvent[] => s.snapshot?.recentEvents ?? NONE;
 export const selectServer = (s: RealtimeState) => s.snapshot?.server ?? null;
 export const selectUsage = (s: RealtimeState) => s.snapshot?.usage ?? null;
+/** a snapshot kept from before accounts existed has none */
+export const selectAccounts = (s: RealtimeState): AgentAccount[] => s.snapshot?.accounts ?? NONE;
 export const selectLive = (s: RealtimeState) => s.status === 'live';
 /** What a list should render before there is any data at all. */
 export const selectPhase = (s: RealtimeState): 'ready' | 'loading' | 'error' => (s.snapshot ? 'ready' : s.status === 'offline' || s.status === 'unauthorized' ? 'error' : 'loading');
