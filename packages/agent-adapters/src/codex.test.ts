@@ -1,10 +1,15 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, readdirSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { CodexOptions, ThreadEvent, ThreadOptions, TurnOptions } from '@openai/codex-sdk';
+import { MODEL_IDS } from '@craftops/contracts';
 import type { AgentEvent, AgentRunRequest } from '@craftops/contracts';
-import { CODEX_FALLBACK_PRICE, createCodexAdapter, parseCodexPrices } from './codex';
+import { CODEX_FALLBACK_PRICE, CODEX_PRICES, createCodexAdapter, parseCodexPrices } from './codex';
 import type { CodexAdapterOptions } from './codex';
 
+// never this computer's own Codex settings: `default` would be priced as whatever model they name
+beforeEach(() => vi.stubEnv('CODEX_HOME', join(tmpdir(), 'craftops-no-codex-home')));
 afterEach(() => vi.unstubAllEnvs());
 
 const KEY = 'sk-test-openai-0000000000000000';
@@ -128,6 +133,37 @@ describe('codex adapter', () => {
     // so an unpriced model still runs into the cost limit
     const capped = harness(script);
     expect(await capped.run(request({ limits: { maxTurns: 12, timeoutMs: 5_000, maxCostUsd: costUsd - 0.01 } }))).toMatchObject({ status: 'failed', failureClass: 'budget', usage: { costUsd } });
+  });
+
+  it('prices a known model without a price table, and `default` as the model Codex is set to', async () => {
+    // every model the Rules editors offer has a price
+    expect(MODEL_IDS.codex!.filter((model) => model !== 'default' && !CODEX_PRICES[model])).toEqual([]);
+    const script = async function* (): AsyncGenerator<ThreadEvent> {
+      yield answer('{"verdict":"ok"}');
+      yield completed;
+    };
+    // 600k fresh × $2 + 400k cached × $0.20 + 100k output × $10, per million
+    const named = harness(script);
+    expect(await named.run(request({ model: 'gpt-6-sol' }))).toMatchObject({ status: 'succeeded', usage: { costUsd: 2.28, estimated: true } });
+    expect(named.events.filter((e) => e.type === 'log' && e.line.includes('fallback price'))).toEqual([]);
+
+    const home = mkdtempSync(join(tmpdir(), 'craftops-codex-'));
+    try {
+      vi.stubEnv('CODEX_HOME', home);
+      // a `model` inside a table is some other setting, not the model in use
+      writeFileSync(join(home, 'config.toml'), 'personality = "pragmatic"\n\nmodel = "gpt-6-luna"\nmodel_reasoning_effort = "xhigh"\n[profiles.big]\nmodel = "gpt-5.6-sol"\n');
+      // 600k × $0.10 + 400k × $0.01 + 100k × $0.50
+      expect(await harness(script).run(request())).toMatchObject({ status: 'succeeded', usage: { costUsd: 0.114, estimated: true } });
+      // a price table entry for `default` still wins
+      expect(await harness(script, { apiKey: KEY, prices: { default: { inputPerMTok: 1, outputPerMTok: 1 } } }).run(request())).toMatchObject({ usage: { costUsd: 1.1 } });
+
+      writeFileSync(join(home, 'config.toml'), '[profiles.big]\nmodel = "gpt-5.6-sol"\n');
+      const unknown = harness(script);
+      expect(await unknown.run(request())).toMatchObject({ usage: { costUsd: CODEX_FALLBACK_PRICE.inputPerMTok + CODEX_FALLBACK_PRICE.outputPerMTok / 10 } });
+      expect(unknown.events.filter((e) => e.type === 'log' && e.line.includes('fallback price'))).toHaveLength(1);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it('fails a turn that went over the cost limit, keeping its usage', async () => {

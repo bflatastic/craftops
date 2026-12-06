@@ -70,13 +70,15 @@ time limit is what bounds a turn in progress.
 | | Claude | Codex |
 |---|---|---|
 | Tokens | Reported by the provider, summed over every model the run used | Reported by the provider when the turn ends |
-| Cost | **Reported**: the CLI's own total for the run (`estimated: false`) | **Estimated**: tokens × your price table (`estimated: true`) |
+| Cost | **Reported**: the CLI's own total for the run (`estimated: false`) | **Estimated**: tokens × list prices (`estimated: true`) |
 
 Claude's figure is the CLI's own calculation from list prices. It is an estimate of the bill, not an invoice;
 reconcile against the Anthropic Console.
 
-Codex reports token counts only, so CraftOps multiplies them by a price table you supply in the environment, in
-USD per million tokens, keyed by the same model id you use in policy:
+Codex reports token counts only, so CraftOps multiplies them by OpenAI's list prices (`CODEX_PRICES` in
+`packages/agent-adapters/src/codex.ts`, read from the pricing page on 2026-12-06). The model id `default` is priced
+as the model your Codex settings name (`model` in `~/.codex/config.toml`). To use other prices, supply a table in
+the environment, in USD per million tokens, keyed by the same model id you use in policy; its entries win:
 
 ```sh
 # placeholder numbers: copy the current prices from the provider's pricing page
@@ -85,13 +87,15 @@ CRAFTOPS_CODEX_PRICES='{"default":{"inputPerMTok":0.00,"outputPerMTok":0.00,"cac
 
 - Cached input tokens are billed at `cachedInputPerMTok` when it is set, otherwise at `inputPerMTok`. Reasoning
   tokens are part of the output tokens.
-- A model with **no entry is charged at a fallback price** (`CODEX_FALLBACK_PRICE` in
+- A model with **no known price is charged at a fallback price** (`CODEX_FALLBACK_PRICE` in
   `packages/agent-adapters/src/codex.ts`: $20 per million input tokens, $80 per million output tokens, no cache
   discount). It is deliberately high and is not any model's real price: spend on an unpriced model is over-counted
   so the budget caps stop it early, and each such run logs one line saying the fallback was used. Add an entry for
-  every Codex model you configure, including `default`, to get realistic figures.
+  such a model to get realistic figures.
+- The higher rates OpenAI charges for a request over 272k input tokens are not applied: a turn reports one sum
+  over all its requests.
 - A table that is not valid JSON in this shape stops the server at startup rather than being ignored.
-- Prices are not shipped with CraftOps because they change. Take them from the provider's pricing page.
+- Prices change. When the shipped ones are out of date, take the current ones from the provider's pricing page.
 - A provider's "try again in …" hint is honoured up to one hour; a longer one is capped and the original is logged.
 
 ## What a run can touch
