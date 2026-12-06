@@ -74,10 +74,10 @@ describe('features from the roadmap documents', () => {
     const listed: PlanOutput = {
       documents: ['docs/parity.md'],
       features: [
-        { title: 'Blend modes', brief: 'Add multiply and screen.', source: 'docs/parity.md' },
-        { title: '  blend   MODES ', brief: 'The same again.', source: 'docs/parity.md' },
-        { title: 'No brief', brief: ' ', source: 'docs/parity.md' },
-        { title: 'Odd source', brief: 'Something.', source: '../../etc/passwd' },
+        { title: 'Blend modes', brief: 'Add multiply and screen.', source: 'docs/parity.md', issue: null },
+        { title: '  blend   MODES ', brief: 'The same again.', source: 'docs/parity.md', issue: null },
+        { title: 'No brief', brief: ' ', source: 'docs/parity.md', issue: null },
+        { title: 'Odd source', brief: 'Something.', source: '../../etc/passwd', issue: null },
       ],
       summary: 'Read docs/parity.md.',
     };
@@ -102,6 +102,50 @@ describe('features from the roadmap documents', () => {
     read(h);
     await h.settle();
     expect(roadmap(h, 3).stateReason).toBe('No roadmap, parity, TODO or plan document was found');
+  });
+
+  it('looks at what is open on GitHub, and ties a feature to the issue that asks for it', async () => {
+    const h = harness();
+    // features only: the rules take on neither issues nor pull requests
+    h.policy('eligibility:\n  workflows:\n    issues: false\n    communityPrs: false\n');
+    await h.enable('draft_pr', false);
+    const asked = h.issue('Please add PNG export', { body: 'I need PNG files for my slides.' });
+    const theirs = h.pr('Zoom shortcuts').number;
+    const feature = (title: string, issue: number | null) => ({ title, brief: `Build: ${title}.`, source: 'ROADMAP.md', issue });
+    h.claude.script.plan = {
+      // two steps for one issue, a number that is no open issue, and the number of a pull request
+      output: { documents: ['ROADMAP.md'], summary: 'Read ROADMAP.md.', features: [feature('Export the canvas as PNG', asked), feature('Export presets', asked), feature('Rulers', 999), feature('Guides', theirs)] },
+    };
+    read(h);
+    await h.settle();
+    expect(h.claude.calls[0]!.prompt).toContain(`#${theirs} (pull request) Zoom shortcuts\n#${asked} (issue) Please add PNG export`);
+    // the last step finishes the issue; a number that is not an open issue is dropped
+    expect(features(h).map((t) => [t.title, t.closesIssue])).toEqual([['Export the canvas as PNG', null], ['Export presets', asked], ['Rulers', null], ['Guides', null]]);
+    expect(h.tasks().filter((t) => t.kind === 'issue' || t.kind === 'pr_review')).toEqual([]);
+
+    expect(h.core.taskAction(h.task(2, 'feature').id, { action: 'start' }, USER).ok).toBe(true);
+    await h.settle();
+    const done = h.task(2, 'feature');
+    expect(done.state).toBe('waiting_ci');
+    const implement = h.claude.calls.find((c) => c.role === 'implement')!;
+    expect(implement.prompt).toContain(`The open issue that asks for this, #${asked} "Please add PNG export":\nI need PNG files for my slides.`);
+    const pr = h.github.publications().find((c) => c.method === 'createDraftPr')!.args[1] as { body: string };
+    expect(pr.body).toMatch(new RegExp(`^Closes #${asked}\n`));
+
+    // issues are switched on later: the one the feature answers is not taken on a second time
+    h.policy('eligibility:\n  workflows:\n    communityPrs: false\n');
+    await h.settle();
+    expect(h.tasks().filter((t) => t.kind === 'issue')).toEqual([]);
+    expect(h.core.events({ limit: 500 }).map((e) => e.message)).toContain(`#${asked} was not picked up: Feature 2 already covers this issue`);
+
+    // read again: an issue a feature answers, or that is a task here, gets no second feature
+    const tracked = h.issue('Add a ruler tool');
+    await h.settle();
+    expect(h.task(tracked).state).toBe('discovered');
+    h.claude.script.plan = { output: { documents: ['ROADMAP.md'], summary: 'Read again.', features: [feature('PNG export, again', asked), feature('Ruler tool', tracked), feature('Snapping', null)] } };
+    read(h);
+    await h.settle();
+    expect(features(h).map((t) => [t.number, t.title]).sort()).toEqual([[1, 'Export the canvas as PNG'], [2, 'Export presets'], [3, 'Rulers'], [4, 'Guides'], [5, 'Snapping']]);
   });
 
   it('refuses a repository that is not enabled, and can be cancelled while it reads', async () => {

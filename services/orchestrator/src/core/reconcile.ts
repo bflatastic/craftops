@@ -60,7 +60,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
     const round = previous ? `-r${store.tasksOfItem(repo.id, kind, item.number) + 1}` : '';
     const task = store.insertTask({
       id: previous ? `${previous.id.replace(/-r\d+$/, '')}${round}` : randomUUID(),
-      repoId: repo.id, kind, number: item.number, title: item.title, brief: null, url: item.url, author: item.author,
+      repoId: repo.id, kind, number: item.number, title: item.title, brief: null, closesIssue: null, url: item.url, author: item.author,
       contributorOwned: item.pr !== null && !isOwn(repo, item), labels: item.labels, state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null,
       priority: priorityFor(item.labels, policy), complexity: null, scope: [], dependsOn: [], plan: null, baseRef: item.pr?.baseRef ?? null, baseSha: item.pr?.baseSha ?? null,
       // new work on a reopened issue gets its own branch (and pull request): the earlier one may be merged, or still checked out
@@ -222,6 +222,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
           const find = (kind: Task['kind'], number: number) => tasks.find((t) => t.kind === kind && t.number === number);
           const current = (task: Task | undefined) => (task ? store.mustTask(task.id) : undefined);
           const covering = new Map<number, WorkItem>();
+          const answering = new Map(tasks.filter((t) => t.closesIssue !== null && !isTerminal(t.state)).map((t) => [t.closesIssue!, t]));
 
           // pull requests first, so a merge is seen before the issue it closes
           for (const item of items.filter((i) => i.pr)) {
@@ -239,7 +240,13 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
             if (item.state === 'open' && !item.draft && !isOwn(repo, item) && WRITE_ACCESS.has(item.authorAssociation)) for (const issue of item.pr!.linkedIssues) covering.set(issue, item);
             syncPullRequest(repo, current(find('pr_review', item.number)), item, prs);
           }
-          for (const item of items.filter((i) => !i.pr)) syncIssue(repo, current(find('issue', item.number)), item, covering.get(item.number), prs);
+          for (const item of items.filter((i) => !i.pr)) {
+            const issue = find('issue', item.number);
+            const feature = answering.get(item.number);
+            // a feature that answers this issue is the work on it: the issue is not taken on a second time
+            if (feature && !issue && item.state === 'open') refuse(repo, item, `${taskRef(feature)} already covers this issue`);
+            else syncIssue(repo, current(issue), item, covering.get(item.number), prs);
+          }
         }),
       );
       await checkCi(repo);

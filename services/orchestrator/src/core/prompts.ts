@@ -80,6 +80,8 @@ export const SYSTEM_PROMPT = {
       'List the work that is still open as features. A feature is one change a single pull request can carry: small enough to review in one sitting, complete enough to be useful by itself. ' +
         'Split what is larger into several features, each of which can be built and merged without the others where that is possible. Leave out what is too vague to build.',
       'Check the code before you list something: leave out what the repository already has, even when a document still lists it as open. Leave out what the request says is already tracked.',
+      'The request also lists the issues and pull requests that are open on GitHub. Leave out a feature that an open pull request there already builds, and say so in `summary`. ' +
+        'When an open issue there asks for a feature, list the feature and put that issue’s number in `issue`, on the one feature that finishes the issue. `issue` is null for every other feature. Use only numbers from that list.',
       'For each feature, `title` names the change in a few words, as a commit subject would. `brief` says what to build and how to tell it is done, with the names, files and behaviour the documents and the code give, ' +
         'complete enough that someone who never saw the document can do the work. `source` is the path of the document it comes from.',
       `Put the most valuable and the most independent features first, and list no more than ${MAX_FEATURES}. \`documents\` is every document you took features from, by its path. When the repository has no such document, answer with empty lists and say so in \`summary\`.`,
@@ -164,13 +166,18 @@ export function triagePrompt(item: WorkItem, repo: Repo, tracked: Array<Pick<Tas
 }
 
 /** `documents`: the paths the rules name; empty = the agent looks for them. `tracked`: work that must not be listed again. */
-export function planPrompt(repo: Repo, documents: string[], tracked: Array<Pick<Task, 'kind' | 'number' | 'title'>>): string {
+/** how much of what is open on GitHub a roadmap reading is shown: the newest first, by title only */
+const MAX_OPEN_LISTED = 300;
+
+export function planPrompt(repo: Repo, documents: string[], tracked: Array<Pick<Task, 'kind' | 'number' | 'title'>>, open: Array<Pick<WorkItem, 'kind' | 'number' | 'title'>> = []): string {
   return [
     `Roadmap of ${repo.owner}/${repo.name}`,
     // written by an admin in Rules, so trusted
     documents.length ? `Read exactly these documents:\n${documents.map((path) => `- ${path}`).join('\n')}` : 'No documents are named: find them yourself.',
     'Already tracked (do not list these again):',
     untrusted('TRACKED', tracked.map((t) => `${taskRef(t)} ${t.title}`).join('\n') || '(none)'),
+    'Open on GitHub:',
+    untrusted('OPEN ON GITHUB', [...open].sort((a, b) => b.number - a.number).slice(0, MAX_OPEN_LISTED).map((i) => `#${i.number} (${kindWord(i.kind)}) ${i.title}`).join('\n') || '(none)'),
   ].join('\n\n');
 }
 

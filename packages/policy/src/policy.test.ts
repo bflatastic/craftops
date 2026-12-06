@@ -143,15 +143,19 @@ describe('upgradeRuleFiles', () => {
   it('rewords a shipped file nobody edited, adds the one that is new, and leaves what an admin wrote', () => {
     const old = { name: 'Issues', appliesTo: 'issue' as const, text: 'The wording of an earlier version.' };
     const edited = { name: 'Bug fixes', appliesTo: 'issue' as const, text: 'My own way of fixing bugs.' };
-    expect(upgradeRuleFiles([old, edited], new Set([ruleFileFingerprint(old)]))).toEqual([DEFAULT_RULE_FILES[0], edited, features]);
+    expect(upgradeRuleFiles([old, edited], 1, new Set([ruleFileFingerprint(old)]))).toEqual([DEFAULT_RULE_FILES[0], edited, features]);
     // the same name with other words is somebody's own file
-    expect(upgradeRuleFiles([{ ...old, text: 'Edited.' }, features], new Set([ruleFileFingerprint(old)]))[0]!.text).toBe('Edited.');
+    expect(upgradeRuleFiles([{ ...old, text: 'Edited.' }, features], 1, new Set([ruleFileFingerprint(old)]))[0]!.text).toBe('Edited.');
   });
 
   it('changes nothing on a server that is up to date, or that has its own file of that name', () => {
-    expect(upgradeRuleFiles(DEFAULT_RULE_FILES)).toBe(DEFAULT_RULE_FILES);
+    expect(upgradeRuleFiles(DEFAULT_RULE_FILES, 1)).toBe(DEFAULT_RULE_FILES);
     const own = [{ name: 'Features', appliesTo: 'all' as const, text: 'Ours.' }];
-    expect(upgradeRuleFiles(own)).toBe(own);
+    expect(upgradeRuleFiles(own, 1)).toBe(own);
+    // a file that was already there in the server's version, and is gone, was deleted on purpose
+    const without = DEFAULT_RULE_FILES.filter((file) => file.name !== 'Features');
+    expect(upgradeRuleFiles(without, 2)).toBe(without);
+    expect(upgradeRuleFiles(without, 1)).toEqual(DEFAULT_RULE_FILES);
   });
 });
 

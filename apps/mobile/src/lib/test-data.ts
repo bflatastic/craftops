@@ -10,7 +10,7 @@ export const task = (over: Partial<Task> = {}): Task => ({
   title: 'Fix login redirect',
   url: 'https://github.com/acme/app/issues/1',
   author: 'octocat',
-  brief: null,
+  brief: null, closesIssue: null,
   contributorOwned: false,
   labels: [],
   state: 'queued',

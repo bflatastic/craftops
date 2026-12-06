@@ -51,8 +51,8 @@ export const defaultOutput = (req: AgentRunRequest): TriageOutput | ImplementOut
     return {
       documents: ['ROADMAP.md'],
       features: [
-        { title: 'Export the canvas as PNG', brief: 'Add an Export action that saves the current canvas as a PNG file. Done when the file opens in an image viewer.', source: 'ROADMAP.md' },
-        { title: 'Keyboard shortcuts for zoom', brief: 'Ctrl + and Ctrl - zoom the canvas in steps of 10%. Done when both work and are listed in the shortcuts help.', source: 'ROADMAP.md' },
+        { title: 'Export the canvas as PNG', brief: 'Add an Export action that saves the current canvas as a PNG file. Done when the file opens in an image viewer.', source: 'ROADMAP.md', issue: null },
+        { title: 'Keyboard shortcuts for zoom', brief: 'Ctrl + and Ctrl - zoom the canvas in steps of 10%. Done when both work and are listed in the shortcuts help.', source: 'ROADMAP.md', issue: null },
       ],
       summary: 'Read ROADMAP.md. Two entries are still open; the rest is already in the code.',
     };
