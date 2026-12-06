@@ -29,7 +29,7 @@ const DOT_GIT_DENIED = 'The ".git" entries of the workspace belong to the servic
 const isWindowsPath = (p: string) => /^[A-Za-z]:[\\/]|^\\\\/.test(p);
 
 /** True when `target`, resolved against `cwd`, lies outside it. The path flavour (POSIX or Windows) follows `cwd`, not the host. */
-function escapes(cwd: string, target: string): boolean {
+export function escapes(cwd: string, target: string): boolean {
   if (!isWindowsPath(cwd)) {
     if (isWindowsPath(target)) return true;
     const rel = posix.relative(cwd, posix.resolve(cwd, target));

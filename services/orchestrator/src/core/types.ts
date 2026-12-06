@@ -15,6 +15,7 @@ import type {
   Provider,
   Repo,
   RepoPatch,
+  ScreenPort,
   SendMessageBody,
   ServerStatus,
   SetupHealth,
@@ -32,6 +33,8 @@ export interface Ports {
   github: GitHubPort;
   adapters: Partial<Record<Provider, AgentAdapter>>;
   workspace: WorkspacePort;
+  /** the screen of this computer, where there is one to lend to runs; the same object the adapters were given */
+  screen?: ScreenPort;
   /** set by `createDemoPorts`: the data its fakes serve, loaded into an empty database in demo mode */
   demoSeed?: DemoSeed;
 }

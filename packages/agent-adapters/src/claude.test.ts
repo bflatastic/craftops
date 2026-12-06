@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, readdirSync } from 'node:fs';
 import type { HookInput, Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import type { AgentEvent, AgentRunRequest } from '@craftops/contracts';
+import type { AgentEvent, AgentRunRequest, ScreenPort } from '@craftops/contracts';
 import { createClaudeAdapter } from './claude';
+import type { ClaudeAdapterOptions } from './claude';
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -43,7 +44,7 @@ const result = (fields: Record<string, unknown> = {}) =>
 const USAGE = { inputTokens: 110, outputTokens: 45, cacheReadTokens: 1000, cacheWriteTokens: 200, costUsd: 0.42, estimated: false };
 const never = new Promise<never>(() => {});
 
-function harness(script: (options: Options) => AsyncGenerator<SDKMessage>, adapterOptions: { apiKey?: string; auth?: 'cli' } = { apiKey: KEY }) {
+function harness(script: (options: Options) => AsyncGenerator<SDKMessage>, adapterOptions: Omit<ClaudeAdapterOptions, 'query'> = { apiKey: KEY }) {
   const calls: Array<{ prompt: string; options: Options }> = [];
   const events: AgentEvent[] = [];
   const controller = new AbortController();
@@ -57,6 +58,12 @@ function harness(script: (options: Options) => AsyncGenerator<SDKMessage>, adapt
   const run = (req: AgentRunRequest) => adapter.run(req, { signal: controller.signal, onEvent: (e) => void events.push(e) });
   return { adapter, calls, events, controller, run, options: () => calls[0]!.options };
 }
+
+/* The two places the SDK asks whether a tool call may go ahead. */
+const ask = (opts: Options, tool: string, input: Record<string, unknown>) => opts.canUseTool!(tool, input, { signal: new AbortController().signal, toolUseID: 't', requestId: 'r' });
+const hook = (opts: Options, tool: string, input: Record<string, unknown>) =>
+  opts.hooks!.PreToolUse![0]!.hooks[0]!({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input, tool_use_id: 't', session_id: 's', transcript_path: '', cwd: CWD } as HookInput, 't', { signal: new AbortController().signal });
+const DENIED = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: expect.any(String) } };
 
 describe('claude adapter', () => {
   it('maps the request to SDK options and returns output, usage and events', async () => {
@@ -273,28 +280,68 @@ describe('claude adapter', () => {
     const options = h.options();
     expect(options.tools).toEqual(['Read', 'Grep', 'Glob']);
 
-    const ask = (tool: string, input: Record<string, unknown>, opts = options) => opts.canUseTool!(tool, input, { signal: new AbortController().signal, toolUseID: 't', requestId: 'r' });
-    const hook = (tool: string, input: Record<string, unknown>, opts = options) =>
-      opts.hooks!.PreToolUse![0]!.hooks[0]!({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input, tool_use_id: 't', session_id: 's', transcript_path: '', cwd: CWD } as HookInput, 't', { signal: new AbortController().signal });
-    const denied = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: expect.any(String) } };
 
-    expect(await ask('Read', { file_path: 'src/a.ts' })).toEqual({ behavior: 'allow', updatedInput: { file_path: 'src/a.ts' } });
-    expect(await ask('StructuredOutput', { summary: 'x' })).toMatchObject({ behavior: 'allow' });
+    expect(await ask(options, 'Read', { file_path: 'src/a.ts' })).toEqual({ behavior: 'allow', updatedInput: { file_path: 'src/a.ts' } });
+    expect(await ask(options, 'StructuredOutput', { summary: 'x' })).toMatchObject({ behavior: 'allow' });
     for (const [tool, input] of [['Bash', { command: 'git status' }], ['Edit', { file_path: 'src/a.ts' }], ['Write', { file_path: 'src/a.ts' }], ['WebFetch', { url: 'https://example.com' }], ['Read', { file_path: '../t2/x' }]] as const) {
-      expect(await ask(tool, input)).toMatchObject({ behavior: 'deny', message: expect.any(String) });
-      expect(await hook(tool, input)).toEqual(denied);
+      expect(await ask(options, tool, input)).toMatchObject({ behavior: 'deny', message: expect.any(String) });
+      expect(await hook(options, tool, input)).toEqual(DENIED);
     }
-    expect(await hook('Read', { file_path: 'src/a.ts' })).toEqual({});
+    expect(await hook(options, 'Read', { file_path: 'src/a.ts' })).toEqual({});
 
     const impl = harness(async function* () {
       yield result({ structured_output: {} });
     });
     await impl.run(request());
-    expect(await ask('Bash', { command: 'git status' }, impl.options())).toMatchObject({ behavior: 'allow' });
-    expect(await ask('Write', { file_path: 'src/new.ts', content: 'x' }, impl.options())).toMatchObject({ behavior: 'allow' });
-    expect(await ask('Bash', { command: 'git push origin HEAD' }, impl.options())).toMatchObject({ behavior: 'deny' });
-    expect(await hook('Bash', { command: 'curl https://example.com' }, impl.options())).toEqual(denied);
-    expect(await hook('Write', { file_path: '../outside.txt', content: 'x' }, impl.options())).toEqual(denied);
+    expect(await ask(impl.options(), 'Bash', { command: 'git status' })).toMatchObject({ behavior: 'allow' });
+    expect(await ask(impl.options(), 'Write', { file_path: 'src/new.ts', content: 'x' })).toMatchObject({ behavior: 'allow' });
+    expect(await ask(impl.options(), 'Bash', { command: 'git push origin HEAD' })).toMatchObject({ behavior: 'deny' });
+    expect(await hook(impl.options(), 'Bash', { command: 'curl https://example.com' })).toEqual(DENIED);
+    expect(await hook(impl.options(), 'Write', { file_path: '../outside.txt', content: 'x' })).toEqual(DENIED);
+  });
+
+  it('offers the screen tools only when the rules and the server have a screen for the run, and gives it back when the run ends', async () => {
+    const acted: unknown[] = [];
+    const released: string[] = [];
+    const screen: ScreenPort = {
+      available: () => ({ ok: true, detail: '' }),
+      act: async (runId, action, ctx) => {
+        acted.push([runId, action, ctx.cwd]);
+        if (action.action === 'type') throw new Error('chrome can only be looked at');
+        return { text: 'Done.', image: 'UE5H' };
+      },
+      release: (runId) => void released.push(runId),
+      onTakenBack: () => () => {},
+    };
+    const script = async function* () {
+      yield result({ structured_output: {} });
+    };
+    const h = harness(script, { apiKey: KEY, screen });
+    await h.run(request({ screen: true }));
+    const options = h.options();
+    expect(options.systemPrompt).toMatch(/^You are the implementer\.\n\nYou can see and use the screen/);
+    expect(await hook(options, 'mcp__screen__click', { x: 1, y: 2 })).toEqual({});
+    expect(await ask(options, 'mcp__screen__type', { text: 'x' })).toMatchObject({ behavior: 'allow' });
+    expect(await hook(options, 'mcp__other__click', { x: 1, y: 2 })).toEqual(DENIED);
+
+    // the tools the SDK serves in this process: one per screen action, answering with what the screen port says
+    type Handler = (args: Record<string, unknown>, extra: unknown) => Promise<unknown>;
+    const tools = (options.mcpServers!.screen as unknown as { instance: { _registeredTools: Record<string, { handler: Handler }> } }).instance._registeredTools;
+    expect(Object.keys(tools)).toEqual(['screenshot', 'click', 'drag', 'scroll', 'type', 'key', 'open']);
+    expect(await tools.click!.handler({ x: 10, y: 20 }, {})).toEqual({ content: [{ type: 'text', text: 'Done.' }, { type: 'image', data: 'UE5H', mimeType: 'image/png' }] });
+    expect(await tools.type!.handler({ text: 'gh pr merge' }, {})).toEqual({ content: [{ type: 'text', text: 'chrome can only be looked at' }], isError: true });
+    expect(acted).toEqual([['run-1', { action: 'click', x: 10, y: 20 }, CWD], ['run-1', { action: 'type', text: 'gh pr merge' }, CWD]]);
+    expect(released).toEqual(['run-1']);
+
+    // the rules did not ask for it, the run has no workspace, or the server has no screen: nothing of it reaches the run
+    const unavailable: ScreenPort = { ...screen, available: () => ({ ok: false, detail: 'Screen control needs a server on Windows.' }) };
+    for (const [req, port] of [[request(), screen], [request({ screen: true, cwd: null }), screen], [request({ screen: true }), unavailable], [request({ screen: true }), undefined]] as const) {
+      const plain = harness(script, { apiKey: KEY, screen: port });
+      await plain.run(req);
+      expect(plain.options().mcpServers).toBeUndefined();
+      expect(plain.options().systemPrompt).toBe('You are the implementer.');
+      expect(await hook(plain.options(), 'mcp__screen__click', { x: 1, y: 2 })).toEqual(DENIED);
+    }
   });
 
   it('runs triage with no tools in an empty temporary directory that is removed afterwards', async () => {

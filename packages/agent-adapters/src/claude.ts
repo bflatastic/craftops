@@ -1,8 +1,9 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Options, SDKAssistantMessageError, SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
-import type { AgentAdapter, FailureClass, Usage } from '@craftops/contracts';
-import { ZERO_USAGE } from '@craftops/contracts';
+import type { AgentAdapter, FailureClass, ScreenPort, Usage } from '@craftops/contracts';
+import { ScreenAction, ZERO_USAGE } from '@craftops/contracts';
+import { SCREEN_PROMPT } from './screen';
 import { agentEnv, classifyFailure, cliLogin, modelOf, runAgent, untilAborted } from './shared';
 import type { AgentAuth } from './shared';
 import { checkToolUse } from './tool-policy';
@@ -17,10 +18,13 @@ export interface ClaudeAdapterOptions {
   /** defaults to the ANTHROPIC_API_KEY environment variable, read at call time */
   apiKey?: string;
   query?: ClaudeQuery;
+  /** the screen of this computer, for runs whose rules allow it; without it no run gets the screen tools */
+  screen?: ScreenPort;
 }
 
 const READ_TOOLS = ['Read', 'Grep', 'Glob'];
 const WRITE_TOOLS = [...READ_TOOLS, 'Edit', 'Write', 'Bash'];
+const SCREEN_TOOL = 'mcp__screen__';
 
 const API_ERRORS: Partial<Record<SDKAssistantMessageError, FailureClass>> = {
   authentication_failed: 'auth',
@@ -48,7 +52,8 @@ function usageOf(result: SDKResultMessage): Usage {
 function summarize(input: unknown): string {
   const fields = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
   // never `content`, `old_string` or `new_string`: summaries must not carry file contents
-  const value = fields.command ?? fields.file_path ?? fields.pattern ?? fields.path;
+  // of the screen tools only what is opened and which keys: never typed text
+  const value = fields.command ?? fields.file_path ?? fields.pattern ?? fields.path ?? fields.target ?? fields.keys;
   return typeof value === 'string' ? value : '';
 }
 
@@ -67,6 +72,7 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
 
     async run(req, ctx) {
       const key = apiKey();
+      const screen = req.screen && req.cwd !== null && opts.screen?.available().ok ? opts.screen : null;
       return runAgent(req, ctx, key, async (run) => {
         // without a key the CLI would fall back to a personal login stored on this machine; that only happens when `cli` asks for it
         if (!cli && !key) return run.fail('auth', 'ANTHROPIC_API_KEY is not set on the server.');
@@ -74,6 +80,8 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
         const tools = req.cwd === null ? [] : req.readOnly ? READ_TOOLS : WRITE_TOOLS;
         const decide = (tool: string, input: unknown): ToolDecision => {
           try {
+            // the screen has rules of its own, applied to every action by the driver
+            if (screen && tool.startsWith(SCREEN_TOOL)) return { allow: true };
             if (tool !== 'StructuredOutput' && !tools.includes(tool)) return { allow: false, reason: `The ${tool} tool is not available in this run.` };
             return checkToolUse(tool, input, run.cwd, req.readDirs);
           } catch {
@@ -89,7 +97,7 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
           effort: req.reasoningEffort,
           maxTurns: req.limits.maxTurns,
           maxBudgetUsd: req.limits.maxCostUsd,
-          systemPrompt: req.system,
+          systemPrompt: screen ? `${req.system}\n\n${SCREEN_PROMPT}` : req.system,
           resume: req.resumeSession ?? undefined,
           outputFormat: { type: 'json_schema', schema: req.outputSchema },
           // nothing from the untrusted checkout or the operator's own Claude setup: no settings files, CLAUDE.md, hooks, plugins or MCP servers
@@ -121,7 +129,22 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
           persistSession: req.cwd !== null,
         };
 
-        const query = opts.query ?? (await import('@anthropic-ai/claude-agent-sdk')).query;
+        const sdk = opts.query && !screen ? null : await import('@anthropic-ai/claude-agent-sdk');
+        if (screen && sdk) {
+          const tools = ScreenAction.options.map((option) => {
+            const { action, ...shape } = option.shape;
+            return sdk.tool(action.value, option.description ?? '', shape, async (args) => {
+              try {
+                const { text, image } = await screen.act(req.runId, ScreenAction.parse({ ...args, action: action.value }), { cwd: run.cwd, signal: run.controller.signal });
+                return { content: [{ type: 'text', text }, ...(image ? [{ type: 'image' as const, data: image, mimeType: 'image/png' }] : [])] };
+              } catch (error) {
+                return { content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }], isError: true };
+              }
+            });
+          });
+          options.mcpServers = { screen: sdk.createSdkMcpServer({ name: 'screen', tools }) };
+        }
+        const query = opts.query ?? sdk!.query;
         let final: SDKResultMessage | null = null;
         let apiError: SDKAssistantMessageError | undefined;
 
@@ -163,7 +186,7 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
         const detail = final.subtype === 'success' ? final.result : final.errors.join('; ');
         const classified = classifyFailure(detail, final.subtype === 'success' ? final.api_error_status : null);
         return run.fail((apiError && API_ERRORS[apiError]) ?? classified.failureClass, detail || final.subtype, classified.retryAfterMs);
-      });
+      }).finally(() => screen?.release(req.runId));
     },
   };
 }

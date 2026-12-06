@@ -143,6 +143,16 @@ export const Policy = z.object({
       firstContactNote: z.string().default('').describe('A line added to the posted review of a pull request whose author you have never replied to before, for example an invitation to your community chat. Empty = nothing is added.'),
     })
     .prefault({}),
+  screen: z
+    .object({
+      control: z
+        .boolean()
+        .default(false)
+        .describe(
+          'Let agents see the screen and use the mouse and keyboard of the computer the server runs on, so they can open the software they work on and check it themselves (a server on Windows, Claude runs). One task at a time: a glowing border around the screen shows that an agent has control. Press Esc or push the mouse into the top-left corner to take control back; that pauses the task. Browsers can only be looked at, and terminals, editors and this app cannot be typed into. What an agent opens runs on this computer as you, so leave this off for repositories that take pull requests from strangers.',
+        ),
+    })
+    .prefault({}),
   notifications: z
     .object({
       prReady: z.boolean().default(true),

@@ -33,6 +33,17 @@ When the gate or GitHub refuses, CraftOps says why once, leaves the pull request
 
 What you give up by turning it on: no person looks at the change before it lands on the default branch. The reviewer is a second model, and it can be wrong. With the `gh` sign-in the merge is made by your own account.
 
+## Screen control (optional, off by default)
+
+`screen.control` is a rule you can turn on in the Rules screen, for every repository or for one. With it on, a run that has a workspace (implementing, fixing, reviewing; never triage) gets tools to take a screenshot, click, drag, scroll, type, press keys and open things on the computer the server runs on. It is there so an agent can start the software it works on and look at the result itself.
+
+- **One at a time, and visible.** One run holds the screen; others wait up to three minutes and then go on without it. While a run holds it, a glowing border is drawn around the screen. The border is left out of screenshots. A run that has not used the screen for two minutes gives it up.
+- **You can always take it back.** Esc, or the mouse pushed into the top-left corner, ends the run's hold at once: its task is paused until you resume it, that run cannot use the screen again, and no run gets the screen for the next five minutes.
+- **Each action is checked against the window it would land in.** Browsers, this app, password managers, Task Manager, the registry editor, Windows Settings and permission prompts can only be looked at. Terminals, code editors, File Explorer, the taskbar and the Start menu take single left clicks and scrolling, no typing, no keys, no double or right click. A window whose program cannot be told is not touched. The Windows key is never pressed.
+- **What it can open:** a file inside its own workspace with that file's program (scripts and shortcuts are refused), a program by its bare name with nothing passed to it, and `http://localhost` addresses. No other web address, no other path.
+
+What you give up by turning it on: the checks above are a list of program names, a guard rail and not a sandbox. A program an agent opens from its workspace runs on this computer as you, outside any container, and everything on screen is visible to the model, including whatever else you have open. Leave it off for repositories that take pull requests from strangers, and prefer a computer or a session you are not working in. Because browsers can only be looked at, a web app can be opened and read but not clicked through.
+
 ## Trust boundaries
 
 - **Control plane (trusted):** orchestrator process, SQLite database, GitHub credentials (the `gh` sign-in token, or a GitHub App's), provider logins or API keys. With the `gh` sign-in CraftOps holds a person's full GitHub access: only its own gate, not GitHub, keeps it to enabled repositories and `agent/*` branches ([github-app.md](github-app.md)).

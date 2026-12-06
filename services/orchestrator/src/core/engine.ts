@@ -413,7 +413,7 @@ export function createEngine(ctx: Ctx) {
     if (!adapter) throw new RunFailure('auth', `No ${run.provider} adapter is configured`);
     const entry = live.get(run.id);
     const task = store.mustTask(run.taskId);
-    const { budgets } = ctx.policy(task.repoId);
+    const { budgets, screen } = ctx.policy(task.repoId);
     const timeoutMs = budgets.perRunMinutes * 60_000;
 
     const touch = (patch: Partial<Run>) => {
@@ -434,6 +434,7 @@ export function createEngine(ctx: Ctx) {
       result = await adapter.run(
         {
           runId: run.id, role, model: run.model ?? '', ...(entry?.reasoningEffort && { reasoningEffort: entry.reasoningEffort }), ...input,
+          ...(input.cwd !== null && screen.control && { screen: true }),
           outputSchema: outputSchema(role),
           limits: { maxTurns: budgets.perRunTurns, timeoutMs, maxCostUsd: Math.max(0, budgets.perTaskUsd - task.usage.costUsd) },
         },
