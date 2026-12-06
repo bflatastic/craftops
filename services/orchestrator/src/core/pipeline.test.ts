@@ -466,12 +466,12 @@ describe('community pull requests', () => {
     expect(h.task(b.number, 'pr_review').state).toBe('ready_for_merge');
     expect(h.workspace.validations).toEqual([expect.objectContaining({ runner: 'container', sha: b.pr!.headSha })]);
 
-    // "host" runs it on this computer, container or not
+    // "host" is for a pull request that is being fixed: one that is only reviewed is not run on this computer
     h.policy(`${VALIDATION}  runContributorCode: host\n`);
     const c = h.pr('Third');
     await h.settle();
     expect(h.task(c.number, 'pr_review').state).toBe('ready_for_merge');
-    expect(h.workspace.validations.at(-1)).toMatchObject({ runner: 'host', sha: c.pr!.headSha });
+    expect(h.workspace.validations).toHaveLength(1);
     expect(h.workspace.pushes).toEqual([]);
     await h.core.stop();
   });
@@ -571,8 +571,8 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     expect(fix).not.toBe(theirs);
     expect(task).toMatchObject({ state: 'waiting_ci', revision: 1, validatedSha: fix, reviewedSha: fix, reviewVerdict: 'approve', baseRef: 'main', branch: 'fix-rulers' });
     expect(transitions(h, pr.number)).toEqual(['triaged', 'queued', 'validating', 'reviewing', 'revising', 'validating', 'reviewing', 'draft_pr', 'waiting_ci']);
-    // their code ran here, as the rule says: their commit first, then the fix
-    expect(h.workspace.validations.map((v) => [v.runner, v.sha])).toEqual([['host', theirs], ['host', fix]]);
+    // their code ran here only once the review had read it: the commit nobody had looked at was not run
+    expect(h.workspace.validations.map((v) => [v.runner, v.sha])).toEqual([['host', fix]]);
     // the fixer worked in a checkout of their branch, on what must change and nothing else
     expect(h.claude.calls).toHaveLength(1);
     expect(h.claude.calls[0]).toMatchObject({ role: 'implement', readOnly: false, cwd: expect.stringContaining(task.id) });
