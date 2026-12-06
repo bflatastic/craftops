@@ -544,10 +544,11 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       const author = thankable(task.author, await github.botLogin());
       const { summary, conflictsWith } = reviewRecord(taskId, head);
       const body = reviewComment(head, summary ?? '', findings, { author, note: await firstContactNote(task, repo, author), conflictsWith, pushed: fixCommits(taskId) });
-      const { url } = await github.upsertComment(repo, task.number, { marker: REVIEW_MARKER, oldMarkers: OLD_REVIEW_MARKERS, body });
+      // acting as a person, the account also speaks for its owner and their other tools: a commit it already commented on gets no second comment
+      const { url, already = false } = await github.upsertComment(repo, task.number, { marker: REVIEW_MARKER, oldMarkers: OLD_REVIEW_MARKERS, body, unlessAnswered: head });
       store.write(() => {
         store.publications.done(taskId, 'comment', head, null);
-        store.event({ type: 'publication.comment', repoId: repo.id, taskId, message: `Review feedback posted on #${task.number}`, data: { sha: head, url } });
+        store.event({ type: 'publication.comment', repoId: repo.id, taskId, message: already ? `Review feedback not posted on #${task.number}: this account already commented on ${short(head)}` : `Review feedback posted on #${task.number}`, data: { sha: head, url, already } });
       });
     } catch (error) {
       store.event({ type: 'publication.failed', level: 'warn', repoId: repo.id, taskId, message: `Could not post review feedback: ${errorText(error)}`, data: { operation: 'comment' } });

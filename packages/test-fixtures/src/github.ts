@@ -37,6 +37,8 @@ export interface FakeGitHub extends GitHubPort {
   /** what a human does on GitHub, and what `mergePullRequest` ends in */
   merge(repo: Target, number: number): void;
   movePrHead(repo: Target, number: number, sha?: string): string;
+  /** when a commit was made; one without a time counts as newer than every comment */
+  commitAt(repo: Target, sha: string, at: string): void;
   setChecks(repo: Target, sha: string, checks: Array<Partial<CiCheck> & { name: string }>): void;
   protectBranch(repo: Target, branch: string): void;
   /** wire to the workspace's push so PR heads and automatic CI follow pushed commits */
@@ -59,6 +61,7 @@ interface RepoState {
   checks: Map<string, CiCheck[]>;
   protectedBranches: Set<string>;
   heads: Map<string, string>;
+  commitTimes: Map<string, string>;
   comments: Map<string, string>;
 }
 
@@ -156,7 +159,11 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
     },
     async upsertComment(repo, number, input) {
       const item = get(repo, number);
-      state(repo).comments.set(`${number}:${input.marker}`, input.body);
+      const r = state(repo);
+      const key = `${number}:${input.marker}`;
+      const since = input.unlessAnswered === undefined || r.comments.has(key) ? undefined : r.commitTimes.get(input.unlessAnswered);
+      if (since !== undefined && r.discussions.get(number)?.some((said) => said.kind === 'comment' && said.author === bot && said.at > since)) return { url: `${item.url}#comment-earlier`, already: true };
+      r.comments.set(key, input.body);
       return { url: `${item.url}#comment-${input.marker}` };
     },
   };
@@ -192,6 +199,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
     addItem: (repo: Target, { kind, pr, ...rest }: WorkItem, diff?: string | null) => add(repo, kind, { ...rest, ...(pr && { pr }), ...(typeof diff === 'string' && { diff }) }),
     setDiff: (repo: Target, number: number, diff: string) => void state(repo).diffs.set(number, diff),
     markReplied: (login: string) => void repliedTo.add(login),
+    commitAt: (repo: Target, sha: string, at: string) => void state(repo).commitTimes.set(sha, at),
     item: get,
     items: (repo: Target) => [...state(repo).items.values()],
     update(repo: Target, number: number, patch: Partial<Omit<WorkItem, 'pr'>>) {
@@ -239,7 +247,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
 
   for (const { defaultBranch = 'main', gitUrl, issues = [], prs = [], ...ref } of seed.repos) {
     const slug = repoSlug(ref);
-    repos.set(slug, { ref, defaultBranch, gitUrl: gitUrl ?? `https://github.invalid/${slug}.git`, items: new Map(), diffs: new Map(), discussions: new Map(), checks: new Map(), protectedBranches: new Set(), heads: new Map(), comments: new Map() });
+    repos.set(slug, { ref, defaultBranch, gitUrl: gitUrl ?? `https://github.invalid/${slug}.git`, items: new Map(), diffs: new Map(), discussions: new Map(), checks: new Map(), protectedBranches: new Set(), heads: new Map(), commitTimes: new Map(), comments: new Map() });
     for (const issue of issues) add(slug, 'issue', issue);
     for (const pr of prs) add(slug, 'pull_request', pr);
   }

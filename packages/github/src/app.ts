@@ -328,6 +328,13 @@ function createPort(identity: Identity): GitHubPort {
       const [bot, comments] = await Promise.all([port.botLogin(), gh.paginate(gh.rest.issues.listComments, { ...at, issue_number: number, per_page: 100 })]);
       const tags = [tag, ...(input.oldMarkers ?? []).map((marker) => `<!-- ${marker} -->`)];
       const existing = comments.find((comment) => comment.user?.login === bot && tags.some((known) => comment.body?.includes(known)));
+      if (!existing && input.unlessAnswered) {
+        // shortcut: a commit's own date stands in for when it was pushed, so an old commit pushed late can hide a comment; read the timeline if that ever matters
+        const { data: head } = await gh.rest.repos.getCommit({ ...at, ref: input.unlessAnswered });
+        const since = Date.parse(head.commit.committer?.date ?? '');
+        const answer = comments.findLast((comment) => comment.user?.login === bot && Date.parse(comment.created_at) > since);
+        if (answer) return { url: answer.html_url, already: true };
+      }
       const { data } = existing
         ? await gh.rest.issues.updateComment({ ...at, comment_id: existing.id, body })
         : await gh.rest.issues.createComment({ ...at, issue_number: number, body, ...SEND_ONCE });
