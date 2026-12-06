@@ -21,7 +21,7 @@ export const makeTask = (over: Partial<Task> = {}): Task => ({
   id: 't1', repoId: 'r1', kind: 'issue', number: 7, title: 'Fix the canvas', brief: null, closesIssue: null, url: 'https://example.test/7', author: 'dev', contributorOwned: false, labels: [],
   state: 'queued', stateReason: null, pausedFrom: null, startedAt: null, priority: 2, complexity: null, scope: ['*'], dependsOn: [], plan: null, baseRef: null, baseSha: null,
   branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null, revision: 0, attempts: 0,
-  usage: ZERO, policyVersion: 1, createdAt: AT, updatedAt: AT, version: 1, ...over,
+  usage: ZERO, policyVersion: 1, createdAt: AT, updatedAt: AT, openedAt: null, finishedAt: null, version: 1, ...over,
 });
 
 export const makeRun = (over: Partial<Run> = {}): Run => ({

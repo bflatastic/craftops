@@ -18,14 +18,14 @@ export function tinyDemoSeed(now: number): DemoSeed {
 
   const item = (number: number, title: string, over: Partial<WorkItem> = {}): WorkItem => ({
     kind: 'issue', number, title, body: `Demo issue ${number}.`, url: `https://github.invalid/${slug}/issues/${number}`, state: 'open', merged: false, draft: false, author: 'demo-maintainer',
-    authorAssociation: 'MEMBER', labels: ['agent'], assignees: [], milestone: null, updatedAt: at(30), pr: null, ...over,
+    authorAssociation: 'MEMBER', labels: ['agent'], assignees: [], milestone: null, createdAt: at(30), updatedAt: at(30), pr: null, ...over,
   });
   const work = (wi: WorkItem, path: string): DemoWorkItem => ({ repoId: repo.id, item: wi, diff: diff(path), changedFiles: [file(path)], ci: [] });
   const task = (number: number, title: string, over: Partial<Task>): Task => ({
     id: `tiny-${number}`, repoId: repo.id, kind: 'issue', number, title, brief: null, closesIssue: null, url: `https://github.invalid/${slug}/issues/${number}`, author: 'demo-maintainer', contributorOwned: false, labels: ['agent'],
     state: 'queued', stateReason: null, pausedFrom: null, startedAt: null, priority: 2, complexity: 'small', scope: [`src/area-${number}/`], dependsOn: [], plan: 'Small demo change.', baseRef: null, baseSha: null,
     branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null, revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: 1,
-    createdAt: at(30), updatedAt: at(5), version: 3, ...over,
+    createdAt: at(30), updatedAt: at(5), openedAt: at(30), finishedAt: null, version: 3, ...over,
   });
   const run = (id: string, taskId: string, over: Partial<Run>): Run => ({
     id, taskId, repoId: repo.id, role: 'triage', stage: 'discovered', provider: 'claude', model: 'claude-haiku-5-5', status: 'succeeded', failureClass: null, failureDetail: null, sha: null, fencingToken: 0,

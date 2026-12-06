@@ -174,10 +174,16 @@ export const Task = z.object({
   policyVersion: z.number().int(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  /** when the issue or pull request was opened on GitHub. Null for work that exists only here, and for a task from before this was kept until GitHub is asked */
+  openedAt: z.string().nullable(),
+  /** when the task reached the state it ended in: merged, closed, cancelled */
+  finishedAt: z.string().nullable(),
   /** bumped on every write; clients drop older copies */
   version: z.number().int(),
 });
 export type Task = z.infer<typeof Task>;
+/** Since when the work exists: opened on GitHub, or made here. */
+export const openedAtOf = (task: Pick<Task, 'openedAt' | 'createdAt'>): string => task.openedAt ?? task.createdAt;
 
 export const AgentRole = z.enum(['triage', 'implement', 'review', 'validate', 'plan']);
 export type AgentRole = z.infer<typeof AgentRole>;

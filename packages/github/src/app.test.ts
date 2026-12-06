@@ -240,6 +240,9 @@ describe('getChecks', () => {
   it("takes the base branch from the caller for a fork's commit, which GitHub links to no pull request", async () => {
     const checks = await setup({ ...routes, [`GET ${R}/commits/${SHA}/pulls`]: { body: [] } }).github.getChecks(repo, SHA, 'main');
     expect(checks.filter((check) => check.required).map((check) => check.name)).toEqual(['build', 'legacy-ci']);
+    // a commit pushed to the fork a moment ago: GitHub does not know it in this repository yet
+    const justPushed = await setup({ ...routes, [`GET ${R}/commits/${SHA}/pulls`]: { status: 404, body: { message: 'Not Found' } } }).github.getChecks(repo, SHA, 'main');
+    expect(justPushed).toEqual(checks);
   });
 
   it('requires nothing when no protection is configured', async () => {

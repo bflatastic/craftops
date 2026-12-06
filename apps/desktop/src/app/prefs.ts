@@ -48,7 +48,10 @@ export const PREF = {
 
 export interface NotifyPrefs {
   ready_for_merge: boolean;
+  completed: boolean;
   blocked: boolean;
   failed: boolean;
 }
-export const DEFAULT_NOTIFY: NotifyPrefs = { ready_for_merge: true, blocked: true, failed: true };
+export const DEFAULT_NOTIFY: NotifyPrefs = { ready_for_merge: true, completed: true, blocked: true, failed: true };
+/** Preferences saved before a kind existed have no entry for it: it is on, like every default. */
+export const withNotifyDefaults = (stored: Partial<NotifyPrefs>): NotifyPrefs => ({ ...DEFAULT_NOTIFY, ...stored });

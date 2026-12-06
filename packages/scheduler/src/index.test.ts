@@ -13,7 +13,7 @@ const task = (over: Partial<Task> = {}): Task => {
     id: `t${n}`, repoId: 'r1', kind: 'issue', number: n, title: `Task ${n}`, brief: null, closesIssue: null, url: '', author: 'alice', contributorOwned: false, labels: [],
     state: 'queued', stateReason: null, pausedFrom: null, startedAt: null, priority: 2, complexity: null, scope: [`area${n}/`], dependsOn: [], plan: null,
     baseRef: null, baseSha: null, branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null,
-    revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: 1, createdAt: new Date(NOW - 1e9 + n * 1000).toISOString(), updatedAt: '', version: 1,
+    revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: 1, createdAt: new Date(NOW - 1e9 + n * 1000).toISOString(), updatedAt: '', openedAt: null, finishedAt: null, version: 1,
     ...over,
   };
 };

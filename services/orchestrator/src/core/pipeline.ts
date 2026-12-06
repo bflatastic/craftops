@@ -104,7 +104,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       // the issue it answers is part of the request; when GitHub cannot be asked, the brief is enough to work from
       const issue = task.closesIssue === null ? null : await github.getWorkItem(repo, task.closesIssue).catch(() => null);
       const asked = issue ? `\n\nThe open issue that asks for this, #${issue.number} "${issue.title}":\n${issue.body}` : '';
-      return { kind: 'feature', number: task.number, title: task.title, body: `${task.brief ?? ''}${asked}`, url: task.url, state: 'open', merged: false, draft: false, author: task.author, authorAssociation: 'OWNER', labels: [], assignees: [], milestone: null, updatedAt: task.updatedAt, pr: null };
+      return { kind: 'feature', number: task.number, title: task.title, body: `${task.brief ?? ''}${asked}`, url: task.url, state: 'open', merged: false, draft: false, author: task.author, authorAssociation: 'OWNER', labels: [], assignees: [], milestone: null, createdAt: task.createdAt, updatedAt: task.updatedAt, pr: null };
     }
     const item = await github.getWorkItem(repo, task.number);
     if (!item) throw new RunFailure('provider_error', `${taskRef(task)} was not found on GitHub`);
@@ -359,7 +359,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
           url: linkable ? `${home}/blob/${repo.defaultBranch}/${encodeURI(source)}` : home, author: task.author, contributorOwned: false, labels: [], state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null,
           priority: 2, complexity: null, scope: [], dependsOn: [], plan: null, baseRef: null, baseSha: null, branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null,
           // in the order they were listed: the most valuable first
-          revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: ctx.policyVersion(), createdAt: new Date(ctx.now() + index).toISOString(),
+          revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: ctx.policyVersion(), createdAt: new Date(ctx.now() + index).toISOString(), openedAt: null, finishedAt: null,
         });
       });
       if (fresh.length) store.meta.set(`feature_seq:${repo.id}`, String(first + fresh.length - 1));
@@ -575,6 +575,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       const patch: TaskPatch = { reviewedSha: head, reviewVerdict: verdict };
       const input: TransitionInput = { runId: run.id, patch, data: { sha: head, findingIds: findings.map((f) => f.id) } };
       store.event({ type: 'review.recorded', repoId: repo.id, taskId: task.id, runId: run.id, actor: { kind: 'agent', id: run.provider }, message: `Review of ${short(head)}: ${verdict.replace('_', ' ')}`, data: { sha: head, verdict, summary: output.summary, findings: findings.length, conflictsWith: pr?.conflictsWith ?? null } });
+      // this review deals with the conflict of this commit (the fixer, or the comment to its author): `resolveConflict` leaves it alone
+      if (pr?.conflictsWith) store.note.set('conflict', task.id, head);
       // The intent to comment is recorded with the review itself, so a crash before it is posted is repaired at the next start.
       // A commit that is being fixed, or is not on GitHub yet, gets no comment: the one after the push says it all.
       if (isPr && policy.publishing.postReviewComments && !fix && onto === null) store.publications.begin(task.id, 'comment', head);
@@ -822,15 +824,16 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   };
 
   /**
-   * Takes the bot's own pull request out of draft once the task is ready for a merge review, so it does not sit as a
-   * draft. The gate decides as it does for opening it. A refusal by GitHub that will not go away is reported once and
-   * left to a human; anything else is tried again on the next pass.
+   * Takes the bot's own pull request out of draft as soon as it is open and waits: the commit passed validation and
+   * review before it was pushed, and checks that skip drafts (review bots, many CI workflows) would otherwise never
+   * report, which leaves the task waiting for CI for good. The gate decides as it does for opening it. A refusal by
+   * GitHub that will not go away is reported once and left to a human; anything else is tried again on the next pass.
    */
   async function markReady(taskId: string): Promise<void> {
     const task = store.mustTask(taskId);
     const { prNumber } = task;
     const repo = repoOf(task);
-    if (task.state !== 'ready_for_merge' || !ownWork(task) || prNumber === null || ctx.paused() || rt.busy.has(taskId)) return;
+    if ((task.state !== 'waiting_ci' && task.state !== 'ready_for_merge') || !ownWork(task) || prNumber === null || ctx.paused() || rt.busy.has(taskId)) return;
     if (store.note.get('marked_ready', taskId) === String(prNumber)) return;
     if (!checkPublication(publicationRequest(task, repo, ctx.policy(repo.id), 'create_draft_pr', false)).allowed) return;
     const settled = (event: Pick<EventInput, 'type' | 'level' | 'message'>) =>
@@ -940,8 +943,6 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         }
         return true;
       }
-      // the author was already asked when the review itself saw the conflict
-      if (reviewRecord(taskId, head).conflictsWith !== null) return false;
       // the comment on this commit is written again, now with the conflict in it
       store.publications.drop(taskId, 'comment', head);
       store.transition(taskId, 'queued', { ...input, reason: `${problem} — reviewing it again`, patch: { reviewedSha: null, reviewVerdict: null } });

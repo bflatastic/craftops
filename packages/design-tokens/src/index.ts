@@ -156,7 +156,7 @@ export const STATE_META: Record<TaskState, StateMeta> = {
   waiting_ci: { label: 'Waiting for CI', description: 'Waiting for the repository’s required checks', tone: 'info', icon: 'clock', group: 'review' },
   ready_for_merge: { label: 'Ready for merge review', description: 'Validated and reviewed — needs your review and merge on GitHub', tone: 'success', icon: 'git-pull-request-arrow', group: 'review' },
   changes_requested: { label: 'Changes requested', description: 'Review found blocking issues — waiting for the author', tone: 'warning', icon: 'message-square-warning', group: 'review' },
-  completed: { label: 'Completed', description: 'Merged by a human', tone: 'success', icon: 'circle-check', group: 'done' },
+  completed: { label: 'Merged', description: 'Its pull request was merged', tone: 'success', icon: 'circle-check', group: 'done' },
   waiting_dependency: { label: 'Waiting on dependency', description: 'Another task must finish first', tone: 'neutral', icon: 'link', group: 'waiting' },
   waiting_scope_lock: { label: 'Waiting on scope', description: 'Another task is changing the same files', tone: 'neutral', icon: 'lock', group: 'waiting' },
   paused: { label: 'Paused', description: 'Paused by you', tone: 'neutral', icon: 'pause', group: 'waiting' },

@@ -45,7 +45,7 @@ const T = {
   tasks: table<Task>('tasks', {
     id: 'v', repoId: 'v', kind: 'v', number: 'v', title: 'v', brief: 'v', closesIssue: 'v', url: 'v', author: 'v', contributorOwned: 'bool', labels: 'json', state: 'v', stateReason: 'v', pausedFrom: 'v', startedAt: 'v',
     priority: 'v', complexity: 'v', scope: 'json', dependsOn: 'json', plan: 'v', baseRef: 'v', baseSha: 'v', branch: 'v', headSha: 'v', validatedSha: 'v', reviewedSha: 'v',
-    reviewVerdict: 'v', prNumber: 'v', prUrl: 'v', revision: 'v', attempts: 'v', usage: 'json', policyVersion: 'v', createdAt: 'v', updatedAt: 'v', version: 'v',
+    reviewVerdict: 'v', prNumber: 'v', prUrl: 'v', revision: 'v', attempts: 'v', usage: 'json', policyVersion: 'v', createdAt: 'v', updatedAt: 'v', openedAt: 'v', finishedAt: 'v', version: 'v',
   }),
   runs: table<Run>('runs', {
     id: 'v', taskId: 'v', repoId: 'v', role: 'v', stage: 'v', provider: 'v', model: 'v', status: 'v', failureClass: 'v', failureDetail: 'v', sha: 'v', fencingToken: 'v',
@@ -241,7 +241,7 @@ export function createStore(db: Db, now: () => number) {
       const current = mustTask(id);
       if (!canTransition(current.state, to)) throw new Error(`Illegal transition ${current.state} → ${to} for task ${id}`);
       const reason = input.reason ?? null;
-      const next = saveTask({ ...current, ...input.patch, state: to, stateReason: reason, pausedFrom: to === 'paused' ? current.state : null });
+      const next = saveTask({ ...current, ...input.patch, state: to, stateReason: reason, pausedFrom: to === 'paused' ? current.state : null, ...(isTerminal(to) && { finishedAt: iso() }) });
       if (releasesLocks(to)) sql('DELETE FROM locks WHERE task_id = ?').run(id);
       addEvent({
         type: 'task.transition', level: to === 'failed' ? 'error' : to === 'blocked' ? 'warn' : 'info', repoId: next.repoId, taskId: id, runId: input.runId ?? null, actor: input.actor ?? SYSTEM,
@@ -409,7 +409,7 @@ export function createStore(db: Db, now: () => number) {
         changed({ entity: 'task_deleted', data: { id } });
       }),
     tasks: (): Task[] => select(T.tasks, 'ORDER BY created_at, id'),
-    recentlyFinishedTasks: (limit: number): Task[] => select(T.tasks, "WHERE state IN ('completed', 'cancelled', 'superseded', 'closed') ORDER BY updated_at DESC LIMIT ?", limit),
+    recentlyFinishedTasks: (limit: number): Task[] => select(T.tasks, "WHERE state IN ('completed', 'cancelled', 'superseded', 'closed') ORDER BY finished_at DESC LIMIT ?", limit),
     openTasks: (): Task[] => select(T.tasks, "WHERE state NOT IN ('completed', 'cancelled', 'superseded', 'closed') ORDER BY created_at, id"),
     /** One task per issue or PR: the newest row (a reopened item leaves its finished task behind). */
     tasksIn: (repoId: string): Task[] =>

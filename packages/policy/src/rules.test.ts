@@ -9,7 +9,7 @@ const repo = (over: Partial<Repo> = {}): Repo => ({
 });
 const issue = (over: Partial<WorkItem> = {}): WorkItem => ({
   kind: 'issue', number: 7, title: 'Fix zoom', body: '', url: '', state: 'open', merged: false, draft: false, author: 'alice', authorAssociation: 'MEMBER',
-  labels: ['agent'], assignees: [], milestone: null, updatedAt: '', pr: null,
+  labels: ['agent'], assignees: [], milestone: null, createdAt: '', updatedAt: '', pr: null,
   ...over,
 });
 const pullRequest = (over: Partial<WorkItem> = {}, pr: Partial<NonNullable<WorkItem['pr']>> = {}): WorkItem =>

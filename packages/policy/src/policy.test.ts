@@ -130,7 +130,7 @@ describe('describePolicy', () => {
     expect(fields.filter((f) => !f.enforced).map((f) => f.path)).toEqual([
       'budgets.alertAtFraction',
       'publishing.commitFormat', 'publishing.prTitle', 'publishing.prBodyTemplate',
-      'notifications.prReady', 'notifications.blocker', 'notifications.failure', 'notifications.costThreshold', 'notifications.health', 'notifications.minIntervalSeconds',
+      'notifications.prReady', 'notifications.blocker', 'notifications.failure', 'notifications.merged', 'notifications.costThreshold', 'notifications.health', 'notifications.minIntervalSeconds',
     ]);
     expect(field('publishing.postReviewComments')?.enforced).toBe(true);
     expect(field('notifications.prReady')?.description).not.toBe('');

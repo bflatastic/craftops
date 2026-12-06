@@ -86,6 +86,7 @@ const FALLBACK_DESCRIPTION: Record<string, string> = {
   'notifications.prReady': 'Notify when a pull request is ready for merge review.',
   'notifications.blocker': 'Notify when a task is blocked and needs a human.',
   'notifications.failure': 'Notify when a task fails.',
+  'notifications.merged': 'Notify when a pull request is merged.',
   'notifications.costThreshold': 'Notify when spend crosses the alert threshold.',
   'notifications.health': 'Notify when a repository or provider stops being healthy.',
 };
@@ -213,7 +214,7 @@ When building a feature
 ];
 
 /** Counts up whenever the shipped rule files or WORKFLOW.md change, so a server takes each change once (`upgradeRuleFiles`, `upgradeWorkflowMd`). */
-export const RULE_FILES_VERSION = 4;
+export const RULE_FILES_VERSION = 5;
 /** The version that added a shipped file (1 when not named): a server from before it gets the file, unless it has one of that name. One it deleted later stays deleted. */
 const ADDED_IN: Record<string, number> = { Features: 2 };
 /** Wordings of earlier versions that a later one replaced, by fingerprint: "Issues" and "Bug fixes" of version 1, "Features" of version 2, "Issues" and "Features" of version 3. */
@@ -254,7 +255,7 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 4. An agent plans and implements the change in an isolated workspace, on a branch that CraftOps owns (\`agent/issue-<number>-<title>\`).
 5. The repository's build and tests run before any review.
 6. A second, independent agent reviews the exact commit. Findings go back to the implementer for a limited number of revisions.
-7. When validation and review both pass on the same commit, CraftOps opens a **draft** pull request and waits for CI.
+7. When validation and review both pass on the same commit, CraftOps opens a pull request, marks it ready for review, and waits for CI.
 8. When the pull request stops merging cleanly because its base branch moved on, the base branch is merged into it, the implementer resolves the conflicts, and the new commit is validated and reviewed again. Nothing is rebased or force-pushed, and it costs none of the revisions. A merge that GitHub refuses for a conflict starts the same at once. When the conflicts cannot be resolved, the pull request stays as it is and a person merges it.
 9. A human reviews and merges.
 
@@ -286,7 +287,9 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 A task is parked with a plain reason when a budget is reached, its attempts run out, a dependency is cancelled, or an agent reports that the task needs a human.
 `;
 
-/** WORKFLOW.md as versions 1 and 3 shipped it, by fingerprint. */
-const WORKFLOW_MD_BEFORE: ReadonlySet<string> = new Set(['7dd577e46ba9551ce2ec6d042f541c86541a7448e7dfaa6b5ca589ae9f0ea9ff', '762abc75a20542c6eec7cee263b2874de2eb4688e1a7f6098e9492ac6714bcfb']);
+/** WORKFLOW.md as versions 1, 3 and 4 shipped it, by fingerprint. */
+const WORKFLOW_MD_BEFORE: ReadonlySet<string> = new Set([
+  '9033553ac32bd77e66e73b7f8ebfb3bfaa2eaa64f53c20477d2d66e4e9a8d8bd',
+  '7dd577e46ba9551ce2ec6d042f541c86541a7448e7dfaa6b5ca589ae9f0ea9ff', '762abc75a20542c6eec7cee263b2874de2eb4688e1a7f6098e9492ac6714bcfb']);
 /** The current WORKFLOW.md for a server that never edited the one it started with; its own text otherwise. */
 export const upgradeWorkflowMd = (text: string, before: ReadonlySet<string> = WORKFLOW_MD_BEFORE): string => (before.has(fingerprint(text)) ? DEFAULT_WORKFLOW_MD : text);

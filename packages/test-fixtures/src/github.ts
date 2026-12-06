@@ -95,7 +95,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
     const { pr, diff, discussion, ...rest } = input;
     const item: WorkItem = {
       kind, number, body: '', url: `https://github.invalid/${slug}/${kind === 'issue' ? 'issues' : 'pull'}/${number}`, state: 'open', merged: false, draft: false,
-      author: 'octo-contributor', authorAssociation: 'CONTRIBUTOR', labels: [], assignees: [], milestone: null, updatedAt: iso(),
+      author: 'octo-contributor', authorAssociation: 'CONTRIBUTOR', labels: [], assignees: [], milestone: null, createdAt: iso(), updatedAt: iso(),
       ...rest,
       pr: kind === 'issue' ? null : {
         headRef: `feature-${number}`, headSha: fakeSha(`${slug}#${number}:head`), headRepo: slug, baseRef: r.defaultBranch, baseSha: fakeSha(`${slug}:${r.defaultBranch}`),

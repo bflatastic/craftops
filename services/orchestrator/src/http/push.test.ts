@@ -43,9 +43,20 @@ describe('push notifier', () => {
     expect(sent).toHaveLength(1);
   });
 
+  it('announces a merge, whoever merged it, unless the rules switch that off', async () => {
+    const { core, emit, sent, task } = setup();
+    await emit(task({ state: 'ready_for_merge', prNumber: 12 }));
+    await emit(task({ state: 'completed', prNumber: 12, stateReason: 'Pull request #12 was merged by CraftOps' }));
+    expect(sent.map((message) => [message.title, message.body, message.data.kind])).toEqual([['PR ready for your review', '#12 Fix the canvas', 'prReady'], ['Pull request merged', '#12 Fix the canvas', 'merged']]);
+
+    core.notifications = { merged: false };
+    await emit(task({ id: 't2', state: 'completed', number: 9 }));
+    expect(sent).toHaveLength(2);
+  });
+
   it('stays quiet for routine stage changes', async () => {
     const { emit, sent, task } = setup();
-    for (const state of ['planning', 'implementing', 'validating', 'reviewing', 'draft_pr', 'waiting_ci', 'completed'] as const) await emit(task({ state }));
+    for (const state of ['planning', 'implementing', 'validating', 'reviewing', 'draft_pr', 'waiting_ci', 'closed', 'cancelled'] as const) await emit(task({ state }));
     await emit({ entity: 'run', data: makeRun({ status: 'failed', failureClass: 'timeout' }) }, { entity: 'repo', data: makeRepo() });
     expect(sent).toEqual([]);
   });
@@ -71,10 +82,11 @@ describe('push notifier', () => {
 
   it('respects each notification flag in the policy', async () => {
     const { core, emit, sent, task } = setup();
-    core.notifications = { prReady: false, blocker: false, failure: false, costThreshold: false, health: false };
+    core.notifications = { prReady: false, merged: false, blocker: false, failure: false, costThreshold: false, health: false };
     await emit(task({ state: 'ready_for_merge' }));
     await emit(task({ state: 'blocked' }));
     await emit(task({ state: 'failed' }));
+    await emit(task({ state: 'completed' }));
     await emit({ entity: 'run', data: makeRun({ status: 'failed', failureClass: 'auth' }) });
     await emit({ entity: 'usage', data: makeUsage({ todayUsd: 24 }) });
     await emit({ entity: 'server', data: { ...core.snapshot().server, paused: true } });

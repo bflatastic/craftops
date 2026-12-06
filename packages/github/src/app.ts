@@ -31,6 +31,7 @@ function toWorkItem(repo: RepoRef, issue: Issue, pull: Pull | null): WorkItem {
     labels: issue.labels.flatMap((label) => (typeof label === 'string' ? label : (label.name ?? []))),
     assignees: (issue.assignees ?? []).map((assignee) => assignee.login),
     milestone: issue.milestone?.title ?? null,
+    createdAt: issue.created_at,
     updatedAt: issue.updated_at,
     pr: pull && {
       headRef: pull.head.ref,
@@ -231,7 +232,8 @@ function createPort(identity: Identity): GitHubPort {
         gh.paginate(gh.rest.checks.listForRef, { ...at, ref: sha, per_page: 100 }),
         // shortcut: first 100 status contexts only, paginate if one commit ever reports more
         gh.rest.repos.getCombinedStatusForRef({ ...at, ref: sha, per_page: 100 }),
-        gh.paginate(gh.rest.repos.listPullRequestsAssociatedWithCommit, { ...at, commit_sha: sha, per_page: 100 }),
+        // a commit just pushed to a fork is not known here yet: no pull request, as for any commit of a fork
+        gh.paginate(gh.rest.repos.listPullRequestsAssociatedWithCommit, { ...at, commit_sha: sha, per_page: 100 }).catch(onStatus({ 404: [] })),
       ]);
       const reported = [
         ...runs.map((run) => ({ name: run.name, status: toCheckStatus(run.status !== 'completed', run.conclusion), url: run.html_url ?? run.details_url ?? null })),

@@ -90,7 +90,7 @@ export function workItem(repo: Repo, number: number, title: string, init: ItemIn
     ci: init.ci ?? [],
     item: {
       kind: pr ? 'pull_request' : 'issue', number, title, body: init.body, url: itemUrl(repo, pr ? 'pull_request' : 'issue', number), state: 'open', merged: false, draft: pr?.draft ?? false,
-      author: init.author, authorAssociation: init.association ?? (pr ? 'CONTRIBUTOR' : 'MEMBER'), labels: init.labels ?? [], assignees: [], milestone: null, updatedAt,
+      author: init.author, authorAssociation: init.association ?? (pr ? 'CONTRIBUTOR' : 'MEMBER'), labels: init.labels ?? [], assignees: [], milestone: null, createdAt: updatedAt, updatedAt,
       pr: pr
         ? {
             headRef: pr.headRef, headSha: fakeSha(`${repoSlug}#${number}:head`), headRepo: pr.fork ? `${init.author}/${repo.name}` : repoSlug, baseRef: repo.defaultBranch, baseSha: baseShaOf(repo),
@@ -156,7 +156,7 @@ export function createKit(now: number) {
       id, repoId: repo.id, kind, number, title, brief: null, closesIssue: null, url: work.item.url, author: init.author, contributorOwned: isPr, labels, state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null,
       priority: priorityOf(labels), complexity: init.complexity ?? null, scope: init.scope ?? [], dependsOn: init.dependsOn ?? [], plan: init.plan ?? null,
       baseRef: isPr ? repo.defaultBranch : null, baseSha: isPr ? baseShaOf(repo) : null, branch: init.pr?.headRef ?? null, headSha: head0, validatedSha: null, reviewedSha: null, reviewVerdict: null,
-      prNumber: null, prUrl: null, revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: 1, createdAt: iso(init.at), updatedAt: iso(init.at), version: 1,
+      prNumber: null, prUrl: null, revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: 1, createdAt: iso(init.at), updatedAt: iso(init.at), openedAt: iso(init.at), finishedAt: null, version: 1,
     };
     let cursor = init.at;
     let runs = 0;
@@ -385,6 +385,7 @@ export function createKit(now: number) {
 
     closers.push(() => {
       task.updatedAt = work.item.updatedAt = iso(cursor - 2_000);
+      if (isTerminal(task.state)) task.finishedAt = task.updatedAt;
       task.usage = seed.runs.filter((r) => r.taskId === id).reduce((sum, r) => addUsage(sum, r.usage), ZERO_USAGE);
       seed.tasks.push(task);
       seed.workItems.push(work);
