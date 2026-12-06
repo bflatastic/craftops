@@ -111,7 +111,8 @@ export interface GitHubPort {
    */
   mergePullRequest(repo: RepoRef, number: number, sha: string): Promise<void>;
   /**
-   * Creates or updates the single comment carrying `marker` (a hidden HTML comment), so retries never duplicate.
+   * Creates the comment carrying `marker` (a hidden HTML comment) or updates the latest one, so retries never duplicate.
+   * Once a person (not a bot) has commented below it, it stays as it is and the text becomes a new comment below theirs.
    * `unlessAnswered` (a commit of the pull request): when the marked comment does not exist yet and the account already commented after that commit
    * (its owner, or another tool of theirs), nothing is posted; `already` is then true and `url` is that earlier comment.
    */

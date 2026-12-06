@@ -65,6 +65,8 @@ interface RepoState {
   heads: Map<string, string>;
   commitTimes: Map<string, string>;
   comments: Map<string, string>;
+  /** per comment key: when the latest comment was created, and how many there are */
+  posted: Map<string, { at: string; count: number }>;
 }
 
 const PUBLISHING: ReadonlyArray<keyof GitHubPort> = ['createDraftPr', 'markReadyForReview', 'upsertComment', 'mergePullRequest'];
@@ -166,7 +168,12 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
       const since = input.unlessAnswered === undefined || r.comments.has(key) ? undefined : r.commitTimes.get(input.unlessAnswered);
       if (since !== undefined && r.discussions.get(number)?.some((said) => said.kind === 'comment' && said.author === bot && said.at > since)) return { url: `${item.url}#comment-earlier`, already: true };
       r.comments.set(key, input.body);
-      return { url: `${item.url}#comment-${input.marker}` };
+      // as on GitHub: once a person wrote below the comment, the text becomes a new one
+      const last = r.posted.get(key);
+      const fresh = !last || !!r.discussions.get(number)?.some((said) => said.kind === 'comment' && said.author !== bot && said.at > last.at);
+      const count = (last?.count ?? 0) + (fresh ? 1 : 0);
+      if (fresh) r.posted.set(key, { at: iso(), count });
+      return { url: `${item.url}#comment-${input.marker}${count > 1 ? `-${count}` : ''}` };
     },
   };
 
@@ -255,7 +262,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
 
   for (const { defaultBranch = 'main', gitUrl, issues = [], prs = [], ...ref } of seed.repos) {
     const slug = repoSlug(ref);
-    repos.set(slug, { ref, defaultBranch, gitUrl: gitUrl ?? `https://github.invalid/${slug}.git`, items: new Map(), diffs: new Map(), discussions: new Map(), checks: new Map(), protectedBranches: new Set(), heads: new Map(), commitTimes: new Map(), comments: new Map() });
+    repos.set(slug, { ref, defaultBranch, gitUrl: gitUrl ?? `https://github.invalid/${slug}.git`, items: new Map(), diffs: new Map(), discussions: new Map(), checks: new Map(), protectedBranches: new Set(), heads: new Map(), commitTimes: new Map(), comments: new Map(), posted: new Map() });
     for (const issue of issues) add(slug, 'issue', issue);
     for (const pr of prs) add(slug, 'pull_request', pr);
   }

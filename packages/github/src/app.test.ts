@@ -444,6 +444,30 @@ describe('publication', () => {
     expect(count(`POST ${R}/issues/9/comments`)).toBe(1);
   });
 
+  it('answers below a person’s reply with a new comment, and keeps that one up to date', async () => {
+    const tag = '<!-- review -->';
+    const comment = (id: number, login: string, created_at: string, body: string, type = 'User') => ({ id, user: { login, type }, body, created_at, html_url: `https://github.com/acme/widgets/pull/9#issuecomment-${id}` });
+    const comments = [comment(1, 'craftops-test[bot]', '2026-12-01T00:00:00Z', `first review\n\n${tag}`), comment(2, 'checks[bot]', '2026-12-02T00:00:00Z', 'Build passed.', 'Bot')];
+    const { github, count } = setup({
+      [`GET ${R}/issues/9/comments`]: () => ({ body: comments }),
+      [`PATCH ${R}/issues/comments/1`]: ({ body }) => ({ body: Object.assign(comments[0] as object, { body: body.body }) }),
+      [`POST ${R}/issues/9/comments`]: ({ body }) => {
+        const created = comment(4, 'craftops-test[bot]', '2026-12-04T00:00:00Z', body.body as string);
+        comments.push(created);
+        return { status: 201, body: created };
+      },
+      [`PATCH ${R}/issues/comments/4`]: ({ body }) => ({ body: Object.assign(comments[3] as object, { body: body.body }) }),
+    });
+
+    // only a bot wrote since: the comment is updated where it is
+    expect(await github.upsertComment(repo, 9, { marker: 'review', body: 'second review' })).toEqual({ url: 'https://github.com/acme/widgets/pull/9#issuecomment-1' });
+    comments.push(comment(3, 'mika', '2026-12-03T00:00:00Z', 'Both points are addressed.'));
+    expect(await github.upsertComment(repo, 9, { marker: 'review', body: 'third review' })).toEqual({ url: 'https://github.com/acme/widgets/pull/9#issuecomment-4' });
+    expect(await github.upsertComment(repo, 9, { marker: 'review', body: 'fourth review' })).toEqual({ url: 'https://github.com/acme/widgets/pull/9#issuecomment-4' });
+    expect(comments.map((c) => c.body)).toEqual([`second review\n\n${tag}`, 'Build passed.', 'Both points are addressed.', `fourth review\n\n${tag}`]);
+    expect(count(`POST ${R}/issues/9/comments`)).toBe(1);
+  });
+
   it('posts no second comment on a commit the account already commented on', async () => {
     const comment = (id: number, login: string, created_at: string) => ({ id, user: { login }, body: 'Thanks, two things.', created_at, html_url: `https://github.com/acme/widgets/pull/9#issuecomment-${id}` });
     // the account's owner, or another tool of theirs, wrote comment 2 by hand: it carries no marker
