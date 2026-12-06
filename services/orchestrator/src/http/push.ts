@@ -30,7 +30,7 @@ const fraction = (spent: number, limit: number) => (limit > 0 ? spent / limit : 
 const usd = (value: number) => `$${value.toFixed(2)}`;
 
 /**
- * Turns committed changes into push notifications for things that need a human. Routine stage changes never notify.
+ * Turns committed changes into push notifications for things that need a human, and for a merge. Routine stage changes never notify.
  * Returns the unsubscribe function. Nothing here can throw into the core.
  */
 export function createPushNotifier(core: Core, auth: Auth, opts: PushOptions): () => void {
@@ -54,7 +54,10 @@ export function createPushNotifier(core: Core, auth: Auth, opts: PushOptions): (
         taskState.set(task.id, task.state);
         if (before === task.state) return [];
         const base = { key: task.id, taskId: task.id, body: task.stateReason ? `${task.title}: ${task.stateReason}` : task.title };
-        if (task.state === 'ready_for_merge') return [{ ...base, kind: 'prReady', title: 'PR ready for your review', body: `#${task.prNumber ?? task.number} ${task.title}` }];
+        const pull = `#${task.prNumber ?? task.number} ${task.title}`;
+        if (task.state === 'ready_for_merge') return [{ ...base, kind: 'prReady', title: 'PR ready for your review', body: pull }];
+        // a task completes only on a merge, by CraftOps or by someone on GitHub
+        if (task.state === 'completed') return [{ ...base, kind: 'merged', title: 'Pull request merged', body: pull }];
         if (task.state === 'blocked') return [{ ...base, kind: 'blocker', title: 'Task blocked' }];
         if (task.state === 'failed') return [{ ...base, kind: 'failure', title: 'Task failed' }];
         return [];

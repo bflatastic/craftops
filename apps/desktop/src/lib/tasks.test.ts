@@ -71,6 +71,10 @@ describe('sortTasks', () => {
     expect(ids(sortTasks(tasks.slice(0, 4), 'priority', 'asc'))).toBe('cbda');
     expect(ids(sortTasks(tasks.slice(0, 4), 'age', 'desc'))).toBe('dabc');
     expect(ids(sortTasks(tasks.slice(0, 3), 'updated', 'desc'))).toBe('cab');
+    // age counts from the day it was opened on GitHub, when that is known
+    expect(ids(sortTasks([tasks[0]!, { ...tasks[1]!, openedAt: '2026-11-01T00:00:00Z' }], 'age', 'desc'))).toBe('ba');
+    // the latest finished first; what is not finished comes last
+    expect(ids(sortTasks([tasks[0]!, { ...tasks[1]!, finishedAt: '2026-12-04T00:00:00Z' }, { ...tasks[2]!, finishedAt: '2026-12-05T00:00:00Z' }], 'finished', 'desc'))).toBe('cba');
     expect(ids(sortTasks(tasks.slice(0, 3), 'cost', 'desc'))).toBe('bac');
   });
   it('lists upcoming work in dispatch order without paused or active tasks', () => {

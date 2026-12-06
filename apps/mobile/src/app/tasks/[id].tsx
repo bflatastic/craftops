@@ -10,7 +10,7 @@ import { Icon, type IconName } from '@/components/Icon';
 import { StatusStrip } from '@/components/StatusStrip';
 import { Button, Chips, Field, ListPlaceholder, Note, Row, SectionHeader, StatusBadge, T, useRefresh } from '@/components/ui';
 import { ACTION_LABELS, ACTION_PENDING, controlBlock, legalActions, type ActionId } from '@/lib/actions';
-import { formatUsd, shortSha } from '@/lib/format';
+import { formatSyncTime, formatUsd, shortSha } from '@/lib/format';
 import { confirmTaskAction, openExternal, performTaskAction } from '@/lib/perform';
 import { repoLabel, selectRepos, waitsForStart } from '@/lib/selectors';
 import { getActive, resync, useRealtime } from '@/lib/session';
@@ -21,6 +21,8 @@ const PLAN_LINES_COLLAPSED = 8;
 const FILES_SHOWN = 30;
 const TIMELINE_SHOWN = 8;
 const PRIORITY_OPTIONS = PRIORITY_LABELS.map((label, id) => ({ id, label }));
+/** Clock time for today, date and time for anything older. */
+const dateTime = (iso: string) => formatSyncTime(Date.parse(iso), Date.now());
 /** said before GitHub's number; a feature or a roadmap reading is named in full by `taskRef` */
 const KIND_PREFIX: Partial<Record<Task['kind'], string>> = { issue: 'Issue ', pr_review: 'PR ' };
 
@@ -327,6 +329,11 @@ export default function TaskScreen() {
         <Field label="Spent" value={formatUsd(task.usage.costUsd)} />
         <Field label="Tokens" value={`${task.usage.inputTokens.toLocaleString()} in · ${task.usage.outputTokens.toLocaleString()} out`} />
         <Field label="Attempts" value={String(task.attempts)} />
+
+        <SectionHeader title="Dates" />
+        {task.openedAt ? <Field label="Opened on GitHub" value={dateTime(task.openedAt)} /> : null}
+        <Field label="Picked up" value={dateTime(task.createdAt)} />
+        {task.finishedAt ? <Field label="Finished" value={dateTime(task.finishedAt)} /> : null}
       </ScrollView>
 
       <SafeAreaView edges={['bottom', 'left', 'right']} style={{ backgroundColor: c.bg }}>

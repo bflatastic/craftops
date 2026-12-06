@@ -28,6 +28,9 @@ const GROUP_ORDER = Object.fromEntries(STATE_GROUPS.map((group, index) => [group
 const byWorkOrder = (a: Task, b: Task) =>
   GROUP_ORDER[groupOf(a)] - GROUP_ORDER[groupOf(b)] || a.priority - b.priority || Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id);
 
+/** Finished work, the latest first. */
+const byFinished = (a: Task, b: Task) => (b.finishedAt ?? '').localeCompare(a.finishedAt ?? '') || a.id.localeCompare(b.id);
+
 /** The one definition of "needs you": the contract's attention states. The tab badge and the Overview section both count with it. */
 const needsAttention = (state: TaskState) => (ATTENTION_STATES as readonly TaskState[]).includes(state);
 /** Blocked and failed first, then ready for merge review. */
@@ -72,7 +75,7 @@ export function filterTasks(tasks: Task[], { group, repoId, query }: TaskFilter)
         (!repoId || t.repoId === repoId) &&
         (!needle || t.title.toLowerCase().includes(needle) || String(t.number).startsWith(needle)),
     )
-    .sort(byWorkOrder);
+    .sort(group === 'done' ? byFinished : byWorkOrder);
 }
 
 export interface Worker {

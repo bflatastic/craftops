@@ -29,7 +29,7 @@ CraftOps is for ordinary, authorized software development and defensive code rev
 
 `publishing.autoMergeReviewedPrs` is a separate rule, also off by default, for pull requests CraftOps only reviewed (someone else's). With it on, such a pull request is merged once the repository is enabled in draft-PR mode, the review approved exactly that commit, it touches no restricted path, and its required checks passed when `validation.requireCi` is on. Their code is never run here, so where CI is not required the review alone decides: leave the rule off for repositories that take pull requests from strangers. The rule for its own pull requests does not cover these, and nothing is ever written to their branch.
 
-When the gate or GitHub refuses, CraftOps says why once, leaves the pull request to you and does not ask again for that commit. By then the pull request is already out of draft: CraftOps marks its own pull request ready for review as soon as the task is ready for a merge review (validation, review and, when required, CI passed).
+When the gate or GitHub refuses, CraftOps says why once, leaves the pull request to you and does not ask again for that commit. By then the pull request is already out of draft: CraftOps marks its own pull request ready for review as soon as it is open and waits for CI (validation and review passed before it was pushed).
 
 What you give up by turning it on: no person looks at the change before it lands on the default branch. The reviewer is a second model, and it can be wrong. With the `gh` sign-in the merge is made by your own account.
 

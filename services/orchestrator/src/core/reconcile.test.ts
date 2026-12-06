@@ -376,4 +376,16 @@ describe('reopened issues and pull requests', () => {
     expect(h.tasks().map((t) => [t.number, t.state])).toEqual([[cancelled, 'cancelled'], [unlabelled, 'closed']].sort());
     await h.core.stop();
   });
+
+  it('asks GitHub when the item of an older task was opened, which nothing recorded then', async () => {
+    const h = harness();
+    await h.enable();
+    const number = h.issue('Picked up before the opening day was kept');
+    await h.settle();
+    h.core.db.exec('UPDATE tasks SET opened_at = NULL');
+    expect(h.task(number).openedAt).toBeNull();
+    await h.round();
+    expect(h.task(number).openedAt).toBe(h.github.item(REPO, number).createdAt);
+    await h.core.stop();
+  });
 });

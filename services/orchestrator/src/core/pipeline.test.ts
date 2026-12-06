@@ -36,11 +36,11 @@ describe('issue → draft PR pipeline', () => {
     // one run per stage, each with its own increasing fencing token
     expect(runs.map((r) => r.fencingToken).reverse()).toEqual([1, 2, 3, 4]);
 
-    // exactly one draft PR, for the reviewed commit, on the bot branch
+    // exactly one pull request, for the reviewed commit, on the bot branch: opened as a draft, then marked ready
     expect(h.workspace.pushes).toEqual([expect.objectContaining({ sha: head, branch: task.branch })]);
-    expect(h.github.publications().map((c) => c.method)).toEqual(['createDraftPr']);
+    expect(h.github.publications().map((c) => c.method)).toEqual(['createDraftPr', 'markReadyForReview']);
     const pr = h.github.item(REPO, task.prNumber!);
-    expect(pr).toMatchObject({ draft: true, state: 'open', pr: { headRef: task.branch, headSha: head, baseRef: 'main', linkedIssues: [number] } });
+    expect(pr).toMatchObject({ draft: false, state: 'open', pr: { headRef: task.branch, headSha: head, baseRef: 'main', linkedIssues: [number] } });
     expect(pr.body).toContain('- test: passed');
     expect(pr.body).toContain('Correct and tested.');
     // the gate decided before anything left the service, and the transitions are on record in order
@@ -68,6 +68,9 @@ describe('issue → draft PR pipeline', () => {
     h.github.merge(REPO, task.prNumber!);
     await h.settle();
     expect(h.task(number)).toMatchObject({ state: 'completed', stateReason: `Pull request #${task.prNumber} was merged` });
+    // when the issue was opened on GitHub, and when the task ended: only an ended task has the second
+    expect(task).toMatchObject({ openedAt: h.github.item(REPO, number).createdAt, finishedAt: null });
+    expect(h.task(number).finishedAt).toBe(h.task(number).updatedAt);
     await h.core.idle();
     // a finished task leaves no worktree behind
     expect(h.workspace.removed).toEqual([task.id]);
@@ -223,16 +226,17 @@ describe('issue → draft PR pipeline', () => {
 describe('leaving draft', () => {
   const marked = (h: ReturnType<typeof harness>) => h.github.calls.filter((c) => c.method === 'markReadyForReview').map((c) => c.args[1]);
 
-  it('marks its own pull request ready for review once it is ready for merge, once, and never a contributor pull request', async () => {
+  it('marks its own pull request ready for review as soon as it waits for CI, once, and never a contributor pull request', async () => {
     const h = harness();
     await h.enable();
     const number = h.issue('Add a zoom reset shortcut');
     const community = h.pr('Fix ruler labels', { draft: false });
     await h.settle();
     const { prNumber, headSha } = h.task(number);
-    // still waiting for CI: it stays a draft
-    expect(h.github.item(REPO, prNumber!).draft).toBe(true);
-    expect(marked(h)).toEqual([]);
+    // checks that skip drafts would never report: it does not wait for CI as a draft
+    expect(h.task(number).state).toBe('waiting_ci');
+    expect(h.github.item(REPO, prNumber!).draft).toBe(false);
+    expect(marked(h)).toEqual([prNumber]);
 
     h.github.setChecks(REPO, headSha!, [{ name: 'build' }]);
     await h.settle();
@@ -1078,7 +1082,7 @@ describe('publication gate', () => {
     expect(revised.headSha).not.toBe(first);
     expect(h.claude.calls.filter((c) => c.role === 'implement')[1]!.prompt).toContain('e2e');
     // the same PR is updated, not a second one opened
-    expect(h.github.publications().map((c) => c.method)).toEqual(['createDraftPr']);
+    expect(h.github.publications().map((c) => c.method).filter((method) => method !== 'markReadyForReview')).toEqual(['createDraftPr']);
     expect(h.workspace.pushes.map((p) => p.sha)).toEqual([first, revised.headSha]);
 
     h.github.setChecks(REPO, revised.headSha!, [{ name: 'e2e', status: 'failed' }]);

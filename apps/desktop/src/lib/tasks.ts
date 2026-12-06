@@ -1,4 +1,4 @@
-import { ATTENTION_STATES, awaitsStart, canTransition, isActive, isTerminal, TASK_STATES, TaskKind, taskRef, type ActionResult, type AgentRole, type Repo, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
+import { ATTENTION_STATES, awaitsStart, canTransition, isActive, isTerminal, openedAtOf, TASK_STATES, TaskKind, taskRef, type ActionResult, type AgentRole, type Repo, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META, type StateMeta } from '@craftops/design-tokens';
 import { wordMatcher } from './fuzzy';
 
@@ -6,7 +6,7 @@ export const ROLE_LABEL: Record<AgentRole, string> = { triage: 'Triage', impleme
 
 /* ───────────── view (filter + sort + layout), mirrored in the URL hash and localStorage ───────────── */
 
-const SORT_KEYS = ['state', 'priority', 'age', 'updated', 'cost'] as const;
+const SORT_KEYS = ['state', 'priority', 'age', 'updated', 'finished', 'cost'] as const;
 export type SortKey = (typeof SORT_KEYS)[number];
 /** status filter for what the Overview calls "Needs your attention": the contracts' `ATTENTION_STATES` */
 export const NEEDS_YOU = 'needs-you';
@@ -34,7 +34,7 @@ export interface TaskView {
 
 export const DEFAULT_VIEW: TaskView = { view: 'table', q: '', repo: '', status: '', kind: '', priority: '', blocker: false, done: false, sort: 'state', dir: 'asc' };
 /** the direction a column sorts in when first chosen */
-export const DEFAULT_DIR: Record<SortKey, TaskView['dir']> = { state: 'asc', priority: 'asc', age: 'desc', updated: 'desc', cost: 'desc' };
+export const DEFAULT_DIR: Record<SortKey, TaskView['dir']> = { state: 'asc', priority: 'asc', age: 'desc', updated: 'desc', finished: 'desc', cost: 'desc' };
 
 const oneOf = <T extends string>(value: string | null, allowed: readonly T[], fallback: T): T => (allowed.includes(value as T) ? (value as T) : fallback);
 
@@ -104,9 +104,11 @@ const SORT_VALUE: Record<SortKey, (t: Task) => number> = {
   // the order of `STATE_GROUPS`, then priority (0–3) within a group
   state: (t) => GROUP_RANK[groupOf(t.state)] * 10 + t.priority,
   priority: (t) => t.priority,
-  // age grows as createdAt shrinks
-  age: (t) => -Date.parse(t.createdAt),
+  // age grows as the day it was opened shrinks
+  age: (t) => -Date.parse(openedAtOf(t)),
   updated: (t) => Date.parse(t.updatedAt),
+  // what is not finished counts as the oldest
+  finished: (t) => (t.finishedAt ? Date.parse(t.finishedAt) : 0),
   cost: (t) => t.usage.costUsd,
 };
 

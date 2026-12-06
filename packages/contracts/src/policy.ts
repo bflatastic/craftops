@@ -169,6 +169,7 @@ export const Policy = z.object({
       prReady: z.boolean().default(true),
       blocker: z.boolean().default(true),
       failure: z.boolean().default(true),
+      merged: z.boolean().default(true),
       costThreshold: z.boolean().default(true),
       health: z.boolean().default(true),
       minIntervalSeconds: z.number().min(0).default(60).describe('Minimum gap between two pushes of the same kind for the same task.'),

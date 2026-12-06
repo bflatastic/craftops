@@ -114,8 +114,10 @@ function Summary({ task, detail }: { task: Task; detail: TaskDetailData }) {
               <Tokens value={task.usage.inputTokens} /> in · <Tokens value={task.usage.outputTokens} /> out · <Tokens value={task.usage.cacheReadTokens} /> cache read · <Tokens value={task.usage.cacheWriteTokens} /> cache write
             </span>,
           ],
-          ['Created', <RelativeTime key="created" iso={task.createdAt} />],
+          ...(task.openedAt ? [['Opened on GitHub', <RelativeTime key="opened" iso={task.openedAt} />] as [string, ReactNode]] : []),
+          ['Picked up', <RelativeTime key="created" iso={task.createdAt} />],
           ['Updated', <RelativeTime key="updated" iso={task.updatedAt} />],
+          ...(task.finishedAt ? [['Finished', <RelativeTime key="finished" iso={task.finishedAt} />] as [string, ReactNode]] : []),
         ]}
       />
 

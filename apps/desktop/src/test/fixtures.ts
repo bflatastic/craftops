@@ -37,6 +37,8 @@ export const makeTask = (over: Partial<Task> = {}): Task => ({
   policyVersion: 1,
   createdAt: NOW,
   updatedAt: NOW,
+  openedAt: null,
+  finishedAt: null,
   version: 1,
   ...over,
 });

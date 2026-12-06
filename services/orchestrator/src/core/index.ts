@@ -466,7 +466,7 @@ export function createCore(opts: CoreOptions): Core {
           id: randomUUID(), repoId: repo.id, kind: 'roadmap', number, title: 'Find features in the roadmap documents', brief: null, closesIssue: null, url: `https://github.com/${repo.owner}/${repo.name}`, author: actor.id,
           // asked for by a person, so it does not wait to be started
           contributorOwned: false, labels: [], state: 'discovered', stateReason: null, pausedFrom: null, startedAt: at, priority: 1, complexity: null, scope: [], dependsOn: [], plan: null, baseRef: null, baseSha: null,
-          branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null, revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: policyVersion(), createdAt: at,
+          branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null, revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: policyVersion(), createdAt: at, openedAt: null, finishedAt: null,
         });
         store.event({ type: 'roadmap.requested', repoId: repo.id, taskId: task.id, actor, message: `${actor.id} asked for the roadmap of ${repoSlug(repo)} to be read` });
         return { taskId: task.id, ok: true, error: null };

@@ -1,10 +1,12 @@
-import { taskRef, type Task, type TaskAction } from '@craftops/contracts';
+import { openedAtOf, taskRef, type Task, type TaskAction } from '@craftops/contracts';
 import { STATE_META, space } from '@craftops/design-tokens';
 import { Link } from 'expo-router';
 import { memo, useState } from 'react';
 import { Alert, Platform, StyleSheet, View } from 'react-native';
 
 import { ACTION_LABELS, ACTION_PENDING, legalActions, type ActionId } from '@/lib/actions';
+import { timeAgo } from '@/lib/format';
+import { useMinute } from '@/lib/now';
 import { confirmTaskAction, openExternal, performTaskAction } from '@/lib/perform';
 import { getActive } from '@/lib/session';
 
@@ -22,6 +24,9 @@ const SHOWS_CAUSE = new Set(['active', 'waiting', 'review', 'attention']);
 export const TaskRow = memo(function TaskRow({ task, repo, block, startable = false }: { task: Task; repo: string; block: string | null; startable?: boolean }) {
   const meta = STATE_META[task.state];
   const cause = SHOWS_CAUSE.has(meta.group) ? task.stateReason : null;
+  const now = useMinute();
+  // what is finished says when it ended (its badge says how); anything else, how long it has been open
+  const when = task.finishedAt ? timeAgo(task.finishedAt, now) : `opened ${timeAgo(openedAtOf(task), now)}`;
   const [pending, setPending] = useState<RowAction | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
 
@@ -49,7 +54,7 @@ export const TaskRow = memo(function TaskRow({ task, repo, block, startable = fa
         <Link.Trigger>
           <Row
             onLongPress={Platform.OS === 'ios' ? undefined : () => setSheetOpen(true)}
-            accessibilityLabel={`${meta.label}. ${taskRef(task).replace('#', 'Number ')}, ${task.title}. ${repo}.${cause ? ` ${cause}` : ''}${progress ? ` ${progress}` : ''}`}
+            accessibilityLabel={`${meta.label}. ${taskRef(task).replace('#', 'Number ')}, ${task.title}. ${repo}, ${when}.${cause ? ` ${cause}` : ''}${progress ? ` ${progress}` : ''}`}
             accessibilityHint="Opens the task. Touch and hold for actions."
             accessibilityState={{ busy: pending !== null }}
             accessibilityActions={choices.map(({ id, label }) => ({ name: id, label }))}
@@ -64,6 +69,9 @@ export const TaskRow = memo(function TaskRow({ task, repo, block, startable = fa
                 </T>
                 <T variant="secondary" color="textMuted" numberOfLines={1} style={styles.shrink}>
                   {repo}
+                </T>
+                <T variant="secondary" color="textMuted" style={styles.tabular}>
+                  {when}
                 </T>
               </View>
               {progress ? (

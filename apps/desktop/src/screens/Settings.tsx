@@ -2,7 +2,7 @@ import type { Device, DeviceRole, PairingCode } from '@craftops/contracts';
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { encode } from 'uqr';
 import { version as appVersion } from '../../package.json';
-import { DEFAULT_NOTIFY, PREF, usePref, type NotifyPrefs } from '../app/prefs';
+import { DEFAULT_NOTIFY, PREF, usePref, withNotifyDefaults, type NotifyPrefs } from '../app/prefs';
 import { LOCAL_URL, useSession } from '../app/session';
 import { errorMessage, useAction, useConnection, useGate, useQuery, useServer } from '../app/store';
 import { setTheme, useTheme, type ThemeChoice } from '../app/theme';
@@ -242,12 +242,14 @@ function AppearanceSection() {
 
 const NOTIFY_ITEMS: ReadonlyArray<{ key: keyof NotifyPrefs; title: string; detail: string }> = [
   { key: 'ready_for_merge', title: 'Ready for merge review', detail: 'A pull request is validated and reviewed and waits for you on GitHub.' },
+  { key: 'completed', title: 'Merged', detail: 'A pull request was merged, by CraftOps or by someone on GitHub.' },
   { key: 'blocked', title: 'Blocked', detail: 'A task needs a decision from you.' },
   { key: 'failed', title: 'Failed', detail: 'A task ran out of retries.' },
 ];
 
 function NotificationsSection() {
-  const [prefs, setPrefs] = usePref<NotifyPrefs>(PREF.notify, DEFAULT_NOTIFY);
+  const [stored, setPrefs] = usePref<NotifyPrefs>(PREF.notify, DEFAULT_NOTIFY);
+  const prefs = withNotifyDefaults(stored);
   const action = useAction();
   return (
     <Section title="Notifications">

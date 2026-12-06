@@ -14,7 +14,7 @@ const task = (over: Partial<Task> = {}): Task => ({
   id: 't1', repoId: 'r1', kind: 'issue', number: 7, title: 'Fix zoom', brief: null, closesIssue: null, url: '', author: 'alice', contributorOwned: false, labels: ['agent'],
   state: 'reviewing', stateReason: null, pausedFrom: null, startedAt: null, priority: 2, complexity: 'small', scope: ['src/canvas/'], dependsOn: [], plan: null,
   baseRef: 'main', baseSha: 'base', branch: BRANCH, headSha: SHA, validatedSha: SHA, reviewedSha: SHA, reviewVerdict: 'approve', prNumber: null, prUrl: null,
-  revision: 0, attempts: 1, usage: ZERO_USAGE, policyVersion: 1, createdAt: '', updatedAt: '', version: 1,
+  revision: 0, attempts: 1, usage: ZERO_USAGE, policyVersion: 1, createdAt: '', updatedAt: '', openedAt: null, finishedAt: null, version: 1,
   ...over,
 });
 const request = (over: Partial<PublicationRequest> = {}): PublicationRequest => ({

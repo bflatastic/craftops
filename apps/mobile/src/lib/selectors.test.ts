@@ -75,6 +75,10 @@ describe('filterTasks', () => {
     // attention (a and d tie on priority and age, so id decides), then active, then review; the completed task e is not listed
     expect(ids({ group: 'open', repoId: null, query: '' })).toEqual(['a', 'd', 'c', 'b']);
     expect(ids({ group: 'done', repoId: null, query: '' })).toEqual(['e']);
+    // finished work: the latest first
+    const earlier = task({ id: 'f', state: 'completed', finishedAt: '2026-12-01T10:00:00.000Z' });
+    const later = task({ id: 'g', state: 'closed', finishedAt: '2026-12-02T10:00:00.000Z' });
+    expect(filterTasks([earlier, later], { group: 'done', repoId: null, query: '' }).map((t) => t.id)).toEqual(['g', 'f']);
   });
 
   it('orders by priority before age inside a group', () => {

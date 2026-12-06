@@ -114,4 +114,10 @@ export const MIGRATIONS: readonly string[] = [
   'ALTER TABLE tasks ADD COLUMN brief TEXT;',
   // A feature can answer an open issue: its pull request then closes it.
   'ALTER TABLE tasks ADD COLUMN closes_issue INTEGER;',
+  // When the item was opened on GitHub (asked there for the tasks that are older than this) and when the task ended.
+  `
+  ALTER TABLE tasks ADD COLUMN opened_at TEXT;
+  ALTER TABLE tasks ADD COLUMN finished_at TEXT;
+  UPDATE tasks SET finished_at = updated_at WHERE state IN ('completed', 'cancelled', 'superseded', 'closed');
+  `,
 ];

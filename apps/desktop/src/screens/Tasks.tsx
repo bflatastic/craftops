@@ -1,4 +1,4 @@
-import { KIND_LABELS, PRIORITY_LABELS, TASK_STATES, TaskKind, taskRef, type Task } from '@craftops/contracts';
+import { KIND_LABELS, openedAtOf, PRIORITY_LABELS, TASK_STATES, TaskKind, taskRef, type Task } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, Bookmark, ExternalLink as ExternalIcon, PanelRight, SlidersHorizontal, SquareKanban, Table2, Trash2, X } from 'lucide-react';
 import { createContext, memo, use, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
@@ -7,9 +7,9 @@ import { PREF, readPref, usePref, writePref } from '../app/prefs';
 import { navigate, taskPath } from '../app/router';
 import { SnapshotGate } from '../app/Shell';
 import { useGate, useRepoMap, useRepoNames, useRepos, useRunningRun, useTasks } from '../app/store';
-import { formatAge, useNow } from '../lib/format';
+import { formatAge, formatDateTime, useNow } from '../lib/format';
 import { DEFAULT_DIR, DEFAULT_VIEW, filterTasks, fullText, groupOf, NEEDS_YOU, NOT_STARTED, parseView, serializeView, sortTasks, toggleSelection, type SortKey, type TaskView } from '../lib/tasks';
-import { Button, Checkbox, cn, EmptyState, IconButton, Money, openLink, Popover, ROW_SELECTED, RowContextMenu, SearchInput, Select, StateIcon, StatusBadge, TextField, VirtualList, VirtualTable, type Column, type MenuItemDef, type SelectOption } from '../ui';
+import { Button, Checkbox, cn, EmptyState, IconButton, Money, openLink, Popover, RelativeTime, ROW_SELECTED, RowContextMenu, SearchInput, Select, StateIcon, StatusBadge, TextField, VirtualList, VirtualTable, type Column, type MenuItemDef, type SelectOption } from '../ui';
 import { ActionOutcomeLine, TaskActionButtons, taskMenuItems, useTaskActions } from './taskActions';
 import { TaskDetail } from './TaskDetail';
 
@@ -29,7 +29,11 @@ const AgentCell = memo(function AgentCell({ taskId }: { taskId: string }) {
 });
 
 const Age = memo(function Age({ iso }: { iso: string }) {
-  return <span>{formatAge(iso, useNow())}</span>;
+  return (
+    <time dateTime={iso} title={`Opened ${formatDateTime(iso)}`}>
+      {formatAge(iso, useNow())}
+    </time>
+  );
 });
 
 /** Header checkbox state travels by context so toggling selection never rebuilds the columns. */
@@ -83,14 +87,15 @@ const makeColumns = (toggle: (id: string, shift: boolean) => void): ReadonlyArra
     // always visible: a waiting, blocked or failed row says why right here
     cell: (t) => (t.stateReason ? <span className={cn('truncate', groupOf(t.state) === 'attention' && 'text-warning')} title={t.stateReason}>{t.stateReason}</span> : <span className="text-faint">—</span>),
   },
-  { id: 'age', header: 'Age', className: 'w-12 shrink-0 justify-end text-muted @max-3xl:hidden', cell: (t) => <Age iso={t.createdAt} /> },
+  { id: 'age', header: 'Age', className: 'w-12 shrink-0 justify-end text-muted @max-3xl:hidden', cell: (t) => <Age iso={openedAtOf(t)} /> },
+  { id: 'finished', header: 'Finished', className: 'w-16 shrink-0 justify-end text-muted @max-4xl:hidden', cell: (t) => <RelativeTime iso={t.finishedAt} /> },
   { id: 'cost', header: 'Cost', className: 'w-16 shrink-0 justify-end @max-3xl:hidden', cell: (t) => <Money value={t.usage.costUsd} estimated={t.usage.estimated} /> },
 ];
 
 /* ───────────── toolbar ───────────── */
 
 /** the column that shows what each sort key orders by; "updated" has no column */
-const SORT_COLUMN: Partial<Record<SortKey, string>> = { state: 'status', priority: 'priority', age: 'age', cost: 'cost' };
+const SORT_COLUMN: Partial<Record<SortKey, string>> = { state: 'status', priority: 'priority', age: 'age', finished: 'finished', cost: 'cost' };
 
 const STATUS_OPTIONS: ReadonlyArray<SelectOption> = [{ value: '', label: 'All' }, { value: NEEDS_YOU, label: 'Needs your attention' }, { value: NOT_STARTED, label: 'Not started' }, ...STATE_GROUPS.map((g) => ({ value: `g:${g.id}`, label: `Group: ${g.label}` })), ...TASK_STATES.map((s) => ({ value: s, label: STATE_META[s].label }))];
 const KIND_OPTIONS: ReadonlyArray<SelectOption<TaskView['kind']>> = [{ value: '', label: 'All' }, ...TaskKind.options.map((value) => ({ value, label: KIND_LABELS[value] }))];
@@ -100,6 +105,7 @@ const SORT_OPTIONS: ReadonlyArray<SelectOption<SortKey>> = [
   { value: 'priority', label: 'Priority' },
   { value: 'age', label: 'Age' },
   { value: 'updated', label: 'Updated' },
+  { value: 'finished', label: 'Finished' },
   { value: 'cost', label: 'Cost' },
 ];
 

@@ -67,7 +67,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
       priority: priorityFor(item.labels, policy), complexity: null, scope: [], dependsOn: [], plan: null, baseRef: item.pr?.baseRef ?? null, baseSha: item.pr?.baseSha ?? null,
       // new work on a reopened issue gets its own branch (and pull request): the earlier one may be merged, or still checked out
       branch: item.pr?.headRef ?? (previous ? `${branchNameFor(item, policy)}${round}` : null), headSha: item.pr?.headSha ?? null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null,
-      revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: ctx.policyVersion(), createdAt: new Date((lastAdmitted = Math.max(ctx.now(), lastAdmitted + 1))).toISOString(),
+      revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: ctx.policyVersion(), createdAt: new Date((lastAdmitted = Math.max(ctx.now(), lastAdmitted + 1))).toISOString(), openedAt: item.createdAt, finishedAt: null,
     });
     const what = `${item.pr ? 'pull request' : 'issue'} #${item.number}`;
     store.event({ type: 'task.admitted', repoId: repo.id, taskId: task.id, actor: GITHUB, message: previous ? `Picked up ${what} again: it is open again. ${verdict.reason}` : `Picked up ${what}: ${verdict.reason}`, data: { number: item.number, kind, ...(previous && { previousTaskId: previous.id }) } });
@@ -97,7 +97,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
    * a blocked label, a removed trusted label, a pull request turned draft or a workflow switched off stops the work.
    */
   function stillEligible(repo: Repo, task: Task, item: WorkItem): boolean {
-    if (task.title !== item.title || !sameLabels(task.labels, item.labels)) store.updateTask(task.id, { title: item.title, labels: item.labels });
+    if (task.title !== item.title || !sameLabels(task.labels, item.labels) || task.openedAt !== item.createdAt) store.updateTask(task.id, { title: item.title, labels: item.labels, openedAt: item.createdAt });
     const verdict = eligibility(repo, item);
     if (!verdict.eligible) leave(task, 'blocked', `${INELIGIBLE}${verdict.reason}`);
     else if (task.state === 'blocked' && task.stateReason?.startsWith(INELIGIBLE)) store.transition(task.id, 'queued', { actor: GITHUB, reason: `Eligible again: ${verdict.reason}` });
@@ -200,12 +200,20 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
       if (sha === null || (task.state !== 'waiting_ci' && !(requireCi && task.state === 'ready_for_merge'))) continue;
       engine.settleCi(task.id, sha, requireCi ? cleanCi(await github.getChecks(repo, sha, task.baseRef ?? undefined)) : []);
     }
-    // straight after CI was read again: leaving draft and a merge never rest on a check result older than this pass
+    // straight after CI was read again: a merge never rests on a check result older than this pass
     for (const task of store.tasksIn(repo.id)) {
-      if (task.state !== 'ready_for_merge') continue;
+      if (task.state !== 'waiting_ci' && task.state !== 'ready_for_merge') continue;
       await engine.markReady(task.id);
-      await engine.autoMerge(task.id);
+      if (task.state === 'ready_for_merge') await engine.autoMerge(task.id);
     }
+  }
+
+  /** How many tasks `learnOpened` asks GitHub about in one pass. */
+  const OPENED_PER_PASS = 20;
+  /** A task from before `openedAt` was kept learns it from GitHub, a few per pass. One whose item is gone keeps the day it was picked up. */
+  async function learnOpened(repo: Repo): Promise<void> {
+    const unknown = store.tasksIn(repo.id).filter((task) => task.openedAt === null && (task.kind === 'issue' || task.kind === 'pr_review'));
+    for (const task of unknown.slice(0, OPENED_PER_PASS)) store.updateTask(task.id, { openedAt: (await github.getWorkItem(repo, task.number))?.createdAt ?? task.createdAt });
   }
 
   async function reconcileRepo(repo: Repo): Promise<void> {
@@ -259,6 +267,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
         }),
       );
       await checkCi(repo);
+      await learnOpened(repo);
       const latest = store.repo(repo.id);
       if (latest && (latest.health !== 'ok' || latest.lastSyncedAt !== syncedAt)) store.saveRepo({ ...latest, health: 'ok', healthDetail: null, lastSyncedAt: syncedAt });
     } catch (error) {

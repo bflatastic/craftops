@@ -7,13 +7,14 @@ export type NotifyPrefs = Record<PushKind, boolean>;
 export const PUSH_KINDS: Record<PushKind, { label: string; description: string; interrupts: boolean }> = {
   prReady: { label: 'Ready for merge review', description: 'A pull request passed validation and review and is waiting for you.', interrupts: true },
   blocker: { label: 'Blocked tasks', description: 'A task needs a decision from you.', interrupts: true },
+  merged: { label: 'Merged', description: 'A pull request was merged, by CraftOps or by someone on GitHub.', interrupts: true },
   failure: { label: 'Failures', description: 'A task ran out of retries, or a provider sign-in or quota problem.', interrupts: true },
   costThreshold: { label: 'Spending alerts', description: 'Spend crossed the alert threshold of a limit.', interrupts: false },
   health: { label: 'Server and repository health', description: 'Automation paused or resumed, or a repository became unreachable.', interrupts: false },
 };
 const KINDS = Object.keys(PUSH_KINDS) as PushKind[];
 
-export const DEFAULT_PREFS: NotifyPrefs = { prReady: true, blocker: true, failure: true, costThreshold: true, health: true };
+export const DEFAULT_PREFS: NotifyPrefs = { prReady: true, merged: true, blocker: true, failure: true, costThreshold: true, health: true };
 
 /** Tolerant read of the stored preferences: anything missing or malformed falls back to "on". */
 export function parsePrefs(raw: string | null): NotifyPrefs {

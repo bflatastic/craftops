@@ -1,4 +1,4 @@
-import type { Task } from '@craftops/contracts';
+import { openedAtOf, type Task } from '@craftops/contracts';
 import { CircleCheck, CircleDashed, CircleHelp, ExternalLink as ExternalIcon, MessageSquareWarning, Minus, PanelRight, TriangleAlert } from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
 import { navigate, taskPath } from '../app/router';
@@ -8,20 +8,22 @@ import { shortSha } from '../lib/format';
 import { fullText, groupOf } from '../lib/tasks';
 import { Badge, Button, cn, EmptyState, IconButton, Mono, openLink, RelativeTime, RowContextMenu, StatusBadge, TabPanel, Tabs, VirtualTable, type Column, type MenuItemDef, type TabDef } from '../ui';
 
-type Segment = 'new' | 'awaiting' | 'changes' | 'ready';
+type Segment = 'new' | 'awaiting' | 'changes' | 'ready' | 'merged';
 
 const SEGMENTS: ReadonlyArray<{ id: Segment; label: string; empty: string }> = [
   { id: 'new', label: 'New', empty: 'No pull requests are waiting for a first review.' },
   { id: 'awaiting', label: 'Awaiting review', empty: 'No pull requests are in validation, CI or review.' },
   { id: 'changes', label: 'Changes requested', empty: 'No pull requests are waiting on their author.' },
   { id: 'ready', label: 'Ready for merge', empty: 'Nothing is ready for merge review yet.' },
+  { id: 'merged', label: 'Merged', empty: 'No pull request was merged lately.' },
 ];
 
 const isCommunity = (t: Task) => t.contributorOwned;
 const moved = (sha: string | null, head: string | null) => !!sha && !!head && sha !== head;
 
-/** Merged, closed and cancelled work needs nothing further, so it is in no segment. */
+/** Closed and cancelled work is in no segment. Merged: the latest ones, as many finished tasks as the server sends along. */
 function segmentOf(t: Task): Segment | null {
+  if (t.state === 'completed') return 'merged';
   if (t.state === 'ready_for_merge') return 'ready';
   if (t.state === 'changes_requested') return 'changes';
   const group = groupOf(t.state);
@@ -98,6 +100,7 @@ const githubUrl = (t: Task) => t.prUrl ?? t.url;
 const githubLabel = (segment: Segment) => (segment === 'ready' ? 'Open on GitHub to merge' : 'Open on GitHub');
 
 function columnsFor(segment: Segment, repoNames: ReadonlyMap<string, string>): Array<Column<Task>> {
+  const merged = segment === 'merged';
   return [
     // "Changes requested" and "Ready for merge" hold one state each: the tab already says it, so the title gets the width
     ...(segment === 'new' || segment === 'awaiting' ? [STATUS_COLUMN] : []),
@@ -118,9 +121,14 @@ function columnsFor(segment: Segment, repoNames: ReadonlyMap<string, string>): A
     },
     { id: 'repo', header: 'Repository', className: 'w-36 shrink-0 text-muted max-[1440px]:hidden', cell: (t) => <span className="truncate">{repoNames.get(t.repoId) ?? t.repoId}</span> },
     { id: 'author', header: 'Author', className: 'w-24 shrink-0 text-muted max-[1700px]:hidden', cell: (t) => <span className="truncate">{t.author}</span> },
-    { id: 'checks', header: 'Checks', className: 'w-40 shrink-0', cell: (t) => <ChecksCell task={t} /> },
-    { id: 'review', header: 'Review', className: 'w-36 shrink-0', cell: (t) => <ReviewCell task={t} /> },
-    { id: 'head', header: 'Head', className: 'w-16 shrink-0 text-muted max-[1700px]:hidden', cell: (t) => <Mono>{shortSha(t.headSha)}</Mono> },
+    // what was merged needs no look at its checks any more: its row says who merged it, and when
+    ...(merged
+      ? []
+      : [
+          { id: 'checks', header: 'Checks', className: 'w-40 shrink-0', cell: (t: Task) => <ChecksCell task={t} /> },
+          { id: 'review', header: 'Review', className: 'w-36 shrink-0', cell: (t: Task) => <ReviewCell task={t} /> },
+          { id: 'head', header: 'Head', className: 'w-16 shrink-0 text-muted max-[1700px]:hidden', cell: (t: Task) => <Mono>{shortSha(t.headSha)}</Mono> },
+        ]),
     {
       id: 'cause',
       header: 'Cause',
@@ -131,7 +139,13 @@ function columnsFor(segment: Segment, repoNames: ReadonlyMap<string, string>): A
         </span>
       ),
     },
-    { id: 'updated', header: 'Updated', className: 'w-16 shrink-0 text-muted max-[1440px]:hidden', cell: (t) => <RelativeTime iso={t.updatedAt} /> },
+    ...(merged
+      ? [{ id: 'finished', header: 'Merged', className: 'w-20 shrink-0 text-muted', cell: (t: Task) => <RelativeTime iso={t.finishedAt} /> }]
+      : [
+          // how long the pull request has been open on GitHub. What CraftOps opened itself is as old as its last update.
+          { id: 'opened', header: 'Opened', className: 'w-20 shrink-0 text-muted', cell: (t: Task) => <RelativeTime iso={t.kind === 'pr_review' ? openedAtOf(t) : null} /> },
+          { id: 'updated', header: 'Updated', className: 'w-16 shrink-0 text-muted max-[1440px]:hidden', cell: (t: Task) => <RelativeTime iso={t.updatedAt} /> },
+        ]),
     {
       id: 'open',
       header: <span className="sr-only">GitHub</span>,
@@ -154,6 +168,8 @@ function columnsFor(segment: Segment, repoNames: ReadonlyMap<string, string>): A
 }
 
 const getKey = (t: Task) => t.id;
+const byNeed = (a: Task, b: Task) => Number(isCommunity(b)) - Number(isCommunity(a)) || a.priority - b.priority || Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+const byFinished = (a: Task, b: Task) => (b.finishedAt ?? '').localeCompare(a.finishedAt ?? '');
 const openTask = (t: Task) => navigate(taskPath(t.id));
 const prText = (t: Task) => fullText(t, `#${t.prNumber ?? t.number}`);
 
@@ -162,14 +178,14 @@ function PullRequestList() {
   const repoNames = useRepoNames();
 
   const bySegment = useMemo(() => {
-    const groups: Record<Segment, Task[]> = { new: [], awaiting: [], changes: [], ready: [] };
+    const groups: Record<Segment, Task[]> = { new: [], awaiting: [], changes: [], ready: [], merged: [] };
     for (const t of tasks) {
       if (t.kind !== 'pr_review' && t.prNumber === null) continue;
       const segment = segmentOf(t);
       if (segment) groups[segment].push(t);
     }
-    // community pull requests first, then priority, then the most recently updated
-    for (const list of Object.values(groups)) list.sort((a, b) => Number(isCommunity(b)) - Number(isCommunity(a)) || a.priority - b.priority || Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    // community pull requests first, then priority, then the most recently updated; what was merged, the latest first
+    for (const [id, list] of Object.entries(groups)) list.sort(id === 'merged' ? byFinished : byNeed);
     return groups;
   }, [tasks]);
 

@@ -30,6 +30,8 @@ export interface WorkItem {
   labels: string[];
   assignees: string[];
   milestone: string | null;
+  /** when it was opened on GitHub */
+  createdAt: string;
   updatedAt: string;
   /** pull requests only */
   pr: null | {

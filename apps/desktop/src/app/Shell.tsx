@@ -12,7 +12,7 @@ import { Overview } from '../screens/Overview';
 import { Button, cn, Count, ErrorState, FLOAT, IconButton, Kbd, Money, SkeletonRows, Strip, Tooltip } from '../ui';
 import { CommandPalette } from './CommandPalette';
 import { usePause, type PauseState } from './pause';
-import { DEFAULT_NOTIFY, PREF, readPref, type NotifyPrefs } from './prefs';
+import { DEFAULT_NOTIFY, PREF, readPref, withNotifyDefaults, type NotifyPrefs } from './prefs';
 import { NAV, navForPath, navigate } from './router';
 import { useSession } from './session';
 import { useConnection, useHasSnapshot, useRealtime, useServer, useTask, useTasks, useUsageSummary } from './store';
@@ -252,7 +252,7 @@ function Background() {
 
   const seen = useRef<Map<string, TaskState> | null>(null);
   useEffect(() => {
-    const prefs = readPref<NotifyPrefs>(PREF.notify, DEFAULT_NOTIFY);
+    const prefs = withNotifyDefaults(readPref<NotifyPrefs>(PREF.notify, DEFAULT_NOTIFY));
     const previous = seen.current;
     seen.current = new Map(tasks.map((t) => [t.id, t.state]));
     // the first snapshot is existing state, not news

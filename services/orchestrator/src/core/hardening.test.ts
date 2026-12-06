@@ -380,7 +380,7 @@ describe('waiting and limits (L1, L2, L7, L8)', () => {
     await h.settle();
     expect(h.task(number).state).toBe('waiting_ci');
     expect(h.codex.calls).toHaveLength(1);
-    expect(h.github.publications().map((c) => c.method)).toEqual(['createDraftPr', 'createDraftPr']);
+    expect(h.github.publications().map((c) => c.method).filter((method) => method !== 'markReadyForReview')).toEqual(['createDraftPr', 'createDraftPr']);
     expect(h.github.items(REPO).filter((i) => i.pr)).toHaveLength(1);
     await h.core.stop();
   });
