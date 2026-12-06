@@ -6,6 +6,8 @@ import websocket from '@fastify/websocket';
 import fastify, { type FastifyInstance, type FastifyRequest, type FastifyServerOptions } from 'fastify';
 import { z } from 'zod';
 import {
+  AccountCode,
+  AccountSignIn,
   API_PREFIX,
   BulkTaskAction,
   CHAT_IMAGE,
@@ -291,6 +293,22 @@ export function createServer(core: Core, opts: ServerOptions): FastifyInstance {
       api.post(ROUTES.reposSync, admin, (req) => core.syncRepos(actorOf(req)));
       api.post<Id>(pattern(ROUTES.repoRoadmap), operator, (req) => core.readRoadmap(req.params.id, actorOf(req)));
       api.get(ROUTES.setupHealth, () => core.setupHealth());
+
+      const accounts = () => found(core.accounts, 'Accounts');
+      api.post(ROUTES.accountSignIn, admin, async (req) => {
+        const account = found(await accounts().signIn(parse(AccountSignIn, req.body)), 'Account');
+        core.audit({ type: 'account.sign_in', level: 'info', message: `${actorOf(req).id} started a Claude sign-in`, actor: actorOf(req) });
+        return account;
+      });
+      api.post<Id>(pattern(ROUTES.accountCode), admin, (req, reply) => {
+        found(accounts().submitCode(req.params.id, parse(AccountCode, req.body).code) || null, 'Sign-in');
+        return reply.code(204).send();
+      });
+      api.delete<Id>(pattern(ROUTES.account), admin, async (req, reply) => {
+        found((await accounts().remove(req.params.id)) || null, 'Account');
+        core.audit({ type: 'account.removed', level: 'info', message: `${actorOf(req).id} removed a Claude account`, actor: actorOf(req) });
+        return reply.code(204).send();
+      });
 
       api.get(ROUTES.devices, (req) => auth.devices(deviceOf(req).id));
       api.post(ROUTES.pairingCodes, admin, (req) => {

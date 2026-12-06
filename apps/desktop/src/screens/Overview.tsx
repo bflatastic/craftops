@@ -1,16 +1,16 @@
 import { accepted } from '@craftops/api-client';
-import { AI_ROLES, isTerminal, KIND_LABELS, PRIORITY_LABELS, repoSlug, taskRef, WORK_LABELS, type AgentRole, type Repo, type Run, type Task } from '@craftops/contracts';
-import { STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
+import { AI_ROLES, isTerminal, KIND_LABELS, PRIORITY_LABELS, repoSlug, taskRef, WORK_LABELS, type AgentAccount, type AgentRole, type Repo, type Run, type Task } from '@craftops/contracts';
+import { accountName, accountStatus, limitUsed, planName, STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
 import { CircleDashed, ListPlus, Pause, Play } from 'lucide-react';
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { Link } from 'wouter';
 import { taskPath } from '../app/router';
 import { useSession } from '../app/session';
 import { SnapshotGate } from '../app/Shell';
-import { useAction, useGate, useRecentEvents, useRepoMap, useRepoNames, useRepos, useRuns, useServer, useTasks, useUsageSummary } from '../app/store';
+import { useAccounts, useAction, useGate, useRecentEvents, useRepoMap, useRepoNames, useRepos, useRuns, useServer, useTasks, useUsageSummary } from '../app/store';
 import { TaskLabel } from '../app/TaskLabel';
 import { eventMessage, groupOf, NEEDS_YOU, needsYou, NOT_STARTED, pickableTasks, toggleSelection, upcomingTasks } from '../lib/tasks';
-import { Button, Checkbox, cn, Elapsed, EmptyState, Menu, Meter, Money, Mono, Page, RelativeTime, Row, Rows, Section, StateIcon, StatusBadge, useMediaQuery } from '../ui';
+import { Badge, Button, Checkbox, cn, Elapsed, EmptyState, Menu, Meter, Money, Mono, Page, RelativeTime, Row, Rows, Section, StateIcon, StatusBadge, useMediaQuery } from '../ui';
 import { SetupProblems } from './Checklist';
 import { RepoList } from './Repositories';
 import { useTaskActions } from './taskActions';
@@ -372,6 +372,55 @@ function Spend() {
   );
 }
 
+/* ───────────── how much of the plan is left? ───────────── */
+
+const AccountUsage = memo(function AccountUsage({ account }: { account: AgentAccount }) {
+  const status = accountStatus(account);
+  const name = accountName(account);
+  return (
+    <div className="flex flex-col gap-3 py-3">
+      <div className="flex items-center justify-between gap-3">
+        <span className="min-w-0 truncate">
+          <span className="font-medium">{name}</span>
+          {account.plan && <span className="text-muted"> · {planName(account.plan)}</span>}
+        </span>
+        <Badge tone={status.tone}>{status.label}</Badge>
+      </div>
+      {account.limits.map((limit) => (
+        <div key={limit.label} className="flex flex-col gap-1.5">
+          <div className="flex items-baseline justify-between gap-3">
+            <span>{limit.label}</span>
+            <span className="text-muted">{limitUsed(limit)}</span>
+          </div>
+          <Meter label={`${limit.label}, ${name}`} value={limit.percent} max={100} text={limitUsed(limit)} />
+        </div>
+      ))}
+      {account.detail ? <p className="text-sm text-muted">{account.detail}</p> : account.state === 'ready' && !account.limits.length && <p className="text-sm text-muted">Claude reports no limits for this account right now.</p>}
+    </div>
+  );
+});
+
+function PlanUsage() {
+  const accounts = useAccounts();
+  if (!accounts.length) return null;
+  return (
+    <Section
+      title="Claude usage"
+      aside={
+        <Link href="/settings" className={LINK}>
+          Accounts
+        </Link>
+      }
+    >
+      <div className="flex flex-col divide-y divide-line border-y border-line">
+        {accounts.map((account) => (
+          <AccountUsage key={account.id} account={account} />
+        ))}
+      </div>
+    </Section>
+  );
+}
+
 /* ───────────── upcoming + recent ───────────── */
 
 const UpcomingRow = memo(function UpcomingRow({ task, position }: { task: Task; position: number }) {
@@ -471,6 +520,7 @@ function Dashboard() {
   const attention = <Attention tasks={tasks} />;
   const queue = <Queue tasks={tasks} />;
   const spend = <Spend />;
+  const plan = <PlanUsage />;
   const upcoming = <Upcoming tasks={tasks} />;
   const recent = <RecentActivity />;
   return twoColumns ? (
@@ -486,6 +536,7 @@ function Dashboard() {
         <div className={COLUMN}>
           {agents}
           {queue}
+          {plan}
           {spend}
         </div>
       </div>
@@ -497,6 +548,7 @@ function Dashboard() {
       {agents}
       {attention}
       {queue}
+      {plan}
       {spend}
       {upcoming}
       {recent}

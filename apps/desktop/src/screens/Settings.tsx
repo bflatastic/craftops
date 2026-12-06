@@ -1,15 +1,16 @@
-import type { Device, DeviceRole, PairingCode } from '@craftops/contracts';
+import { OWN_ACCOUNT, type AgentAccount, type Device, type DeviceRole, type PairingCode } from '@craftops/contracts';
+import { accountName, accountStatus, planName } from '@craftops/design-tokens';
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { encode } from 'uqr';
 import { version as appVersion } from '../../package.json';
 import { DEFAULT_NOTIFY, PREF, usePref, withNotifyDefaults, type NotifyPrefs } from '../app/prefs';
 import { LOCAL_URL, useSession } from '../app/session';
-import { errorMessage, useAction, useConnection, useGate, useQuery, useServer } from '../app/store';
+import { errorMessage, useAccounts, useAction, useConnection, useGate, useQuery, useServer } from '../app/store';
 import { setTheme, useTheme, type ThemeChoice } from '../app/theme';
 import { formatDateTime } from '../lib/format';
 import { platform } from '../platform';
 import { SetupChecklist } from './Checklist';
-import { ActionError, Badge, Button, ConfirmDialog, DataState, DefList, EmptyState, Mono, Page, RelativeTime, Row, Rows, Section, Select, Switch, TextField } from '../ui';
+import { ActionError, Badge, Button, ConfirmDialog, DataState, DefList, EmptyState, Mono, openLink, Page, RelativeTime, Row, Rows, Section, Select, Switch, TextField, toast } from '../ui';
 
 const DESKTOP_ONLY = 'Available in the desktop app';
 
@@ -207,6 +208,102 @@ function DevicesSection() {
           if (revoking.current) return session.signOut();
           await api.revokeDevice(revoking.id);
           devices.reload();
+        }}
+      />
+    </Section>
+  );
+}
+
+/* ───────────── Claude accounts ───────────── */
+
+function AccountsSection() {
+  const accounts = useAccounts();
+  const { api } = useSession().client;
+  const gate = useGate('admin');
+  const action = useAction();
+  const [email, setEmail] = useState('');
+  const [code, setCode] = useState('');
+  const [removing, setRemoving] = useState<AgentAccount | null>(null);
+  // a server that runs on API keys has no accounts to manage
+  if (!accounts.length) return null;
+  const signingIn = accounts.find((account) => account.state === 'signing_in');
+  // Enter in a field submits its form whatever the button says
+  const codeGate = gate ?? (code.trim().length < 4 ? 'Paste the code first' : null);
+  const addGate = gate ?? (email.includes('@') ? null : 'Enter the account’s email first');
+
+  return (
+    <Section title="Claude accounts">
+      <p className="pb-2 text-sm text-muted">Work runs on the first account that is signed in and has not run out. When it runs out, the next one takes over by itself, and work returns once the limit resets.</p>
+      <Rows label="Claude accounts">
+        {accounts.map((account) => {
+          const status = accountStatus(account);
+          return (
+            <Line key={account.id} title={accountName(account)} detail={account.detail ?? (account.id === OWN_ACCOUNT ? 'The login of Claude Code on the server’s computer' : account.plan && planName(account.plan))}>
+              <Badge tone={status.tone}>{status.label}</Badge>
+              {account.state !== 'ready' && (
+                <Button pending={action.pending === account.id} disabledReason={gate} onClick={() => action.run(account.id, () => api.signInAccount({ id: account.id, ...(account.email && { email: account.email }) }))}>
+                  {account.state === 'signing_in' ? 'Start over' : 'Sign in'}
+                </Button>
+              )}
+              {account.id !== OWN_ACCOUNT && (
+                <Button variant="ghost" disabledReason={gate} onClick={() => setRemoving(account)}>
+                  Remove
+                </Button>
+              )}
+            </Line>
+          );
+        })}
+      </Rows>
+      {signingIn && (
+        <div aria-live="polite" className="flex flex-col gap-3 pt-3">
+          <p>
+            A browser window opened on the server’s computer. Sign in there as <span className="font-medium">{accountName(signingIn)}</span>; this list updates by itself when it is done.
+          </p>
+          {signingIn.signInUrl && <p className="text-sm text-muted">Signing in on another device instead? Open the sign-in page there, then paste the code it shows.</p>}
+          {signingIn.signInUrl && (
+            <form
+              className="flex flex-wrap items-end gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!codeGate) void action.run('code', () => api.submitAccountCode(signingIn.id, code)).then(() => setCode(''));
+              }}
+            >
+              <TextField label="Code from the sign-in page" value={code} onChange={setCode} mono spellCheck={false} autoComplete="off" className="w-96" />
+              <Button type="submit" pending={action.pending === 'code'} disabledReason={codeGate}>
+                Finish sign-in
+              </Button>
+              <Button variant="ghost" onClick={() => openLink(signingIn.signInUrl!)}>
+                Open sign-in page
+              </Button>
+              <Button variant="ghost" onClick={() => void navigator.clipboard.writeText(signingIn.signInUrl!).then(() => toast.success('Link copied'))}>
+                Copy link
+              </Button>
+            </form>
+          )}
+        </div>
+      )}
+      <form
+        className="flex flex-wrap items-end gap-2 pt-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!addGate) void action.run('add', () => api.signInAccount({ email: email.trim() })).then((started) => started && setEmail(''));
+        }}
+      >
+        <TextField label="Add another Claude subscription" type="email" placeholder="name@example.com" value={email} onChange={setEmail} spellCheck={false} autoComplete="off" className="w-80" />
+        <Button type="submit" pending={action.pending === 'add'} disabledReason={addGate}>
+          Add account
+        </Button>
+        <ActionError error={action.error} />
+      </form>
+      <ConfirmDialog
+        open={removing !== null}
+        onOpenChange={(open) => !open && setRemoving(null)}
+        title={`Remove ${removing ? accountName(removing) : 'account'}?`}
+        description="It is signed out on the server and no more work runs on it. Runs that are on it now start again on another account."
+        confirmLabel="Remove account"
+        danger
+        onConfirm={async () => {
+          if (removing) await api.removeAccount(removing.id);
         }}
       />
     </Section>
@@ -415,6 +512,7 @@ export const Settings = memo(function Settings() {
     <Page>
       <ServerSection />
       <SetupChecklist />
+      <AccountsSection />
       <DevicesSection />
       <AppearanceSection />
       <NotificationsSection />

@@ -96,6 +96,7 @@ export function createPushNotifier(core: Core, auth: Auth, opts: PushOptions): (
         return [{ kind: 'health', key: `repo:${repo.id}`, taskId: null, title: `${repo.owner}/${repo.name} is ${repo.health}`, body: repo.healthDetail ?? 'Check the repository connection.' }];
       }
       case 'event':
+      case 'accounts':
         return [];
     }
   }

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   ActionResult,
+  AgentAccount,
   ActivityEvent,
   API_PREFIX,
   ApiError,
@@ -55,6 +56,9 @@ const PROTECTED: Array<{ method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; pa
   { method: 'POST', path: ROUTES.reposSync, role: 'admin', body: {}, schema: z.array(Repo) },
   { method: 'POST', path: ROUTES.repoRoadmap('r1'), role: 'operator', body: {}, schema: ActionResult },
   { method: 'GET', path: ROUTES.setupHealth, role: 'viewer', schema: SetupHealth },
+  { method: 'POST', path: ROUTES.accountSignIn, role: 'admin', body: { email: 'second@example.com' }, schema: AgentAccount },
+  { method: 'POST', path: ROUTES.accountCode('account-2'), role: 'admin', body: { code: 'abcd#efgh' }, status: 404, schema: ApiError },
+  { method: 'DELETE', path: ROUTES.account('default'), role: 'admin', status: 404, schema: ApiError },
   { method: 'GET', path: ROUTES.devices, role: 'viewer', schema: z.array(Device).min(1) },
   { method: 'POST', path: ROUTES.pairingCodes, role: 'admin', body: { role: 'viewer' }, schema: PairingCode },
   { method: 'DELETE', path: ROUTES.device('another-device'), role: 'admin', status: 404, schema: ApiError },
@@ -245,6 +249,30 @@ describe('devices and roles', () => {
     const admin = await pairAs('admin');
     await call(admin.token, 'POST', ROUTES.backup, {});
     expect(core.backupDirs).toEqual([join('var', 'craftops', 'backups')]);
+  });
+
+  it('registers a Claude account: starts the sign-in, passes the code on, and forgets the account when asked', async () => {
+    const { call, core, errorCode, pairAs } = setup();
+    const { token, device } = await pairAs('admin');
+    const bad = await call(token, 'POST', ROUTES.accountSignIn, { email: 'not an address' });
+    expect([bad.statusCode, errorCode(bad)]).toEqual([400, 'invalid_request']);
+
+    const started = AgentAccount.parse((await call(token, 'POST', ROUTES.accountSignIn, { email: 'second@example.com' })).json());
+    expect(started).toMatchObject({ email: 'second@example.com', state: 'signing_in' });
+    expect(started.signInUrl).toMatch(/^https:/);
+    expect((await call(token, 'POST', ROUTES.accountCode(started.id), { code: '  abcd#efgh  ' })).statusCode).toBe(204);
+    expect(core.accounts!.calls).toEqual([{ email: 'second@example.com' }, { id: started.id, code: 'abcd#efgh' }]);
+    expect(core.accounts!.list().find((account) => account.id === started.id)).toMatchObject({ state: 'ready' });
+
+    expect((await call(token, 'DELETE', ROUTES.account(started.id))).statusCode).toBe(204);
+    expect(core.accounts!.list().map((account) => account.id)).toEqual(['default', 'account-2']);
+    expect(core.audits.filter((event) => event.type.startsWith('account.')).map((event) => [event.type, event.actor?.id])).toEqual([['account.sign_in', device.id], ['account.removed', device.id]]);
+    // nothing of the sign-in is written to the activity log
+    expect(JSON.stringify(core.audits)).not.toMatch(/second@example|abcd/);
+
+    core.accounts = null;
+    const none = await call(token, 'POST', ROUTES.accountSignIn, {});
+    expect([none.statusCode, errorCode(none)]).toEqual([404, 'not_found']);
   });
 
   it('revokes a device: its token stops working at once', async () => {

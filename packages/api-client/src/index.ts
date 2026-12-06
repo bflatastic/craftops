@@ -2,7 +2,9 @@ import {
   API_PREFIX,
   ROUTES,
   ServerMessage,
+  type AccountSignIn,
   type ActionResult,
+  type AgentAccount,
   type ActivityEvent,
   type Change,
   type ClientMessage,
@@ -115,6 +117,9 @@ export function applyChanges(snapshot: Snapshot, seq: number, changes: Change[])
       case 'usage':
         next.usage = c.data;
         break;
+      case 'accounts':
+        next.accounts = c.data;
+        break;
       case 'event':
         next.recentEvents = [c.data, ...next.recentEvents].slice(0, EVENTS_KEPT);
         break;
@@ -184,6 +189,9 @@ export function createClient(opts: ClientOptions) {
     syncRepos: () => request<Repo[]>('POST', ROUTES.reposSync, {}),
     readRoadmap: (repoId: string) => request<ActionResult>('POST', ROUTES.repoRoadmap(repoId), {}),
     setupHealth: () => request<SetupHealth>('GET', ROUTES.setupHealth),
+    signInAccount: (input: AccountSignIn = {}) => request<AgentAccount>('POST', ROUTES.accountSignIn, input),
+    submitAccountCode: (id: string, code: string) => request<void>('POST', ROUTES.accountCode(id), { code }),
+    removeAccount: (id: string) => request<void>('DELETE', ROUTES.account(id)),
     devices: () => request<Device[]>('GET', ROUTES.devices),
     createPairingCode: (role: DeviceRole) => request<PairingCode>('POST', ROUTES.pairingCodes, { role }),
     revokeDevice: (id: string) => request<void>('DELETE', ROUTES.device(id)),

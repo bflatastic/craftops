@@ -80,6 +80,7 @@ export const makeSnapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
   runs: [makeRun()],
   usage: { todayUsd: 3.2, monthUsd: 41.5, dailyLimitUsd: 25, monthlyLimitUsd: 300, estimated: false },
   recentEvents: [{ id: 'e1', seq: 9, ts: NOW, type: 'task.transition', level: 'info', repoId: 'r1', taskId: 't2', runId: null, actor: { kind: 'system', id: 'scheduler' }, message: 'Task #102 started implementing', data: { from: 'planning', to: 'implementing' }, correlationId: 'c1' }],
+  accounts: [],
   ...over,
 });
 

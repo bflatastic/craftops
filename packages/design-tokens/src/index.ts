@@ -1,4 +1,5 @@
-import type { TaskState } from '@craftops/contracts';
+import { OWN_ACCOUNT } from '@craftops/contracts';
+import type { AgentAccount, PlanLimit, TaskState } from '@craftops/contracts';
 
 /**
  * CraftOps design tokens. Single source for desktop (CSS variables, see tokens.css) and mobile (imported directly).
@@ -174,6 +175,24 @@ export function eventMessage(event: { type: string; message: string; data: Recor
   const { from, to } = event.data;
   return event.type === 'task.transition' && typeof from === 'string' && typeof to === 'string' ? event.message.replace(`${from} → ${to}`, `${stateLabel(from)} → ${stateLabel(to)}`) : event.message;
 }
+
+/* ───── subscription accounts: the words and colors both apps show ───── */
+
+export const accountName = (account: Pick<AgentAccount, 'id' | 'email'>) => account.email ?? (account.id === OWN_ACCOUNT ? 'Claude Code on this computer' : 'New account');
+/** A plan as its provider names it ("max", "Claude Ultra"), ready to show. */
+export const planName = (plan: string) => plan.charAt(0).toUpperCase() + plan.slice(1).replaceAll('_', ' ');
+const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+export function accountStatus(account: Pick<AgentAccount, 'state' | 'outUntil' | 'active'>): { label: string; tone: Tone } {
+  if (account.state === 'signing_in') return { label: 'Signing in', tone: 'info' };
+  if (account.state === 'signed_out') return { label: 'Signed out', tone: 'warning' };
+  if (account.outUntil) return { label: `Out until ${clock(account.outUntil)}`, tone: 'warning' };
+  return account.active ? { label: 'In use', tone: 'success' } : { label: 'Standing by', tone: 'neutral' };
+}
+/** A limit as "72% · resets Sat 10:00"; the reset is left out when the provider did not say. */
+export const limitUsed = (limit: PlanLimit) =>
+  `${Math.round(limit.percent)}%${limit.resetsAt ? ` · resets ${new Date(limit.resetsAt).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}` : ''}`;
+/** Warning past 80%, danger at the limit: the thresholds of the spend meters. */
+export const limitTone = (percent: number): Tone => (percent >= 100 ? 'danger' : percent >= 80 ? 'warning' : 'accent');
 
 export const STATE_GROUPS: Array<{ id: StateMeta['group']; label: string }> = [
   { id: 'attention', label: 'Blocked or failed' },

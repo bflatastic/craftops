@@ -188,6 +188,16 @@ export function Note({ children, tone = 'neutral', icon = 'info', quiet = false,
   );
 }
 
+/** A thin bar across the bottom of a row: how much of a limit is used. */
+export function Bar({ percent, tone }: { percent: number; tone: Tone }) {
+  const c = useColors();
+  return (
+    <View style={[styles.track, { backgroundColor: c.surfaceActive }]}>
+      <View style={[styles.bar, { width: `${Math.max(0, Math.min(percent, 100))}%`, backgroundColor: toneColor(c, tone) }]} />
+    </View>
+  );
+}
+
 /** Status as icon + label, never color alone. */
 export function StatusBadge({ state }: { state: TaskState }) {
   const c = useColors();
@@ -406,6 +416,8 @@ const styles = StyleSheet.create({
   shrink: { flexShrink: 1 },
   center: { textAlign: 'center' },
   tabular: { fontVariant: ['tabular-nums'] },
+  track: { flexBasis: '100%', height: space[2], borderRadius: radius.full, overflow: 'hidden' },
+  bar: { height: space[2], borderRadius: radius.full },
   sectionHeader: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: space[5], paddingHorizontal: space[6], paddingTop: space[8], paddingBottom: space[4] },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: space[5], rowGap: space[2], minHeight: layout.touchTarget, paddingHorizontal: space[6], paddingVertical: space[5], borderBottomWidth: StyleSheet.hairlineWidth },
   fieldValue: { flexGrow: 1, flexShrink: 1, textAlign: 'right' },

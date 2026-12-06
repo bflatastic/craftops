@@ -1,4 +1,5 @@
 import type {
+  AccountsPort,
   ActionResult,
   ActivityEvent,
   Actor,
@@ -35,6 +36,8 @@ export interface Ports {
   workspace: WorkspacePort;
   /** the screen of this computer, where there is one to lend to runs; the same object the adapters were given */
   screen?: ScreenPort;
+  /** the subscription sign-ins Claude runs on, where it runs on sign-ins; the same object its adapter was given */
+  accounts?: AccountsPort;
   /** set by `createDemoPorts`: the data its fakes serve, loaded into an empty database in demo mode */
   demoSeed?: DemoSeed;
 }
@@ -109,6 +112,8 @@ export interface Core {
   readRoadmap(repoId: string, actor: Actor): ActionResult;
 
   setupHealth(): Promise<SetupHealth>;
+  /** The sign-ins work runs on, for the HTTP layer to add to and remove from; null where there are none to manage. */
+  readonly accounts: AccountsPort | null;
   /** Already signature-verified and normalized. Deduplicates by delivery id; returns false for a duplicate. */
   ingestWebhook(event: GitHubEvent): boolean;
   /** Record an audit event from the HTTP layer (pairing, revocation, …). */

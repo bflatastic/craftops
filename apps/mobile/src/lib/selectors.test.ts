@@ -1,7 +1,7 @@
 import type { RealtimeState } from '@craftops/api-client';
 import { describe, expect, it } from 'vitest';
 
-import { activeWorkers, connectionAnnouncement, countNeedsYou, countUnread, eventMessage, filterTasks, groupCounts, isGroupFilter, mergeEvents, needsYou, notices, pickable, selectPhase, selectTasks } from './selectors';
+import { activeWorkers, connectionAnnouncement, countNeedsYou, countUnread, eventMessage, filterTasks, groupCounts, isGroupFilter, mergeEvents, needsYou, notices, pickable, selectAccounts, selectPhase, selectTasks } from './selectors';
 import { event, run, snapshot, task } from './test-data';
 
 const state = (over: Partial<RealtimeState> = {}): RealtimeState => ({ status: 'live', snapshot: snapshot(), syncedAt: 1, stale: false, error: null, ...over });
@@ -163,6 +163,15 @@ describe('mergeEvents', () => {
   it('keeps only the requested level', () => {
     const merged = mergeEvents([event(3, { level: 'error' }), event(2)], [event(1, { level: 'error' })], 'error');
     expect(merged.map((e) => e.seq)).toEqual([3, 1]);
+  });
+});
+
+describe('accounts', () => {
+  it('has none for a snapshot kept from before accounts existed', () => {
+    const kept = state({ snapshot: { ...snapshot(), accounts: undefined } as unknown as RealtimeState['snapshot'] });
+    expect(selectAccounts(kept)).toEqual([]);
+    // the same empty list every time, so nothing renders again for it
+    expect(selectAccounts(kept)).toBe(selectAccounts(state({ snapshot: null })));
   });
 });
 

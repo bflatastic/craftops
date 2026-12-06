@@ -1,7 +1,26 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { TASK_STATES } from '@craftops/contracts';
-import { STATE_META, themes, toCss, type ThemeColors } from './index';
+import { accountName, accountStatus, limitTone, limitUsed, planName, STATE_META, themes, toCss, type ThemeColors } from './index';
+
+describe('subscription accounts', () => {
+  it('words an account by the first thing that is true of it', () => {
+    const account = { state: 'ready', outUntil: null, active: false } as const;
+    expect(accountStatus({ ...account, state: 'signing_in', active: true })).toEqual({ label: 'Signing in', tone: 'info' });
+    expect(accountStatus({ ...account, state: 'signed_out', outUntil: '2026-12-07T10:00:00Z' })).toEqual({ label: 'Signed out', tone: 'warning' });
+    expect(accountStatus({ ...account, outUntil: '2026-12-07T10:00:00Z', active: true })).toMatchObject({ label: expect.stringMatching(/^Out until \d/), tone: 'warning' });
+    expect(accountStatus({ ...account, active: true })).toEqual({ label: 'In use', tone: 'success' });
+    expect(accountStatus(account)).toEqual({ label: 'Standing by', tone: 'neutral' });
+    expect([accountName({ id: 'default', email: null }), accountName({ id: 'account-1', email: null }), accountName({ id: 'default', email: 'a@example.com' })]).toEqual(['Claude Code on this computer', 'New account', 'a@example.com']);
+  });
+
+  it('shows a limit as a rounded share with its reset, colored like the spend meters', () => {
+    expect(limitUsed({ label: 'Week', percent: 71.6, resetsAt: null })).toBe('72%');
+    expect(limitUsed({ label: 'Week', percent: 5, resetsAt: '2026-12-12T03:00:00Z' })).toMatch(/^5% · resets \S+/);
+    expect(['max', 'max_20x', 'Claude Ultra'].map(planName)).toEqual(['Max', 'Max 20x', 'Claude Ultra']);
+    expect([0, 79.9, 80, 99.9, 100, 140].map(limitTone)).toEqual(['accent', 'accent', 'warning', 'warning', 'danger', 'danger']);
+  });
+});
 
 const luminance = (hex: string) => {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));

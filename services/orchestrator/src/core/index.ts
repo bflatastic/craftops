@@ -32,6 +32,8 @@ export class PolicyError extends Error {
 }
 
 const DEFAULT_TICK_MS = 2_000;
+/** How often every account's limits are read again. */
+const ACCOUNTS_EVERY_MS = 5 * 60_000;
 const SNAPSHOT_FINISHED_TASKS = 200;
 const SNAPSHOT_FINISHED_RUNS = 50;
 const SNAPSHOT_EVENTS = 100;
@@ -47,6 +49,7 @@ export function createCore(opts: CoreOptions): Core {
   migrate(db, 'core', MIGRATIONS);
   const store = createStore(db, now);
   const { github, workspace, adapters } = opts.ports;
+  const accounts = opts.ports.accounts ?? null;
   let stopped = false;
 
   /* ───── policy ───── */
@@ -356,12 +359,21 @@ export function createCore(opts: CoreOptions): Core {
   }
 
   /* ───── loop ───── */
+  let accountsRead = -Infinity;
+  accounts?.onChange(() => {
+    if (!stopped) store.batch(() => store.changed({ entity: 'accounts', data: accounts.list() }));
+  });
   let ticking: Promise<void> | null = null;
   let timer: NodeJS.Timeout | null = null;
   const tick = (): Promise<void> =>
     stopped
       ? Promise.resolve()
       : (ticking ??= (async () => {
+          if (accounts && now() - accountsRead >= ACCOUNTS_EVERY_MS) {
+            accountsRead = now();
+            // not waited for: work never depends on what the limits read
+            void accounts.refresh().catch(() => {});
+          }
           await reconciler.ifDue();
           takeUpMessages();
           await engine.watchDisk();
@@ -382,6 +394,7 @@ export function createCore(opts: CoreOptions): Core {
       return {
         seq, server: serverStatus(), repos: store.repos(), tasks: [...store.openTasks(), ...store.recentlyFinishedTasks(SNAPSHOT_FINISHED_TASKS)],
         runs: [...store.runningRuns(), ...store.recentRuns(SNAPSHOT_FINISHED_RUNS)], usage: usageSummary(store, policy(null), now()), recentEvents: store.events({ limit: SNAPSHOT_EVENTS }),
+        accounts: accounts?.list() ?? [],
       };
     },
     taskDetail(id) {
@@ -489,6 +502,7 @@ export function createCore(opts: CoreOptions): Core {
     },
 
     setupHealth,
+    accounts,
     ingestWebhook(event) {
       return store.write(() => {
         if (!store.recordDelivery(event.deliveryId)) return false;
@@ -527,6 +541,7 @@ export function createCore(opts: CoreOptions): Core {
       await ticking?.catch(() => {});
       await engine.stop();
       stopped = true;
+      accounts?.close();
       db.close();
     },
   };

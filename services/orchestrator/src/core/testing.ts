@@ -1,4 +1,4 @@
-import type { Actor, ScreenPort, Task } from '@craftops/contracts';
+import type { AccountsPort, Actor, ScreenPort, Task } from '@craftops/contracts';
 import { createFakeAdapter, createFakeGitHub, createFakeWorkspace } from '@craftops/test-fixtures';
 import type { FakeAdapter, FakeGitHub, FakeWorkspace, ItemInput } from '@craftops/test-fixtures';
 import { createCore } from './index';
@@ -28,6 +28,8 @@ export interface HarnessOptions {
   core?: Partial<CoreOptions>;
   /** a screen to lend to runs; none by default, like a server that has no screen */
   screen?: ScreenPort;
+  /** the sign-ins Claude runs on; none by default, like a server that runs on keys */
+  accounts?: AccountsPort;
 }
 export type Harness = ReturnType<typeof harness>;
 
@@ -41,7 +43,7 @@ export function harness(options: HarnessOptions = {}) {
   const codex: FakeAdapter = createFakeAdapter('codex', {}, workspace);
   const core = createCore({
     dbPath: options.dbPath ?? ':memory:', mode: 'live', version: '0.0.0-test', tickMs: 0, reconcileMs: 0, now: clock.now, startPaused: false,
-    ports: { github, adapters: { claude, codex }, workspace, ...(options.screen && { screen: options.screen }) }, ...options.core,
+    ports: { github, adapters: { claude, codex }, workspace, ...(options.screen && { screen: options.screen }), ...(options.accounts && { accounts: options.accounts }) }, ...options.core,
   });
 
   const tasks = () => core.snapshot().tasks;

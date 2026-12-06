@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { AgentRole, ChangedFile, FailureClass, Provider, Repo, Run, Task, TaskState, Usage } from './task';
 import { Severity } from './task';
 import type { Policy, PolicyIssue } from './policy';
+import type { AccountSignIn, AgentAccount } from './api';
 
 /* Ports between the trusted control plane (orchestrator) and everything else.
  * Implementations: packages/github, packages/agent-adapters, services/worker; fakes in packages/test-fixtures. */
@@ -229,6 +230,22 @@ export interface AgentAdapter {
   /** cheap credential/installation probe for the setup checklist; must not spend tokens */
   available(): Promise<{ ok: boolean; detail: string }>;
   run(req: AgentRunRequest, ctx: { signal: AbortSignal; onEvent(e: AgentEvent): void }): Promise<AgentRunResult>;
+}
+
+/** The subscription sign-ins a provider's work runs on, and what each has left. */
+export interface AccountsPort {
+  list(): AgentAccount[];
+  /** Reads every account's sign-in and limits again; spends no tokens. */
+  refresh(): Promise<void>;
+  /** Starts a sign-in in the server's browser, for `id` or for a new account; answers once the page to sign in on is known. Null: no such account. */
+  signIn(input: AccountSignIn): Promise<AgentAccount | null>;
+  /** The code the sign-in page shows when it was opened on another device. False: that account is not signing in. */
+  submitCode(id: string, code: string): boolean;
+  /** Signs a registered account out and forgets it. False: no such account, or the computer's own. */
+  remove(id: string): Promise<boolean>;
+  /** `listener` runs whenever `list()` answers differently. */
+  onChange(listener: () => void): void;
+  close(): void;
 }
 
 /* ───────────── screen control ───────────── */

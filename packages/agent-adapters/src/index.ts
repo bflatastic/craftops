@@ -1,5 +1,7 @@
 export { createClaudeAdapter } from './claude';
 export type { ClaudeAdapterOptions, ClaudeQuery } from './claude';
+export { createClaudeAccounts } from './claude-accounts';
+export type { AccountCheck, AccountsCli, ClaudeAccounts, ClaudeAccountsOptions, SignIn } from './claude-accounts';
 export { CODEX_FALLBACK_PRICE, CODEX_PRICES, createCodexAdapter, parseCodexPrices } from './codex';
 export type { CodexAdapterOptions, CodexClient, CodexThread, ModelPrice } from './codex';
 export { createScreenDriver } from './screen';

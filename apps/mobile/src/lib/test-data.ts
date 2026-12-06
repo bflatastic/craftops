@@ -88,5 +88,6 @@ export const snapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
   runs: [run()],
   usage: { todayUsd: 1.5, monthUsd: 20, dailyLimitUsd: 10, monthlyLimitUsd: 200, estimated: false },
   recentEvents: [event(7)],
+  accounts: [],
   ...over,
 });
