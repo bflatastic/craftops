@@ -180,6 +180,8 @@ export interface AgentRunRequest {
   resumeSession: string | null;
   /** folders outside the workspace the agent may read (files an operator attached); never writable */
   readDirs?: string[];
+  /** the rules let this run see and use the screen of the computer the server runs on */
+  screen?: boolean;
 }
 
 export type AgentEvent =
@@ -204,6 +206,32 @@ export interface AgentAdapter {
   /** cheap credential/installation probe for the setup checklist; must not spend tokens */
   available(): Promise<{ ok: boolean; detail: string }>;
   run(req: AgentRunRequest, ctx: { signal: AbortSignal; onEvent(e: AgentEvent): void }): Promise<AgentRunResult>;
+}
+
+/* ───────────── screen control ───────────── */
+
+const point = { x: z.number(), y: z.number() };
+/** One thing an agent does with the screen; each is offered to it as a tool named after `action`. Points are pixels of the latest screenshot. */
+export const ScreenAction = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('screenshot') }).describe('See the screen.'),
+  z.object({ action: z.literal('click'), ...point, button: z.enum(['left', 'right', 'middle']).optional(), count: z.number().int().min(1).max(3).optional() }).describe('Click at a point of the latest screenshot. `count` 2 is a double click.'),
+  z.object({ action: z.literal('drag'), ...point, toX: z.number(), toY: z.number() }).describe('Press the left button at one point, move to another and let go.'),
+  z.object({ action: z.literal('scroll'), ...point, amount: z.number().int() }).describe('Turn the mouse wheel at a point. A positive amount scrolls down.'),
+  z.object({ action: z.literal('type'), text: z.string().max(4000) }).describe('Type text into the program in front.'),
+  z.object({ action: z.literal('key'), keys: z.string().max(40) }).describe('Press a key or a combination, for example "enter", "ctrl+s" or "alt+f4".'),
+  z.object({ action: z.literal('open'), target: z.string().max(500) }).describe('Open a file of the workspace with its program, a program by its name, or a http://localhost address.'),
+]);
+export type ScreenAction = z.infer<typeof ScreenAction>;
+
+/** The screen, mouse and keyboard of the computer the server runs on, lent to one run at a time. */
+export interface ScreenPort {
+  available(): { ok: boolean; detail: string };
+  /** Does one thing for a run, taking the screen first and waiting while another run has it. Throws with a reason the agent can read. `image` is a PNG in base64. */
+  act(runId: string, action: ScreenAction, ctx: { cwd: string; signal: AbortSignal }): Promise<{ text: string; image?: string }>;
+  /** The run is over: the next one may have the screen. */
+  release(runId: string): void;
+  /** The person at the computer took control back from this run. Returns how to stop listening. */
+  onTakenBack(listener: (runId: string) => void): () => void;
 }
 
 /* ───────────── workspaces + deterministic validation ───────────── */

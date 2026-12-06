@@ -1,4 +1,4 @@
-import type { Actor, Task } from '@craftops/contracts';
+import type { Actor, ScreenPort, Task } from '@craftops/contracts';
 import { createFakeAdapter, createFakeGitHub, createFakeWorkspace } from '@craftops/test-fixtures';
 import type { FakeAdapter, FakeGitHub, FakeWorkspace, ItemInput } from '@craftops/test-fixtures';
 import { createCore } from './index';
@@ -26,6 +26,8 @@ export interface HarnessOptions {
   /** reuse the outside world of an earlier core (restart tests) */
   world?: { github: FakeGitHub; workspace: FakeWorkspace; clock: Clock };
   core?: Partial<CoreOptions>;
+  /** a screen to lend to runs; none by default, like a server that has no screen */
+  screen?: ScreenPort;
 }
 export type Harness = ReturnType<typeof harness>;
 
@@ -39,7 +41,7 @@ export function harness(options: HarnessOptions = {}) {
   const codex: FakeAdapter = createFakeAdapter('codex', {}, workspace);
   const core = createCore({
     dbPath: options.dbPath ?? ':memory:', mode: 'live', version: '0.0.0-test', tickMs: 0, reconcileMs: 0, now: clock.now, startPaused: false,
-    ports: { github, adapters: { claude, codex }, workspace }, ...options.core,
+    ports: { github, adapters: { claude, codex }, workspace, ...(options.screen && { screen: options.screen }) }, ...options.core,
   });
 
   const tasks = () => core.snapshot().tasks;

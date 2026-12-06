@@ -24,7 +24,7 @@ CraftOps is one long-running service (the **orchestrator**) plus thin clients. T
 | `packages/scheduler` | `planDispatch` — pure, deterministic dispatch planning. No LLM. | control plane |
 | `packages/policy` | Policy YAML parse/merge, eligibility, **publication gate** | control plane |
 | `packages/github` | `GitHubPort` over the `gh` sign-in or a dedicated GitHub App; webhook verify + normalize | control plane (holds credentials) |
-| `packages/agent-adapters` | `AgentAdapter` for Claude and Codex | boundary — runs untrusted-input models |
+| `packages/agent-adapters` | `AgentAdapter` for Claude and Codex; `ScreenPort`, the screen of the server's computer lent to one run at a time (`screen.ts`, with a small Windows helper it compiles as it starts) | boundary — runs untrusted-input models |
 | `services/worker` | `WorkspacePort`: per-task worktrees, validation runner, redaction | boundary — touches untrusted code |
 | `services/orchestrator` | Core + HTTP. The only writer of durable state. | control plane |
 | `packages/test-fixtures` | Fake ports + demo seed. Powers demo mode and tests. | — |

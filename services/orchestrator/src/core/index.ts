@@ -82,6 +82,20 @@ export function createCore(opts: CoreOptions): Core {
   });
   const reconciler = createReconciler(ctx, engine);
 
+  /** Stops the task's run and parks the task until someone resumes it. */
+  const pauseTask = (task: Task, detail: string, input: { actor?: Actor; reason: string }) => {
+    engine.cancelRuns(detail, (run) => run.taskId === task.id);
+    store.transition(task.id, 'paused', input);
+  };
+  // Esc, or the mouse in the corner: the person at the computer wants the screen, so the task that had it waits for them
+  const stopListening = opts.ports.screen?.onTakenBack((runId) =>
+    store.write(() => {
+      const run = store.runningRuns().find((r) => r.id === runId);
+      const task = run && store.task(run.taskId);
+      if (task && canTransition(task.state, 'paused')) pauseTask(task, 'The screen was taken back', { reason: 'You took the screen back. Resume the task when it may use the screen again.' });
+    }),
+  );
+
   const serverStatus = (): ServerStatus => {
     const { concurrency } = policy(null);
     // a cancelled run whose worker is still exiting keeps its slot
@@ -169,8 +183,7 @@ export function createCore(opts: CoreOptions): Core {
         return null;
       case 'pause':
         if (!canTransition(task.state, 'paused')) return already;
-        cancelRun('Paused by an operator');
-        store.transition(task.id, 'paused', { actor, reason: `Paused by ${actor.id}` });
+        pauseTask(task, 'Paused by an operator', { actor, reason: `Paused by ${actor.id}` });
         return null;
       case 'resume':
         if (task.state !== 'paused') return 'Task is not paused';
@@ -480,6 +493,7 @@ export function createCore(opts: CoreOptions): Core {
     async stop() {
       if (stopped) return;
       if (timer) clearInterval(timer);
+      stopListening?.();
       await ticking?.catch(() => {});
       await engine.stop();
       stopped = true;

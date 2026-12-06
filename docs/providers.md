@@ -109,6 +109,10 @@ and that provider's key). GitHub tokens and every other secret of the service st
 | Review (read-only) | `Read`, `Grep`, `Glob` inside the workspace | Read-only sandbox, no network, no web search |
 | Implement | Adds `Edit`, `Write`, `Bash`, each call checked by `checkToolUse` | Workspace-write sandbox, no network, no web search |
 
+With the `screen.control` rule on, a Claude run that has a workspace also gets the screen tools (`mcp__screen__*`), served
+by the orchestrator itself and checked action by action ([security.md](security.md#screen-control-optional-off-by-default)).
+Codex runs do not get them: the Codex SDK takes no tools from the process that starts it.
+
 Configuration from the checkout is not loaded: no `CLAUDE.md`, settings, hooks, plugins or MCP servers for Claude;
 no `AGENTS.md` for Codex. The orchestrator's instructions are the only system prompt.
 
