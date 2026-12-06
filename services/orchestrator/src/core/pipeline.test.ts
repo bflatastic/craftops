@@ -6,6 +6,8 @@ import { createFakeGitHub, createFakeWorkspace, workItemNumberOf } from '@crafto
 import { REPO, USER, gate, harness } from './testing';
 
 const VALIDATION = 'validation:\n  commands:\n    - { name: test, run: npm test }\n';
+/** the body of the review comment as it was last written */
+const lastComment = (h: ReturnType<typeof harness>) => (h.github.publications().findLast((c) => c.method === 'upsertComment')!.args[2] as { body: string }).body;
 const changes = (title: string): ReviewOutput => ({
   verdict: 'request_changes', summary: 'Not ready yet.',
   findings: [{ severity: 'major', file: 'src/issue-1/change-1.ts', line: 3, title, rationale: 'It breaks on empty input.', suggestion: 'Handle the empty case.' }],
@@ -366,7 +368,7 @@ describe('merging a reviewed pull request by itself (publishing.autoMergeReviewe
 });
 
 describe('community pull requests', () => {
-  it('acting as a person, tells its own pull requests by their branch, not by the login they share', async () => {
+  it('acting as a person, tells its own pull requests by their branch, and does not call that person’s hand-made one someone else’s', async () => {
     let time = Date.UTC(2026, 0, 15, 12);
     const clock = { now: () => time, advance: (ms: number) => void (time += ms) };
     const github = createFakeGitHub({ now: clock.now, repos: [{ owner: 'acme', name: 'app' }], botLogin: 'ada', personal: true });
@@ -376,7 +378,8 @@ describe('community pull requests', () => {
     const own = h.pr('CraftOps fix', { author: 'ada', pr: { headRef: `${DEFAULT_POLICY.branches.botPrefix}issue-9-fix` } });
     await h.settle();
 
-    expect(h.task(handMade.number, 'pr_review')).toMatchObject({ contributorOwned: true });
+    // reviewed like any pull request, and shown as theirs
+    expect(h.task(handMade.number, 'pr_review')).toMatchObject({ contributorOwned: false });
     expect(h.tasks().some((task) => task.number === own.number)).toBe(false);
     await h.core.stop();
   });
@@ -576,7 +579,6 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
   const asks = { output: { ...changes('Off by one'), summary: 'Thanks @mika, one thing.' } };
   const approves = { output: { verdict: 'approve', summary: 'Thanks @mika, this works now.', findings: [] } };
   const transitions = (h: ReturnType<typeof harness>, number: number) => h.detail(number, 'pr_review').timeline.filter((e) => e.type === 'task.transition').map((e) => e.data.to);
-  const lastComment = (h: ReturnType<typeof harness>) => (h.github.publications().findLast((c) => c.method === 'upsertComment')!.args[2] as { body: string }).body;
 
   it('fixes what the review found, has the fix reviewed, pushes it on top of their commit and says so; then fixes CI on its own commit', async () => {
     const h = harness();
@@ -643,7 +645,8 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     await h.settle();
 
     const task = h.task(pr.number, 'pr_review');
-    expect(task).toMatchObject({ state: 'waiting_ci', revision: 1 });
+    // bringing an approved pull request up to date costs none of the fixes
+    expect(task).toMatchObject({ state: 'waiting_ci', revision: 0 });
     expect(h.workspace.merges).toEqual([{ taskId: task.id, baseRef: 'main' }]);
     expect(h.claude.calls[0]!.prompt).toMatch(/left with conflict markers[\s\S]*base branch: main\nsrc\/rulers\.ts/);
     // the first review was told about the conflict; the review of the fix is not, and nobody is asked to rebase
@@ -798,6 +801,188 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     // pushed to the fork, after asking about the branch there
     expect(h.workspace.pushes).toEqual([{ taskId: task.id, branch: 'patch-1', sha: task.headSha, remoteUrl: 'https://github.invalid/mika/app.git', onto: theirs }]);
     expect(h.github.calls.filter((c) => c.method === 'isBranchProtected').map((c) => c.args)).toContainEqual([{ owner: 'mika', name: 'app' }, 'patch-1']);
+    await h.core.stop();
+  });
+});
+
+describe('a waiting pull request that starts to conflict with its base branch', () => {
+  const AFTER_A_WHILE = 5 * 60_000;
+  /** our own pull request, open and waiting for CI */
+  async function published(h: ReturnType<typeof harness>) {
+    await h.enable();
+    const issue = h.issue('Add a tooltip');
+    await h.settle();
+    const task = h.task(issue);
+    expect(task.state).toBe('waiting_ci');
+    return { issue, task, pr: () => h.github.item(REPO, task.prNumber!).pr! };
+  }
+
+  it('merges the base into its own pull request, has the implementer resolve the conflicts, and pushes that as a new commit', async () => {
+    const h = harness();
+    const { issue, task: first, pr } = await published(h);
+    const agentRuns = h.claude.calls.length;
+
+    // GitHub has not worked it out yet: nothing happens
+    pr().mergeable = null;
+    h.clock.advance(AFTER_A_WHILE);
+    await h.settle();
+    expect(h.task(issue)).toMatchObject({ headSha: first.headSha, revision: 0 });
+
+    // the base branch moved on and the two no longer merge
+    pr().mergeable = false;
+    h.workspace.conflicts = ['src/tooltip.ts'];
+    h.clock.advance(AFTER_A_WHILE);
+    await h.settle();
+    const task = h.task(issue);
+    // the base branch moving on is not the work's fault: it costs no revision
+    expect(task).toMatchObject({ state: 'waiting_ci', revision: 0, prNumber: first.prNumber });
+    expect(task.headSha).not.toBe(first.headSha);
+    expect(h.workspace.merges).toEqual([{ taskId: task.id, baseRef: 'main' }]);
+    expect(h.claude.calls).toHaveLength(agentRuns + 1);
+    expect(h.claude.calls.at(-1)!.prompt).toMatch(/This is a revision[\s\S]*left with conflict markers[\s\S]*base branch: main\nsrc\/tooltip\.ts/);
+    expect(h.detail(issue).timeline.some((e) => e.data.reason === `Pull request #${first.prNumber} conflicts with main — merging main into it`)).toBe(true);
+    // a new commit on top of what was there: a plain push to the same pull request, never a forced one
+    expect(h.workspace.pushes.at(-1)).toEqual(expect.objectContaining({ branch: task.branch, sha: task.headSha }));
+    expect(h.workspace.pushes.at(-1)).not.toHaveProperty('onto');
+    expect(pr().headSha).toBe(task.headSha);
+    expect(h.eventTypes()).toContain('publication.updated');
+    await h.core.stop();
+  });
+
+  it('tries also when the revisions are used up, and leaves its own pull request to a person when the agent cannot bring it up to date', async () => {
+    const h = harness();
+    h.policy('review:\n  maxRevisions: 0\n');
+    const { issue, task, pr } = await published(h);
+    h.claude.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitType: 'fix', testsChanged: false, needsHuman: 'main rewrote the tooltip module since', reply: null } };
+    pr().mergeable = false;
+    h.workspace.conflicts = ['src/tooltip.ts'];
+    h.clock.advance(AFTER_A_WHILE);
+    await h.settle();
+    expect(h.workspace.merges).toEqual([{ taskId: task.id, baseRef: 'main' }]);
+    expect(h.claude.calls.at(-1)!.prompt).toContain('do not guess: set "needsHuman"');
+    expect(h.task(issue)).toMatchObject({
+      state: 'blocked', headSha: task.headSha, revision: 0,
+      stateReason: `Not merged by CraftOps: pull request #${task.prNumber} conflicts with main and could not be brought up to date (main rewrote the tooltip module since). Merge it yourself.`,
+    });
+    expect(pr().headSha).toBe(task.headSha);
+    await h.core.stop();
+  });
+
+  it('stops bringing a pull request up to date that keeps conflicting, and leaves it to a person', async () => {
+    const h = harness();
+    const { issue, task, pr } = await published(h);
+    // GitHub keeps saying that it conflicts, whatever is pushed
+    pr().mergeable = false;
+    for (let i = 0; i < 20 && h.task(issue).state !== 'blocked'; i++) {
+      h.clock.advance(AFTER_A_WHILE);
+      await h.settle();
+    }
+    expect(h.workspace.merges).toHaveLength(5);
+    expect(h.task(issue)).toMatchObject({ state: 'blocked', revision: 0, stateReason: `Not merged by CraftOps: pull request #${task.prNumber} conflicts with main again, after it was brought up to date 5 times. Merge it yourself.` });
+    await h.core.stop();
+  });
+
+  it('takes a merge GitHub refuses for a conflict as its cue: the pull request is brought up to date at once, then merged', async () => {
+    const h = harness();
+    h.policy(`${VALIDATION}publishing:\n  autoMerge: true\n`);
+    const { issue, task: first, pr } = await published(h);
+    h.github.intercept.mergePullRequest = (phase) => {
+      if (phase === 'before' && pr().mergeable === false) throw Object.assign(new Error('Pull Request has merge conflicts'), { status: 405 });
+    };
+    pr().mergeable = false;
+    h.workspace.conflicts = ['src/tooltip.ts'];
+    h.github.setChecks(REPO, first.headSha!, [{ name: 'build' }]);
+    await h.settle();
+    await h.round();
+    await h.settle();
+
+    // no five minutes went by: the refusal itself started it
+    const task = h.task(issue);
+    expect(task).toMatchObject({ state: 'waiting_ci', revision: 0 });
+    expect(task.headSha).not.toBe(first.headSha);
+    expect(h.workspace.merges).toEqual([{ taskId: task.id, baseRef: 'main' }]);
+
+    pr().mergeable = true;
+    h.github.setChecks(REPO, task.headSha!, [{ name: 'build' }]);
+    await h.settle();
+    await h.round();
+    expect(h.task(issue).state).toBe('completed');
+    expect(h.github.item(REPO, task.prNumber!).merged).toBe(true);
+    await h.core.stop();
+  });
+
+  it('reviews someone else’s pull request again and asks its author to rebase, once per commit', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy('publishing:\n  postReviewComments: true\n');
+    const pr = h.pr('Fix ruler labels');
+    await h.settle();
+    expect(h.task(pr.number, 'pr_review').state).toBe('ready_for_merge');
+    expect(lastComment(h)).not.toContain('**Conflicts:**');
+
+    h.github.item(REPO, pr.number).pr!.mergeable = false;
+    h.clock.advance(AFTER_A_WHILE);
+    await h.settle();
+    expect(h.codex.calls).toHaveLength(2);
+    expect(h.codex.calls[1]!.prompt).toContain('conflicts with its base branch "main"');
+    expect(lastComment(h)).toContain('**Conflicts:** this branch conflicts with `main`. Could you rebase it onto `main`, or merge `main` into it?');
+    // their branch is not written to, and the same commit is not looked at a third time
+    expect(h.workspace.pushes).toEqual([]);
+    h.clock.advance(AFTER_A_WHILE);
+    await h.settle();
+    expect(h.codex.calls).toHaveLength(2);
+    await h.core.stop();
+  });
+  it('resolves the conflict on an approved pull request itself without the fixing switch, when its code may run here', async () => {
+    const h = harness();
+    await h.enable();
+    // publishing.fixReviewedPrs stays off: what a review asks for is left to the author, a conflict is not
+    h.policy(`${VALIDATION}  runContributorCode: host\npublishing:\n  postReviewComments: true\n`);
+    h.claude.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitType: 'fix', testsChanged: false, needsHuman: null, reply: null } };
+    h.workspace.conflicts = ['src/rulers.ts'];
+    const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
+    const theirs = pr.pr!.headSha;
+    await h.settle();
+    expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'ready_for_merge', headSha: theirs });
+
+    h.github.item(REPO, pr.number).pr!.mergeable = false;
+    h.clock.advance(AFTER_A_WHILE);
+    await h.settle();
+    const task = h.task(pr.number, 'pr_review');
+    expect(task.headSha).not.toBe(theirs);
+    expect(h.workspace.merges).toEqual([{ taskId: task.id, baseRef: 'main' }]);
+    expect(h.claude.calls.at(-1)!.prompt).toMatch(/left with conflict markers[\s\S]*base branch: main\nsrc\/rulers\.ts/);
+    // on top of their commit, never over it
+    expect(h.workspace.pushes).toEqual([expect.objectContaining({ branch: 'fix-rulers', sha: task.headSha, onto: theirs })]);
+    expect(lastComment(h)).toContain('**What I pushed to your branch**');
+    expect(lastComment(h)).not.toContain('**Conflicts:**');
+    await h.core.stop();
+  });
+});
+
+describe('an approved pull request that cannot be brought up to date', () => {
+  it('is left for a person to merge, like any other pull request that is not merged here', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy(`${VALIDATION}  runContributorCode: host\npublishing:\n  postReviewComments: true\n  autoMergeReviewedPrs: true\n`);
+    h.claude.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitType: 'fix', testsChanged: false, needsHuman: 'The branch is two rewrites of the rulers behind main', reply: null } };
+    h.workspace.conflicts = ['src/rulers.ts'];
+    h.github.intercept.mergePullRequest = (phase) => {
+      if (phase === 'before') throw Object.assign(new Error('Pull Request has merge conflicts'), { status: 405 });
+    };
+    const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers', mergeable: false } });
+    await h.settle();
+    await h.round();
+
+    const { task, messages } = h.detail(pr.number, 'pr_review');
+    expect(task).toMatchObject({ state: 'ready_for_merge', headSha: pr.pr!.headSha, stateReason: 'Not merged by CraftOps: GitHub refused (Pull Request has merge conflicts). Merge it yourself.' });
+    // the agent tried once, said why it stopped, and their branch was not written to
+    expect(h.claude.calls).toHaveLength(1);
+    expect(messages.map((m) => m.text)).toContain('The branch is two rewrites of the rulers behind main');
+    expect(h.workspace.pushes).toEqual([]);
+    expect(lastComment(h)).toContain('**Conflicts:** this branch conflicts with `main`');
+    await h.round();
+    expect(h.github.calls.filter((c) => c.method === 'mergePullRequest')).toHaveLength(1);
     await h.core.stop();
   });
 });

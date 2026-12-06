@@ -203,7 +203,9 @@ function Logs({ taskId, initial }: { taskId: string; initial: readonly string[] 
       buffer = [];
       setLog((prev) => ({ lines: [...prev.lines, ...batch].slice(-LOG_CAP), longest: longest(batch, prev.longest) }));
     };
-    const unsubscribe = realtime.subscribeLogs(taskId, (incoming) => {
+    const unsubscribe = realtime.subscribeLogs(taskId, (incoming, replay) => {
+      // what the run logged before this tab opened came with the task (`initial`)
+      if (replay) return;
       buffer.push(...incoming);
       unannounced += incoming.length;
       frame ||= requestAnimationFrame(flush);

@@ -343,6 +343,8 @@ export interface PublicationRequest {
   branchProtected: boolean;
   /** for a push to the branch of someone else's pull request: whether it lives in a fork, and whether CraftOps is allowed to push to it */
   theirBranch?: { fork: boolean; writable: boolean };
+  /** for that push: the commits only bring a pull request the review approved up to date with its base branch. That needs no `publishing.fixReviewedPrs`. */
+  upToDate?: boolean;
   task: Task;
   changedFiles: string[];
   /** required validation results for task.headSha */

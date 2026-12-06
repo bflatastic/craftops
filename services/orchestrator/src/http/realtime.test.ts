@@ -172,6 +172,15 @@ describe('realtime messages', () => {
     await sleep(250);
     expect([a.queue, b.queue, c.queue]).toEqual([[], [], []]);
   });
+  it('sends what a working run has logged so far to a socket that starts to follow its task, then only what is new', async () => {
+    const { authed, core, pairAs } = await start();
+    const socket = await authed(pairAs('viewer').token);
+    core.emitLog('t1', 'run1', ['line 1', 'line 2']);
+    await socket.send({ type: 'subscribe_logs', taskId: 't1' });
+    expect(await socket.next()).toEqual({ type: 'log', taskId: 't1', runId: 'run1', lines: ['line 1', 'line 2'], replay: true });
+    core.emitLog('t1', 'run1', ['line 3']);
+    expect(await socket.next()).toEqual({ type: 'log', taskId: 't1', runId: 'run1', lines: ['line 3'] });
+  });
 
   it('answers bad frames with an error and keeps the socket open', async () => {
     const { authed, pairAs } = await start();

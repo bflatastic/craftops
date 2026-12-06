@@ -1,9 +1,9 @@
 import { accepted } from '@craftops/api-client';
-import { CHAT_IMAGE, CHAT_LIMITS, chatFilesProblem, splitChat, type ChatAttachment, type ChatMessage, type Task, type TaskDetail } from '@craftops/contracts';
+import { CHAT_IMAGE, CHAT_LIMITS, chatFilesProblem, runSteps, splitChat, toolLabel, type ChatAttachment, type ChatMessage, type Run, type Task, type TaskDetail } from '@craftops/contracts';
 import { ArrowUp, FileText, Loader, Paperclip, X, Zap } from 'lucide-react';
-import { memo, useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { useSession } from '../app/session';
-import { useAction, useGate, useQuery, useRunningRun } from '../app/store';
+import { useAction, useGate, useQuery, useRunLog, useRunningRun } from '../app/store';
 import { formatBytes } from '../lib/format';
 import { ROLE_LABEL } from '../lib/tasks';
 import { ActionError, Button, cn, IconButton, RelativeTime, toast } from '../ui';
@@ -94,6 +94,61 @@ const Message = memo(function Message({ message, reading }: { message: ChatMessa
     </li>
   );
 });
+
+/* ───────────── the run at work ───────────── */
+
+const NO_LINES: readonly string[] = [];
+/** how much of a validation's output the chat shows; the Logs tab has the rest */
+const OUTPUT_LINES = 30;
+
+/** One thing a working agent did: a tool it used (`tool` names it, `text` says on what), or something it said. */
+const Step = memo(function Step({ tool, text }: { tool: string | null; text: string }) {
+  if (tool === null) return <li className="whitespace-pre-wrap break-words leading-relaxed">{text}</li>;
+  return (
+    <li className="flex min-w-0 items-baseline gap-2 text-sm text-muted">
+      <span aria-hidden className="size-1.5 shrink-0 -translate-y-px rounded-full bg-current opacity-60" />
+      <span className="shrink-0 font-medium">{toolLabel(tool)}</span>
+      <span className="min-w-0 truncate font-mono" title={text}>
+        {text}
+      </span>
+    </li>
+  );
+});
+
+/** The run that is working, as it happens: what the agent says and every tool it uses, the way a coding agent shows its own work. */
+function Working({ run }: { run: Run }) {
+  const log = useRunLog(run.taskId);
+  const lines = log?.runId === run.id ? log.lines : NO_LINES;
+  // a validation run prints what the repository's own commands print: shown as it is
+  const output = run.role === 'validate';
+  const steps = useMemo(() => (output ? [] : runSteps(lines)), [output, lines]);
+  return (
+    <section aria-label={`${ROLE_LABEL[run.role]} agent at work`} className="flex flex-col gap-2">
+      {!!lines.length && (
+        <span className="text-sm text-muted">
+          {ROLE_LABEL[run.role]} · {run.provider} · working now
+        </span>
+      )}
+      {output
+        ? !!lines.length && <pre className="max-h-64 overflow-auto rounded-md bg-raised px-3 py-2 font-mono text-sm">{lines.slice(-OUTPUT_LINES).join('\n')}</pre>
+        : !!steps.length && (
+            <ol className="flex flex-col gap-2">
+              {steps.map((step, i) => (
+                // steps are only ever added at the end, so the position is the identity
+                <Step key={i} tool={step.kind === 'tool' ? step.name : null} text={step.kind === 'tool' ? step.summary : step.text} />
+              ))}
+            </ol>
+          )}
+      <p role="status" className="flex items-center gap-2 text-muted">
+        <Loader size={14} aria-hidden className="shrink-0 animate-spin" />
+        <span className="min-w-0 truncate">
+          {/* the last step says what it is doing; without steps the run's own last activity does */}
+          {ROLE_LABEL[run.role]} agent is working{!lines.length && run.lastActivity ? ` — ${run.lastActivity}` : '…'}
+        </span>
+      </p>
+    </section>
+  );
+}
 
 /* ───────────── composer ───────────── */
 
@@ -242,14 +297,7 @@ export function TaskChat({ task, detail }: { task: Task; detail: TaskDetail }) {
               ))}
             </ul>
           )}
-          {running && (
-            <p role="status" className="flex items-center gap-2 text-muted">
-              <Loader size={14} aria-hidden className="shrink-0 animate-spin" />
-              <span className="min-w-0 truncate">
-                {ROLE_LABEL[running.role]} agent is working{running.lastActivity ? ` — ${running.lastActivity}` : '…'}
-              </span>
-            </p>
-          )}
+          {running && <Working run={running} />}
         </div>
       </div>
       {!!waiting.length && <Queue task={task} messages={waiting} working={!!running} disabledReason={gate} />}

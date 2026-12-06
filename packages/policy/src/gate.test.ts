@@ -160,6 +160,10 @@ describe('checkPublication: pushing a fix onto someone else’s pull request', (
 
   it('allows it with both rules on, a writable branch, validation and an approving review of that commit', () => expect(checkPublication(fix())).toEqual({ allowed: true, reasons: [] }));
   it('needs the rule for fixing', () => expectDenied(fix({ policy: Policy.parse({ validation: { runContributorCode: 'host' } }) }), /publishing\.fixReviewedPrs/));
+  it('needs no rule for fixing when the commits only bring an approved pull request up to date, but still the one for running its code', () => {
+    expect(checkPublication(fix({ upToDate: true, policy: Policy.parse({ validation: { runContributorCode: 'host' } }) }))).toEqual({ allowed: true, reasons: [] });
+    expectDenied(fix({ upToDate: true, policy: Policy.parse({}) }), /runContributorCode is not "host"/);
+  });
   it('needs the rule for running their code here', () => expectDenied(fix({ policy: Policy.parse({ publishing: { fixReviewedPrs: true }, validation: { runContributorCode: 'container_only' } }) }), /runContributorCode is not "host"/));
   it('denies a branch it may not write to', () => {
     expectDenied(fix({ theirBranch: { fork: true, writable: false } }), /cannot be written to/);

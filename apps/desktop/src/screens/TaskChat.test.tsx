@@ -68,4 +68,21 @@ describe('task chat', () => {
     expect(screen.getByText('This task is completed and takes no more messages.')).toBeTruthy();
     expect(screen.queryByRole('textbox')).toBeNull();
   });
+  it('shows what the working agent says and does as it happens, and only for the run that is working', async () => {
+    const task = makeTask({ id: 't2', state: 'implementing' });
+    h.render(<TaskChat task={task} detail={makeDetail(task)} />);
+    const work = screen.getByRole('region', { name: 'Implement agent at work' });
+    expect(within(work).queryByRole('list')).toBeNull();
+
+    // on subscribing the server sends what the run logged so far, then what is new
+    h.log('t2', 'run1', ['I will start with the zoom handler.', '[Read] src/zoom.ts'], true);
+    await waitFor(() => expect(within(work).getAllByRole('listitem')).toHaveLength(2));
+    h.log('t2', 'run1', ['[Bash] pnpm test', 'Two tests fail.', 'Fixing the rounding.']);
+    await waitFor(() => expect(within(work).getAllByRole('listitem').map((step) => step.textContent)).toEqual(['I will start with the zoom handler.', 'Readsrc/zoom.ts', 'Runpnpm test', 'Two tests fail.\nFixing the rounding.']));
+    expect(within(work).getByText('Implement · claude · working now')).toBeTruthy();
+
+    // lines of another run are not this run's work
+    h.log('t2', 'run-old', ['left over'], true);
+    await waitFor(() => expect(within(work).queryByRole('list')).toBeNull());
+  });
 });

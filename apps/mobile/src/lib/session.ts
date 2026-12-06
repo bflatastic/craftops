@@ -1,8 +1,8 @@
-import { ApiRequestError, createClient, type CraftOpsClient, type RealtimeState } from '@craftops/api-client';
+import { ApiRequestError, createClient, type CraftOpsClient, type RealtimeState, type RunLog } from '@craftops/api-client';
 import { Device, type PairResponse } from '@craftops/contracts';
 import * as SecureStore from 'expo-secure-store';
 import Storage from 'expo-sqlite/kv-store';
-import { useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 
 import { announce } from './announce';
@@ -201,4 +201,12 @@ export const usePushRegistered = () => useSyncExternalStore(store.subscribe, () 
 export function useRealtime<T>(select: (state: RealtimeState) => T): T {
   const { realtime } = getActive().client;
   return useSyncExternalStore(realtime.subscribe, () => select(realtime.getState()));
+}
+
+/** What the run working on a task has logged so far, followed live while the caller is mounted. */
+export function useRunLog(taskId: string): RunLog | undefined {
+  const { realtime } = getActive().client;
+  // one function per task: a new one on every render would unsubscribe and subscribe again each time
+  const subscribe = useCallback((onChange: () => void) => realtime.subscribeLogs(taskId, onChange), [realtime, taskId]);
+  return useSyncExternalStore(subscribe, () => realtime.runLog(taskId));
 }

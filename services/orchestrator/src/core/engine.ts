@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { AI_ROLES, ROLE_OUTPUT, ZERO_USAGE, addUsage, awaitsStart, canTransition, taskRef } from '@craftops/contracts';
+import { AI_ROLES, ROLE_OUTPUT, ZERO_USAGE, addUsage, awaitsStart, canTransition, taskRef, toolLogLine } from '@craftops/contracts';
 import type { AgentRole, AgentRunRequest, AgentRunResult, FailureClass, Policy, RuleFile, Run, SchedulerDecision, SchedulerInput, Task, TaskKind, Usage } from '@craftops/contracts';
 import { backoffMs, planDispatch, scopesOverlap } from '@craftops/scheduler';
 import { redactSecrets } from '@craftops/worker';
@@ -95,7 +95,7 @@ export function createEngine(ctx: Ctx) {
   /** tasks whose stateReason is a scheduler explanation, cleared when they start */
   const explained = new Set<string>();
   const inflight = new Set<Promise<unknown>>();
-  const tails = new Map<string, { lines: string[]; savedAt: number }>();
+  const tails = new Map<string, { runId: string; lines: string[]; savedAt: number }>();
   const logListeners = new Set<(taskId: string, runId: string, lines: string[]) => void>();
   const secrets = (ctx.opts.secrets ?? []).filter((secret) => secret.length >= 8);
   let heartbeat: NodeJS.Timeout | null = null;
@@ -123,7 +123,8 @@ export function createEngine(ctx: Ctx) {
   function log(run: Run, line: string): void {
     if (stopped) return;
     const clean = redactSecrets(line, secrets);
-    const tail = tails.get(run.taskId) ?? { lines: [], savedAt: ctx.now() };
+    const kept = tails.get(run.taskId);
+    const tail = kept?.runId === run.id ? kept : { runId: run.id, lines: [], savedAt: ctx.now() };
     tail.lines.push(clean);
     if (tail.lines.length > LOG_TAIL_LINES) tail.lines.splice(0, tail.lines.length - LOG_TAIL_LINES);
     tails.set(run.taskId, tail);
@@ -157,12 +158,15 @@ export function createEngine(ctx: Ctx) {
   /** The head is a commit someone else pushed to the bot's branch: it is inspected, never built on. */
   const foreignHead = (task: Task) => task.headSha !== null && store.note.get('foreign_head', task.id) === task.headSha;
 
-  /** Sends work back to the implementer while the revision budget lasts, otherwise parks it for a human. */
-  function revise(task: Task, reason: string, exhausted: string, input: TransitionInput = {}): void {
+  /**
+   * Sends work back to the implementer while the revision budget lasts, otherwise parks it for a human. `exhausted: null`
+   * is a revision the work did not cause (its base branch moved on): it is not counted and has no limit.
+   */
+  function revise(task: Task, reason: string, exhausted: string | null, input: TransitionInput = {}): void {
     if (foreignHead(task)) return void store.transition(task.id, 'blocked', { ...input, reason: `${reason}. CraftOps did not make this commit, so it will not change it — needs a human` });
-    if (task.revision >= ctx.policy(task.repoId).review.maxRevisions) return void store.transition(task.id, 'blocked', { ...input, reason: exhausted });
+    if (exhausted !== null && task.revision >= ctx.policy(task.repoId).review.maxRevisions) return void store.transition(task.id, 'blocked', { ...input, reason: exhausted });
     // from a state with no edge to `revising` the task re-enters through the queue and the implementer finds the open problems there
-    store.transition(task.id, canTransition(task.state, 'revising') ? 'revising' : 'queued', { ...input, reason, patch: { ...input.patch, revision: task.revision + 1 } });
+    store.transition(task.id, canTransition(task.state, 'revising') ? 'revising' : 'queued', { ...input, reason, patch: { ...input.patch, revision: task.revision + (exhausted === null ? 0 : 1) } });
   }
 
   /** Waits out a rate limit without spending an attempt. The hint is the limiter's own; policy bounds it. */
@@ -325,7 +329,10 @@ export function createEngine(ctx: Ctx) {
         if (!endRun(run, { status: 'failed', failureClass: 'lease_lost', failureDetail: detail })) return;
         store.event({ type: 'run.lease_lost', level: 'warn', repoId: run.repoId, taskId: run.taskId, runId: run.id, message: `${capital(run.role)} run lost its lease: ${detail}`, data: { fencingToken: run.fencingToken } });
         const task = store.task(run.taskId);
-        if (task) consumeAttempt(task, detail, false, run.id);
+        if (!task) return;
+        // a restart is nobody's failure: the task goes on where it was, with every attempt it had
+        if (all) store.updateTask(task.id, { stateReason: `${detail}. It is picked up again.` });
+        else consumeAttempt(task, detail, false, run.id);
       });
       // not flagged as cancelled: if the worker answers after all, the discarded result is on record
       stopWorker(run, false);
@@ -376,7 +383,7 @@ export function createEngine(ctx: Ctx) {
   function launch(run: Run, reasoningEffort: StartDecision['reasoningEffort']): void {
     const entry: LiveRun = { run, controller: new AbortController(), cancelled: false, stoppedAt: null, usage: null, reasoningEffort, lastTouch: -Infinity };
     live.set(run.id, entry);
-    tails.set(run.taskId, { lines: [], savedAt: ctx.now() });
+    tails.set(run.taskId, { runId: run.id, lines: [], savedAt: ctx.now() });
     heartbeat ??= setInterval(beat, HEARTBEAT_MS);
     heartbeat.unref();
     const stage: StageContext = { run, signal: entry.controller.signal, log: (line) => log(run, line) };
@@ -448,7 +455,7 @@ export function createEngine(ctx: Ctx) {
               if (entry) entry.usage = event.usage;
               touch({ usage: event.usage });
             } else {
-              emit(`[${event.name}] ${event.summary}`);
+              emit(toolLogLine(event.name, event.summary));
               touch({ lastActivity: redactSecrets(`${event.name}: ${event.summary}`, secrets).slice(0, 200) });
             }
           },
@@ -534,6 +541,7 @@ export function createEngine(ctx: Ctx) {
     settleCi: pipeline.settleCi,
     markReady: pipeline.markReady,
     autoMerge: pipeline.autoMerge,
+    checkConflict: pipeline.checkConflict,
     /** Posts review comments whose intent was recorded before the process ended. */
     replay(): void {
       for (const pending of store.publications.pending('comment')) track(pipeline.postReviewComment(pending.taskId));
@@ -548,6 +556,11 @@ export function createEngine(ctx: Ctx) {
       setTimeout(() => void remove(), WORKER_EXIT_GRACE_MS).unref();
     },
     liveTail: (taskId: string) => tails.get(taskId)?.lines,
+    /** What the run working on a task has logged so far (its tail); null when none is working. */
+    liveLog(taskId: string): { runId: string; lines: string[] } | null {
+      const tail = tails.get(taskId);
+      return tail ? { runId: tail.runId, lines: [...tail.lines] } : null;
+    },
     onLog(listener: (taskId: string, runId: string, lines: string[]) => void): () => void {
       logListeners.add(listener);
       return () => void logListeners.delete(listener);

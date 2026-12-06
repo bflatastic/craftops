@@ -28,6 +28,8 @@ const run = (over: Partial<Run> = {}): Run => ({
 });
 const policy = (over: unknown = {}) => Policy.parse(over);
 const roomy = policy({ concurrency: { global: 8, perRepo: 8, validation: 4 } });
+/** tasks wait for each other's files, as they did before they could work side by side */
+const turns = policy({ concurrency: { global: 8, perRepo: 8, validation: 4, shareFiles: false } });
 const plan = (over: Partial<SchedulerInput>) =>
   planDispatch({
     now: NOW, paused: false, tasks: [], repos: [repo()], activeRuns: [], locks: [], policies: {}, globalPolicy: DEFAULT_POLICY,
@@ -125,11 +127,27 @@ describe('planDispatch: slots', () => {
 });
 
 describe('planDispatch: scope locks', () => {
-  it('starts disjoint issues together and parks an overlapping third behind the named blocker', () => {
+  it('by default lets tasks work on the same files side by side, and holds only shared files alone', () => {
+    const a = task({ scope: ['src/canvas/', 'package.json'] });
+    const b = task({ scope: ['src/canvas/tools/x.ts'] });
+    const c = task({ scope: ['*'] });
+    const d = task({ scope: ['docs/', 'package.json'] });
+    const waiting = task({ state: 'waiting_scope_lock', scope: ['src/canvas/'] });
+    // a lock taken while tasks still waited for each other covers a whole scope: it holds nobody back now
+    const locks = [{ taskId: 'earlier', repoId: 'r1', paths: ['src/'] }];
+    const decisions = plan({ tasks: [a, b, c, d, waiting], locks, globalPolicy: roomy });
+    expect(of(decisions, a)).toMatchObject({ type: 'start', stage: 'planning', lockPaths: ['package.json'] });
+    expect(of(decisions, b)).toMatchObject({ type: 'start', lockPaths: [] });
+    expect(of(decisions, c)).toMatchObject({ type: 'start', lockPaths: [] });
+    expect(of(decisions, d)).toMatchObject({ type: 'move', to: 'waiting_scope_lock', blockedByTaskIds: [a.id] });
+    expect(of(decisions, waiting)).toEqual({ type: 'move', taskId: waiting.id, to: 'queued', reason: 'Scope is free again' });
+  });
+
+  it('with concurrency.shareFiles off, starts disjoint issues together and parks an overlapping third behind the named blocker', () => {
     const a = task({ scope: ['src/canvas/'] });
     const b = task({ scope: ['src/api/'] });
     const c = task({ scope: ['src/canvas/tools/x.ts'] });
-    const decisions = plan({ tasks: [a, b, c], globalPolicy: roomy });
+    const decisions = plan({ tasks: [a, b, c], globalPolicy: turns });
     expect(of(decisions, a)).toMatchObject({ type: 'start', stage: 'planning', role: 'implement', lockPaths: ['src/canvas/'] });
     expect(of(decisions, b)).toMatchObject({ type: 'start', lockPaths: ['src/api/'] });
     expect(of(decisions, c)).toEqual({
@@ -143,7 +161,7 @@ describe('planDispatch: scope locks', () => {
     const queued = task({ scope: ['src/canvas/zoom.ts'] });
     const waiting = task({ state: 'waiting_scope_lock', scope: ['src/canvas/'] });
     const locks = [{ taskId: holder.id, repoId: 'r1', paths: holder.scope }];
-    const held = plan({ tasks: [holder, queued, waiting], locks });
+    const held = plan({ tasks: [holder, queued, waiting], locks, globalPolicy: turns });
     expect(of(held, queued)).toMatchObject({ type: 'move', to: 'waiting_scope_lock', blockedByTaskIds: [holder.id] });
     expect(of(held, waiting)).toBeUndefined();
     expect(of(plan({ tasks: [holder, waiting] }), waiting)).toMatchObject({ type: 'move', to: 'queued' });
@@ -153,14 +171,14 @@ describe('planDispatch: scope locks', () => {
     const wide = task({ scope: ['*'] });
     const narrow = task({ scope: ['docs/readme.md'] });
     const elsewhere = task({ repoId: 'r2', scope: ['docs/readme.md'] });
-    const decisions = plan({ tasks: [wide, narrow, elsewhere], repos: [repo(), repo({ id: 'r2', name: 'site' })], globalPolicy: roomy });
+    const decisions = plan({ tasks: [wide, narrow, elsewhere], repos: [repo(), repo({ id: 'r2', name: 'site' })], globalPolicy: turns });
     expect(of(decisions, wide)).toMatchObject({ type: 'start', lockPaths: ['*'] });
     expect(of(decisions, narrow)).toMatchObject({ type: 'move', to: 'waiting_scope_lock', blockedByTaskIds: [wide.id] });
     expect(of(decisions, elsewhere)?.type).toBe('start');
 
     const late = task({ scope: ['*'] });
     const lock = [{ taskId: 'someone', repoId: 'r1', paths: ['src/tiny.ts'] }];
-    expect(of(plan({ tasks: [late], locks: lock }), late)).toMatchObject({ type: 'move', to: 'waiting_scope_lock', blockedByTaskIds: ['someone'] });
+    expect(of(plan({ tasks: [late], locks: lock, globalPolicy: turns }), late)).toMatchObject({ type: 'move', to: 'waiting_scope_lock', blockedByTaskIds: ['someone'] });
   });
 
   it('never locks for a read-only pull request review', () => {
@@ -414,7 +432,7 @@ describe('planDispatch: review findings', () => {
       // each holds the files it started with and waits for the other's
       const locks = [{ taskId: loser.id, repoId: 'r1', paths: ['src/a/'] }, { taskId: winner.id, repoId: 'r1', paths: ['src/b/'] }];
       for (const tasks of [[loser, winner], [winner, loser]]) {
-        const decisions = plan({ tasks, locks });
+        const decisions = plan({ tasks, locks, globalPolicy: turns });
         expect(decisions).toEqual([{
           type: 'move', taskId: loser.id, to: 'blocked', blockedByTaskIds: [winner.id],
           reason: `#${loser.number} "${loser.title}" and #${winner.number} "${winner.title}" each wait for files the other holds. This one was set aside so the other can finish: retry it afterwards`,
@@ -429,6 +447,6 @@ describe('planDispatch: review findings', () => {
     const holder = task({ state: 'waiting_scope_lock', scope: ['src/a/', 'src/c/'] });
     const waits = task({ state: 'waiting_scope_lock', scope: ['src/a/'] });
     const locks = [{ taskId: holder.id, repoId: 'r1', paths: ['src/a/'] }, { taskId: 'someone', repoId: 'r1', paths: ['src/c/'] }];
-    expect(plan({ tasks: [holder, waits], locks })).toEqual([]);
+    expect(plan({ tasks: [holder, waits], locks, globalPolicy: turns })).toEqual([]);
   });
 });

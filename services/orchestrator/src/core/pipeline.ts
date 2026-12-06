@@ -1,7 +1,7 @@
 import { ZERO_USAGE, canTransition, isTerminal, ownWork, taskRef } from '@craftops/contracts';
 import type { AgentRole, AgentRunRequest, AgentRunResult, Check, CiCheck, ImplementOutput, PlanOutput, Policy, PublicationRequest, Repo, RepoRef, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
 import { branchNameFor, checkPublication, contributorBranchRefusals, matchesAny, renderTemplate } from '@craftops/policy';
-import { scopesOverlap } from '@craftops/scheduler';
+import { heldAlone, scopesOverlap } from '@craftops/scheduler';
 import { RunFailure, errorText } from './engine';
 import type { Ctx, StageContext } from './engine';
 import { attachmentDir, attachmentPath } from './chat';
@@ -18,7 +18,7 @@ export interface Runtime {
   agent<R extends AiRole>(stage: StageContext, role: R, input: Pick<AgentRunRequest, 'cwd' | 'readOnly' | 'system' | 'prompt' | 'resumeSession' | 'readDirs'>): Promise<{ output: RoleOutput[R]; result: AgentRunResult }>;
   complete(run: Run, patch: Partial<Run>, apply: (task: Task) => void, result?: AgentRunResult | null): boolean;
   step<R>(run: Run, fn: () => R): R;
-  revise(task: Task, reason: string, exhausted: string, input?: TransitionInput): void;
+  revise(task: Task, reason: string, exhausted: string | null, input?: TransitionInput): void;
   stepFailed(taskId: string, what: string, error: unknown): void;
   foreignHead(task: Task): boolean;
   /** masks credentials in text that is stored whole, such as the diff shown to clients */
@@ -166,6 +166,15 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
 
   /** The commit on GitHub that our own commits on someone's pull request sit on, while they are not pushed. Null: the task's commit is the one on GitHub. */
   const fixBase = (taskId: string) => store.note.get('fix_base', taskId);
+  /** Our commits on someone's pull request only bring it up to date with its base branch (see `PublicationRequest.upToDate`). */
+  const onlyUpToDate = (taskId: string) => store.note.get('fix_up_to_date', taskId) !== null;
+  /**
+   * How often one pull request is brought up to date with its base branch. That costs no revision, so this is its limit:
+   * a branch that conflicts again and again is not getting there, and a person merges it.
+   */
+  const MAX_UP_TO_DATE = 5;
+  const upToDateRounds = (taskId: string) => Number(store.note.get('up_to_date_rounds', taskId) ?? 0);
+  const countUpToDate = (taskId: string) => store.note.set('up_to_date_rounds', taskId, String(upToDateRounds(taskId) + 1));
   /** Our commits on someone's pull request since its author last pushed, oldest first. */
   const fixCommits = (taskId: string): FixCommit[] => JSON.parse(store.note.get('fix_commits', taskId) ?? '[]') as FixCommit[];
   type PullHead = NonNullable<WorkItem['pr']>;
@@ -176,13 +185,15 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   /**
    * Whether CraftOps fixes this pull request itself instead of asking its author: the rules allow it, its branch may be
    * written to, the change touches no restricted path (`files`: every path it touches), and the fixes are not used up.
+   * `upToDate`: the review approved it and only a conflict with its base branch is to be resolved, which needs no switch in the rules.
    */
-  async function mayFix(task: Task, repo: Repo, policy: Policy, pr: PullHead, files: string[]): Promise<boolean> {
-    if (!repo.enabled || repo.mode !== 'draft_pr' || task.revision >= policy.review.maxRevisions || store.note.get('fix_gave_up', task.id) === (fixBase(task.id) ?? task.headSha)) return false;
+  async function mayFix(task: Task, repo: Repo, policy: Policy, pr: PullHead, files: string[], upToDate: boolean): Promise<boolean> {
+    // bringing a pull request up to date costs none of the fixes, and has its own limit
+    if (!repo.enabled || repo.mode !== 'draft_pr' || (upToDate ? upToDateRounds(task.id) >= MAX_UP_TO_DATE : task.revision >= policy.review.maxRevisions) || store.note.get('fix_gave_up', task.id) === (fixBase(task.id) ?? task.headSha)) return false;
     // a fix needs something to vouch for it before it is pushed or merged, and may touch no restricted path
     if ((!policy.validation.requireCi && !policy.validation.commands.length) || files.some((file) => matchesAny(file, policy.paths.restricted))) return false;
     // GitHub is asked about the branch only when nothing else already says no
-    return contributorBranchRefusals({ repo, policy, branch: pr.headRef, branchProtected: false, theirBranch: theirBranch(pr) }).length === 0 && !(await github.isBranchProtected(headRepoOf(repo, pr), pr.headRef));
+    return contributorBranchRefusals({ repo, policy, branch: pr.headRef, branchProtected: false, theirBranch: theirBranch(pr), upToDate }).length === 0 && !(await github.isBranchProtected(headRepoOf(repo, pr), pr.headRef));
   }
 
   /**
@@ -259,7 +270,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       // a commit CraftOps pushed onto someone's pull request is its own to fix too, while the rules and the fixes last
       const pushedByUs = store.publications.get(taskId, 'push_branch', sha)?.status === 'done' && store.note.get('fix_gave_up', taskId) !== sha && task.revision < policy.review.maxRevisions;
       // the branch took our push before: only the rules are asked again
-      if (failed && pushedByUs && !contributorBranchRefusals({ repo: repoOf(task), policy, branch: task.branch, branchProtected: false, theirBranch: { fork: true, writable: true } }).length) {
+      if (failed && pushedByUs && !contributorBranchRefusals({ repo: repoOf(task), policy, branch: task.branch, branchProtected: false, theirBranch: { fork: true, writable: true }, upToDate: onlyUpToDate(taskId) }).length) {
         return rt.revise(task, `${problem} — fixing it`, 'The fixes for this pull request are used up', next);
       }
       if (task.state === 'reviewing') {
@@ -381,7 +392,9 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     // work that is already committed and has nothing to fix (parked for a scope lock, crash, re-queue) is not redone; someone else's commit is never built on
     // operator messages waiting for an answer. Someone else's commit is never built on, so there they keep waiting.
     const asked = foreign ? 0 : store.chat.queued(task.id).length;
-    const needsAgent = !foreign && (run.stage === 'revising' || !hasWork || failedChecks.length > 0 || findings.length > 0 || asked > 0);
+    // our own pull request stopped merging cleanly (see `checkConflict`): the base branch is merged in before the agent goes on
+    const outdated = !fixing && task.headSha !== null && store.note.get('conflict', task.id) === task.headSha;
+    const needsAgent = !foreign && (run.stage === 'revising' || !hasWork || failedChecks.length > 0 || findings.length > 0 || asked > 0 || outdated);
 
     rt.step(run, () => {
       const patch: TaskPatch = { branch: ws.branch, baseRef: baseRefOf(task, repo), baseSha: ws.baseSha };
@@ -401,8 +414,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     let subject = '';
     if (needsAgent) {
       const item = await itemOf(task, repo);
-      // a pull request that conflicts with its base gets the base merged in, and the fixer resolves what git could not
-      const conflicting = fixing && task.headSha !== null && (item.pr?.mergeable === false || reviewRecord(task.id, task.headSha).conflictsWith !== null);
+      // a pull request that conflicts with its base gets the base merged in, and the agent resolves what git could not
+      const conflicting = outdated || (fixing && task.headSha !== null && (item.pr?.mergeable === false || reviewRecord(task.id, task.headSha).conflictsWith !== null));
       const merged = conflicting ? await workspace.mergeBase(ws.path, baseRefOf(task, repo)) : null;
       if (merged) baseSha = merged.baseSha;
       ({ output, result } = await rt.agent(stage, 'implement', {
@@ -412,7 +425,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       }));
       const question = output.needsHuman;
       if (question) {
-        const reason = `The agent stopped and asks for a human: ${firstLine(question)}`;
+        // a pull request that cannot be brought up to date here is merged by a person, like any other we do not merge
+        const reason = outdated ? `Not merged by CraftOps: pull request #${task.prNumber} conflicts with ${baseRefOf(task, repo)} and could not be brought up to date (${firstLine(question)}). Merge it yourself.` : `The agent stopped and asks for a human: ${firstLine(question)}`;
         return void rt.complete(run, {}, () => {
           say(question);
           // work that cannot go on by itself waits for a human; someone else's pull request goes back to its author
@@ -455,16 +469,21 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       // a pull request review reserves no files, and neither does a fix on it
       if (fixing) return void store.transition(task.id, 'validating', { runId: run.id, patch, data: { sha: head, files: paths.length } });
       // what the change really touched, beyond what triage predicted
-      const outside = withCoarseLocks(paths, policy).filter((p) => !scopesOverlap([p], current.scope));
-      if (outside.length) {
-        patch.scope = [...current.scope, ...outside];
-        const holders = store.locks().filter((l) => l.taskId !== task.id && l.repoId === task.repoId && scopesOverlap(outside, l.paths)).map((l) => store.mustTask(l.taskId));
+      const touched = withCoarseLocks(paths, policy);
+      const outside = touched.filter((p) => !scopesOverlap([p], current.scope));
+      if (outside.length) patch.scope = [...current.scope, ...outside];
+      // of that, what this task has to hold alone (see `heldAlone`) and does not hold yet
+      const locks = store.locks().filter((l) => l.repoId === task.repoId);
+      const mine = locks.find((l) => l.taskId === task.id)?.paths ?? [];
+      const claim = heldAlone(touched, policy).filter((p) => !scopesOverlap([p], mine));
+      if (claim.length) {
+        const holders = locks.filter((l) => l.taskId !== task.id && scopesOverlap(claim, l.paths)).map((l) => store.mustTask(l.taskId));
         if (holders.length) {
           // the commit stays in the workspace; the task continues from it once the files are free
-          const reason = `Waiting for ${holders.map((t) => `${taskRef(t)} "${t.title}"`).join(', ')} to release ${outside.slice(0, 3).join(', ')}${outside.length > 3 ? ', …' : ''}`;
+          const reason = `Waiting for ${holders.map((t) => `${taskRef(t)} "${t.title}"`).join(', ')} to release ${claim.slice(0, 3).join(', ')}${claim.length > 3 ? ', …' : ''}`;
           return void store.transition(task.id, 'waiting_scope_lock', { runId: run.id, patch, reason, data: { blockedByTaskIds: holders.map((t) => t.id) } });
         }
-        store.lock(current, outside);
+        store.lock(current, claim);
       }
       store.transition(task.id, 'validating', { runId: run.id, patch, data: { sha: head, files: paths.length } });
     }, result);
@@ -544,7 +563,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const verdict = output.verdict === 'approve' && output.findings.some((f) => f.severity === 'blocking') ? 'request_changes' : output.verdict;
     // someone else's pull request that has to change, or conflicts with its base, is fixed here when the rules allow it
     const fixable = pr !== undefined && item.pr !== null && ((verdict === 'request_changes' && output.findings.some(mustFix)) || (verdict === 'approve' && pr.conflictsWith !== null));
-    const fix = fixable && (await mayFix(task, repo, policy, item.pr!, pathsIn(diff)));
+    const fix = fixable && (await mayFix(task, repo, policy, item.pr!, pathsIn(diff), verdict === 'approve'));
     const applied = rt.complete(run, { sha: head }, (fresh) => {
       const findings = store.setFindings(task.id, run.id, head, output.findings);
       agentSays(run, `${VERDICT_WORDS[verdict]} ${output.summary}`);
@@ -555,8 +574,11 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       // A commit that is being fixed, or is not on GitHub yet, gets no comment: the one after the push says it all.
       if (isPr && policy.publishing.postReviewComments && !fix && onto === null) store.publications.begin(task.id, 'comment', head);
       if (verdict === 'needs_human') store.transition(task.id, 'blocked', { ...input, reason: `The reviewer asks for a human: ${firstLine(output.summary)}` });
-      else if (fix) rt.revise(fresh, pr?.conflictsWith ? `${short(head)} conflicts with ${pr.conflictsWith} — bringing it up to date` : `Review found ${plural(findings.length, 'issue')} on ${short(head)} — fixing what must change`, 'The fixes for this pull request are used up', input);
-      else if (onto !== null && verdict !== 'approve') giveUpFix(task.id, `The review still asks for changes after ${plural(fresh.revision, 'fix')}`, input);
+      else if (fix) {
+        store.note.set('fix_up_to_date', task.id, verdict === 'approve' ? '1' : null);
+        if (verdict === 'approve') countUpToDate(task.id);
+        rt.revise(fresh, pr?.conflictsWith ? `${short(head)} conflicts with ${pr.conflictsWith} — bringing it up to date` : `Review found ${plural(findings.length, 'issue')} on ${short(head)} — fixing what must change`, verdict === 'approve' ? null : 'The fixes for this pull request are used up', input);
+      } else if (onto !== null && verdict !== 'approve') giveUpFix(task.id, `The review still asks for changes after ${plural(fresh.revision, 'fix')}`, input);
       else if (verdict === 'approve') {
         // the bot's own commit is published next, and so is a fix; for anyone else's commit, CI decides between ready and waiting
         store.updateTask(task.id, patch);
@@ -748,7 +770,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         // gate on the state as it is now, immediately before the call
         const now = store.mustTask(taskId);
         if (now.state !== 'reviewing' || now.headSha !== head || ctx.paused()) return;
-        const { reasons } = checkPublication({ ...publicationRequest(now, repoOf(now), ctx.policy(repo.id), 'push_branch', branchProtected), branch: pr.headRef, theirBranch: target });
+        const { reasons } = checkPublication({ ...publicationRequest(now, repoOf(now), ctx.policy(repo.id), 'push_branch', branchProtected), branch: pr.headRef, theirBranch: target, upToDate: onlyUpToDate(taskId) });
         if (reasons.length) {
           store.event({ type: 'publication.denied', level: 'warn', repoId: repo.id, taskId, message: `Pushing the fix for ${taskRef(task)} was denied by the gate`, data: { reasons, sha: head } });
           return giveUpFix(taskId, reasons.join(' '));
@@ -828,8 +850,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   /**
    * Merges a pull request when the rules ask for it (`publishing.autoMerge` for the bot's own, `autoMergeReviewedPrs`
    * for one it reviewed), at exactly the commit that is ready: GitHub refuses if the head moved. The gate decides first.
-   * A refusal by the gate or by GitHub (branch rules, a conflict) is reported once per commit and the pull request is
-   * left for a human; anything else is tried again.
+   * A refusal by the gate or by GitHub (branch rules) is reported once per commit and the pull request is left for a
+   * human; a refusal for a conflict with the base branch goes to `resolveConflict` first. Anything else is tried again.
    */
   async function autoMerge(taskId: string): Promise<void> {
     const task = store.mustTask(taskId);
@@ -865,13 +887,74 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         if (store.task(taskId)?.state === 'ready_for_merge') store.transition(taskId, 'completed', { reason: `Pull request #${prNumber} was merged by CraftOps`, data: { sha: head } });
       });
     } catch (error) {
-      if (refusedByGitHub(error)) leaveToHuman(`GitHub refused (${errorText(error)}).`, { github: 'refused' });
-      else failedForNow(`merge:${taskId}:${head}`, { repoId: repo.id, taskId, message: `Merging pull request #${prNumber} failed, it is tried again: ${errorText(error)}`, data: { prNumber, sha: head } });
+      // a conflict with the base branch is ours to resolve; what cannot be resolved, or was refused for anything else, is the person's
+      if (!refusedByGitHub(error)) failedForNow(`merge:${taskId}:${head}`, { repoId: repo.id, taskId, message: `Merging pull request #${prNumber} failed, it is tried again: ${errorText(error)}`, data: { prNumber, sha: head } });
+      else if (!(await resolveConflict(taskId, head).catch(() => false))) leaveToHuman(`GitHub refused (${errorText(error)}).`, { github: 'refused' });
     } finally {
       rt.busy.delete(taskId);
     }
   }
 
+  /**
+   * How often GitHub is asked whether a waiting pull request still merges cleanly: that only changes when its base branch
+   * moves on. A commit is first asked about this long after it was seen, so GitHub has worked out an answer for it.
+   */
+  const CONFLICT_CHECK_MS = 5 * 60_000;
+  const conflictChecked = new Map<string, { head: string; at: number }>();
+  const waitingAt = (t: Task | null | undefined, head: string) => (t?.state === 'waiting_ci' || t?.state === 'ready_for_merge') && t.headSha === head;
+
+  /**
+   * A pull request that waits (for CI, or to be merged) starts to conflict when its base branch moves on, which happens
+   * all the time where tasks work on the same files side by side. Our own is brought up to date here: the implementer
+   * gets the base merged into the branch and resolves what git could not, and the new commit is validated, reviewed and
+   * pushed like any revision, without costing one. Nothing is rebased, so nothing is force-pushed. Someone else's pull
+   * request is reviewed again: that review fixes it when the rules allow, and asks its author when they do not. Each
+   * commit is acted on once. False: GitHub reports no conflict, or this commit was acted on before. Null: GitHub has
+   * not worked it out yet.
+   */
+  async function resolveConflict(taskId: string, head: string): Promise<boolean | null> {
+    const task = store.mustTask(taskId);
+    const own = ownWork(task);
+    const prNumber = own ? task.prNumber : task.number;
+    if (prNumber === null || store.note.get('conflict', taskId) === head) return false;
+    const pr = (await github.getWorkItem(repoOf(task), prNumber))?.pr;
+    if (!pr || pr.headSha !== head) return false;
+    if (pr.mergeable !== false) return pr.mergeable === null ? null : false;
+    return store.write(() => {
+      const now = store.task(taskId);
+      if (!now || !waitingAt(now, head)) return false;
+      store.note.set('conflict', taskId, head);
+      const problem = `Pull request #${prNumber} conflicts with ${pr.baseRef}`;
+      const input: TransitionInput = { actor: GITHUB, data: { sha: head, conflictsWith: pr.baseRef } };
+      if (own) {
+        const rounds = upToDateRounds(taskId);
+        if (rounds >= MAX_UP_TO_DATE) store.transition(taskId, 'blocked', { ...input, reason: `Not merged by CraftOps: pull request #${prNumber} conflicts with ${pr.baseRef} again, after it was brought up to date ${rounds} times. Merge it yourself.` });
+        else {
+          countUpToDate(taskId);
+          rt.revise(now, rt.foreignHead(now) ? problem : `${problem} — merging ${pr.baseRef} into it`, null, input);
+        }
+        return true;
+      }
+      // the author was already asked when the review itself saw the conflict
+      if (reviewRecord(taskId, head).conflictsWith !== null) return false;
+      // the comment on this commit is written again, now with the conflict in it
+      store.publications.drop(taskId, 'comment', head);
+      store.transition(taskId, 'queued', { ...input, reason: `${problem} — reviewing it again`, patch: { reviewedSha: null, reviewVerdict: null } });
+      return true;
+    });
+  }
+
+  /** Asks GitHub about a waiting pull request every `CONFLICT_CHECK_MS`, and acts on a conflict (see `resolveConflict`). */
+  async function checkConflict(taskId: string): Promise<void> {
+    const head = store.mustTask(taskId).headSha;
+    if (head === null || !waitingAt(store.task(taskId), head) || ctx.paused() || rt.busy.has(taskId)) return;
+    const checked = conflictChecked.get(taskId);
+    if (checked?.head !== head || ctx.now() - checked.at < CONFLICT_CHECK_MS) return void (checked?.head === head || conflictChecked.set(taskId, { head, at: ctx.now() }));
+    checked.at = ctx.now();
+    // no answer yet: asked again at the next pass
+    if ((await resolveConflict(taskId, head)) === null) checked.at = 0;
+  }
+
   const stages: Record<AgentRole, (stage: StageContext) => Promise<void>> = { triage, implement, validate, review, plan };
-  return { stages, conclude, reviewDone, settleCi, postReviewComment, markReady, autoMerge };
+  return { stages, conclude, reviewDone, settleCi, postReviewComment, markReady, autoMerge, checkConflict };
 }

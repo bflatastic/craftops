@@ -33,7 +33,8 @@ interface Client {
   /** null until the auth frame is accepted */
   deviceId: string | null;
   logTasks: Set<string>;
-  logs: Array<{ taskId: string; runId: string; lines: string[] }>;
+  /** `replay`: everything the run logged before the client subscribed, see `ServerMessage` */
+  logs: Array<{ taskId: string; runId: string; lines: string[]; replay?: true }>;
   logLines: number;
 }
 
@@ -84,10 +85,10 @@ export function createRealtime(core: Core, auth: Auth, opts: RealtimeOptions = {
       let open: Extract<ServerMessage, { type: 'log' }> | null = null;
       for (const entry of client.logs) {
         if (!client.logTasks.has(entry.taskId)) continue;
-        if (open && open.taskId === entry.taskId && open.runId === entry.runId) open.lines = open.lines.concat(entry.lines);
+        if (open && open.taskId === entry.taskId && open.runId === entry.runId && !entry.replay) open.lines = open.lines.concat(entry.lines);
         else {
           if (open) send(client, open);
-          open = { type: 'log', taskId: entry.taskId, runId: entry.runId, lines: entry.lines };
+          open = { type: 'log', taskId: entry.taskId, runId: entry.runId, lines: entry.lines, ...(entry.replay && { replay: true }) };
         }
       }
       if (open) send(client, open);
@@ -105,6 +106,17 @@ export function createRealtime(core: Core, auth: Auth, opts: RealtimeOptions = {
       flushTimer ??= setTimeout(flushLogs, LOG_FLUSH_MS);
     }
   });
+
+  /** A client that starts to follow a task whose run is already working first gets what that run has logged so far. */
+  function replayLog(client: Client, taskId: string): void {
+    const live = core.liveLog(taskId);
+    if (!live) return;
+    // lines of this task that still wait to be sent are part of what is replayed
+    client.logs = client.logs.filter((entry) => entry.taskId !== taskId);
+    client.logs.push({ taskId, ...live, replay: true });
+    client.logLines = client.logs.reduce((sum, entry) => sum + entry.lines.length, 0);
+    flushTimer ??= setTimeout(flushLogs, LOG_FLUSH_MS);
+  }
 
   function authenticate(client: Client, message: ClientMessage | null, ip: string): boolean {
     const device = message?.type === 'auth' ? auth.authenticate(message.token) : null;
@@ -157,7 +169,8 @@ export function createRealtime(core: Core, auth: Auth, opts: RealtimeOptions = {
             return send(client, { type: 'pong' });
           case 'subscribe_logs':
             if (client.logTasks.size >= MAX_LOG_SUBSCRIPTIONS) return send(client, { type: 'error', code: 'rate_limited', message: 'Too many log subscriptions on this connection' });
-            return void client.logTasks.add(message.taskId);
+            client.logTasks.add(message.taskId);
+            return replayLog(client, message.taskId);
           case 'unsubscribe_logs':
             return void client.logTasks.delete(message.taskId);
           default:

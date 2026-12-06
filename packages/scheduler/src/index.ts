@@ -10,6 +10,13 @@ export function scopesOverlap(a: string[], b: string[]): boolean {
   return a.map(normalise).some((x) => other.some((y) => pathsOverlap(x, y)));
 }
 
+/**
+ * The part of a scope a task holds alone, so that others wait for it: all of it where tasks wait for each other's files,
+ * and only the shared files of `paths.coarseLock` where they work side by side (`concurrency.shareFiles`).
+ */
+export const heldAlone = (scope: string[], { concurrency, paths }: Pick<Policy, 'concurrency' | 'paths'>): string[] =>
+  concurrency.shareFiles ? scope.filter((p) => paths.coarseLock.includes(p)) : scope;
+
 export const backoffMs = (attempt: number, baseSeconds: number, maxSeconds: number): number =>
   Math.min(baseSeconds * 2 ** (Math.max(1, attempt) - 1), maxSeconds) * 1000;
 
@@ -53,7 +60,10 @@ export const planDispatch: PlanDispatch = (input) => {
 
   // Held locks plus the scope granted earlier in this pass.
   const locks: ScopeLock[] = [...input.locks];
-  const scopeBlockers = (t: Task) => [...new Set(locks.filter((l) => l.taskId !== t.id && l.repoId === t.repoId && scopesOverlap(t.scope, l.paths)).map((l) => l.taskId))];
+  const scopeBlockers = (t: Task) => {
+    const mine = heldAlone(t.scope, policyOf(t));
+    return [...new Set(locks.filter((l) => l.taskId !== t.id && l.repoId === t.repoId && scopesOverlap(mine, l.paths)).map((l) => l.taskId))];
+  };
   const names = (ids: string[]) => ids.map((id) => { const t = byId.get(id); return t ? label(t) : id; }).join(', ');
   // lower priority first, then the newer task: the one that gives way when two tasks wait on each other
   const yieldsTo = (a: Task, b: Task) => (b.priority - a.priority || compare(b.createdAt, a.createdAt) || compare(b.id, a.id)) < 0;
@@ -141,7 +151,7 @@ export const planDispatch: PlanDispatch = (input) => {
         if (unmet(t).length) return holdForDependencies(t);
         const blockers = scopeBlockers(t);
         if (blockers.length) return move(t, 'waiting_scope_lock', `Waiting for ${names(blockers)} to release overlapping files`, blockers);
-        return start(t, 'planning', 'implement', t.scope);
+        return start(t, 'planning', 'implement', heldAlone(t.scope, policy));
       }
       default: {
         // active stage without a run (finished stage or crash): it already holds its locks

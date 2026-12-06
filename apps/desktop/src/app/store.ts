@@ -1,4 +1,4 @@
-import { accepted, type CraftOpsClient, type RealtimeState } from '@craftops/api-client';
+import { accepted, type CraftOpsClient, type RealtimeState, type RunLog } from '@craftops/api-client';
 import { ROLE_RANK, type DeviceRole, type Repo, type Run, type Task, type TaskAction } from '@craftops/contracts';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { toast, type QueryLike } from '../ui';
@@ -56,6 +56,14 @@ export const useRepoNames = (): ReadonlyMap<string, string> => useRealtime((s) =
 export const useRepoMap = (): ReadonlyMap<string, Repo> => useRealtime((s) => (s.snapshot ? reposById(s.snapshot.repos) : NO_REPOS));
 /** The run working on a task right now, if any. */
 export const useRunningRun = (taskId: string) => useRealtime((s) => (s.snapshot ? runningByTask(s.snapshot.runs).get(taskId) : undefined));
+
+/** What the run working on a task has logged so far, followed live while the caller is mounted. */
+export function useRunLog(taskId: string): RunLog | undefined {
+  const { realtime } = useSession().client;
+  // one function per task: a new one on every render would unsubscribe and subscribe again each time
+  const subscribe = useCallback((onChange: () => void) => realtime.subscribeLogs(taskId, onChange), [realtime, taskId]);
+  return useSyncExternalStore(subscribe, () => realtime.runLog(taskId));
+}
 
 /**
  * Why server actions are unavailable right now, or null when they can be used.
