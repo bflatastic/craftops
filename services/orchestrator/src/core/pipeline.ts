@@ -417,7 +417,12 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       // a pull request that conflicts with its base gets the base merged in, and the agent resolves what git could not
       const conflicting = outdated || (fixing && task.headSha !== null && (item.pr?.mergeable === false || reviewRecord(task.id, task.headSha).conflictsWith !== null));
       const merged = conflicting ? await workspace.mergeBase(ws.path, baseRefOf(task, repo)) : null;
-      if (merged) baseSha = merged.baseSha;
+      if (merged) {
+        baseSha = merged.baseSha;
+        // shown with the task while the agent works: what it is doing is not an ordinary revision
+        const doing = merged.conflicts.length ? `Resolving the conflict with ${baseRefOf(task, repo)} in ${plural(merged.conflicts.length, 'file')}` : `Bringing it up to date with ${baseRefOf(task, repo)}: git found no conflict`;
+        rt.step(run, () => void store.updateTask(task.id, { stateReason: doing }));
+      }
       ({ output, result } = await rt.agent(stage, 'implement', {
         cwd: ws.path, readOnly: false, system: SYSTEM_PROMPT.implement(ctx.workflowMd(), ctx.ruleFiles(repo.id, task.kind), fixing),
         prompt: implementPrompt({ item, repo, task, findings, failedChecks, operator: operatorMessages(task.id, run.id), merged: merged && { base: baseRefOf(task, repo), conflicts: merged.conflicts } }),

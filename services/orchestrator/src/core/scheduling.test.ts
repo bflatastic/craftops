@@ -76,6 +76,31 @@ describe('concurrency limits', () => {
     await h.core.stop();
   });
 
+  it('holds new agents back while disk space is low, and wins space back from the worktrees nobody works in', async () => {
+    const h = harness();
+    await h.enable();
+    const first = h.issue('Built earlier');
+    await h.settle();
+    expect(h.task(first).state).toBe('waiting_ci');
+
+    const GB = 1024 ** 3;
+    h.workspace.diskFree = 2 * GB;
+    const second = h.issue('Waits for room');
+    await h.pump();
+    expect(h.task(second)).toMatchObject({ state: 'discovered', stateReason: 'Waiting for disk space (2 GB free, 5 GB needed to start another run)' });
+    expect(h.workspace.reclaimed).toContain(h.task(first).id);
+    expect(h.eventTypes()).toContain('workspace.reclaimed');
+    // not again on every pass
+    const reclaims = h.workspace.reclaimed.length;
+    await h.pump();
+    expect(h.workspace.reclaimed).toHaveLength(reclaims);
+
+    h.workspace.diskFree = 50 * GB;
+    await h.settle();
+    expect(h.task(second).state).toBe('waiting_ci');
+    await h.core.stop();
+  });
+
   it('refuses a claim that would exceed the limit even when asked directly (the claim is transactional)', async () => {
     const h = harness();
     await h.enable();

@@ -290,6 +290,10 @@ export interface WorkspacePort {
   remove(taskId: string): Promise<void>;
   /** which isolation runners are usable on this host */
   capabilities(): Promise<{ container: boolean; detail: string }>;
+  /** Free space on the drive that holds the worktrees, in bytes; null when it cannot be told. */
+  freeDiskBytes(): Promise<number | null>;
+  /** Deletes what git ignores in a task's worktree (build output, installed packages) to win back disk space. The work itself stays, committed or not. */
+  reclaim(taskId: string): Promise<void>;
 }
 
 /* ───────────── scheduler (pure) ───────────── */
@@ -315,6 +319,8 @@ export interface SchedulerInput {
   spend: { todayUsd: number; monthUsd: number };
   /** provider → epoch ms before which no run may start (rate-limit backoff) */
   providerBackoffUntil: Record<string, number>;
+  /** free space on the drive with the worktrees, in bytes; missing or null: unknown, and nothing is held back for it */
+  freeDiskBytes?: number | null;
   /** task id → epoch ms before which it may not be retried */
   taskNotBefore: Record<string, number>;
 }

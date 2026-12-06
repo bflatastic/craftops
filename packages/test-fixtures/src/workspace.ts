@@ -43,6 +43,11 @@ export interface FakeWorkspace extends WorkspacePort {
   readonly validations: Array<{ taskId: string; sha: string; runner: 'host' | 'container'; commands: string[] }>;
   readonly commitMessages: Array<{ taskId: string; sha: string; message: string }>;
   readonly removed: string[];
+  /** what `freeDiskBytes` answers; null: unknown */
+  diskFree: number | null;
+  /** what it answers after a reclaim, when set */
+  diskFreeAfterReclaim: number | null;
+  readonly reclaimed: string[];
   /** current worktree of a task, mutable (move `headSha` to simulate an out-of-band commit) */
   task(taskId: string): FakeWorkspaceTask | undefined;
   /** start a task with existing work, as after a restart */
@@ -88,6 +93,9 @@ export function createFakeWorkspace(): FakeWorkspace {
     pushes: [],
     conflicts: [],
     merges: [],
+    reclaimed: [],
+    diskFree: null,
+    diskFreeAfterReclaim: null,
     validations: [],
     commitMessages: [],
     removed: [],
@@ -158,6 +166,11 @@ export function createFakeWorkspace(): FakeWorkspace {
     async remove(taskId) {
       ws.removed.push(taskId);
       tasks.delete(taskId);
+    },
+    freeDiskBytes: async () => ws.diskFree,
+    async reclaim(taskId) {
+      ws.reclaimed.push(taskId);
+      ws.diskFree = ws.diskFreeAfterReclaim ?? ws.diskFree;
     },
     capabilities: async () => ({ container: ws.container, detail: ws.container ? 'Simulated container runtime' : 'No container runtime (simulated)' }),
   };

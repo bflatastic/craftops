@@ -212,6 +212,36 @@ describe('workspace manager', { timeout: 90_000 }, () => {
     expect(await manager.headSha(b.path)).toBe(b.baseSha);
   });
 
+  it('takes a branch over from the checkout of a task that is gone, with the work committed there', async () => {
+    const { manager, prepare } = fixture();
+    const old = await prepare('old-task', { branch: 'agent/issue-7' });
+    writeFileSync(join(old.path, 'a.txt'), 'a\n');
+    const commit = await manager.commitAll(old.path, 'feat: a');
+
+    // the task was deleted without its checkout, and the same work was found again under a new task
+    const next = await prepare('new-task', { branch: 'agent/issue-7' });
+    expect(next).toMatchObject({ headSha: commit!.sha });
+    expect(existsSync(join(next.path, 'a.txt'))).toBe(true);
+    expect(existsSync(old.path)).toBe(false);
+  });
+
+  it('wins back disk space by deleting only what git ignores, and reports the free space', async () => {
+    const { manager, prepare } = fixture();
+    const ws = await prepare('t1');
+    writeFileSync(join(ws.path, '.gitignore'), 'target/\n');
+    mkdirSync(join(ws.path, 'target', 'debug'), { recursive: true });
+    writeFileSync(join(ws.path, 'target', 'debug', 'app.bin'), 'built\n');
+    writeFileSync(join(ws.path, 'wip.txt'), 'not committed yet\n');
+
+    await manager.reclaim('t1');
+    expect(existsSync(join(ws.path, 'target'))).toBe(false);
+    expect(existsSync(join(ws.path, 'wip.txt'))).toBe(true);
+    expect(existsSync(join(ws.path, 'README.md'))).toBe(true);
+    // a task without a worktree is nothing to clean
+    await manager.reclaim('never-prepared');
+    expect(await manager.freeDiskBytes()).toBeGreaterThan(0);
+  });
+
   it('removes a worktree and can recreate it with the committed work', async () => {
     const { manager, prepare } = fixture();
     const ws = await prepare('t1');

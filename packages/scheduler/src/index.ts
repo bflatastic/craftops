@@ -17,6 +17,15 @@ export function scopesOverlap(a: string[], b: string[]): boolean {
 export const heldAlone = (scope: string[], { concurrency, paths }: Pick<Policy, 'concurrency' | 'paths'>): string[] =>
   concurrency.shareFiles ? scope.filter((p) => paths.coarseLock.includes(p)) : scope;
 
+/**
+ * Disk space a run may need for its checkout and build output. Another run starts only while this much is free for
+ * each one that is running, and for itself: side by side, builds fill a drive quickly.
+ */
+export const DISK_PER_RUN_BYTES = 5 * 1024 ** 3;
+/** true when the drive has no room for one more run next to `running` others; unknown free space holds nothing back */
+export const diskIsLow = (freeBytes: number | null | undefined, running: number): freeBytes is number => freeBytes != null && freeBytes < DISK_PER_RUN_BYTES * (running + 1);
+const wholeGb = (bytes: number) => `${Math.floor(bytes / 1024 ** 3)} GB`;
+
 export const backoffMs = (attempt: number, baseSeconds: number, maxSeconds: number): number =>
   Math.min(baseSeconds * 2 ** (Math.max(1, attempt) - 1), maxSeconds) * 1000;
 
@@ -81,6 +90,8 @@ export const planDispatch: PlanDispatch = (input) => {
     const policy = policyOf(t);
     const model = role === 'validate' ? NO_MODEL : modelFor(role, t, policy);
     const { provider, reasoningEffort } = model;
+    const running = count('ai') + count('validation');
+    if (diskIsLow(input.freeDiskBytes, running)) return explain(t, `Waiting for disk space (${wholeGb(input.freeDiskBytes)} free, ${wholeGb(DISK_PER_RUN_BYTES * (running + 1))} needed to start another run)`);
     let blocked: string | null;
     if (role === 'validate') blocked = full('validation slot', 'validation', concurrency.validation);
     else {

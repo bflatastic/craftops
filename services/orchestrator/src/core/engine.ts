@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { AI_ROLES, ROLE_OUTPUT, ZERO_USAGE, addUsage, awaitsStart, canTransition, taskRef, toolLogLine } from '@craftops/contracts';
 import type { AgentRole, AgentRunRequest, AgentRunResult, FailureClass, Policy, RuleFile, Run, SchedulerDecision, SchedulerInput, Task, TaskKind, Usage } from '@craftops/contracts';
-import { backoffMs, planDispatch, scopesOverlap } from '@craftops/scheduler';
+import { backoffMs, diskIsLow, planDispatch, scopesOverlap } from '@craftops/scheduler';
 import { redactSecrets } from '@craftops/worker';
 import { createPipeline, mergedEarly } from './pipeline';
 import { outputSchema } from './prompts';
@@ -490,8 +490,37 @@ export function createEngine(ctx: Ctx) {
     return {
       now: ctx.now(), paused: ctx.paused(), tasks: [...tasks, ...dependencies], repos, activeRuns: occupied(), locks: store.locks(),
       policies: Object.fromEntries(repos.map((r) => [r.id, ctx.policy(r.id)])), globalPolicy: ctx.policy(null), spend: ctx.spend(),
-      providerBackoffUntil: store.backoffs.all('provider'), taskNotBefore: store.backoffs.all('task'),
+      providerBackoffUntil: store.backoffs.all('provider'), taskNotBefore: store.backoffs.all('task'), freeDiskBytes: freeDisk,
     };
+  }
+
+  /* ───── disk space ───── */
+
+  const RECLAIM_EVERY_MS = 10 * 60_000;
+  let freeDisk: number | null = null;
+  let reclaimedAt = -RECLAIM_EVERY_MS;
+  const freeGb = () => `${Math.floor((freeDisk ?? 0) / 1024 ** 3)} GB`;
+  /**
+   * Looks at the free disk space before each scheduler pass, which holds new runs back while it is low. Then the build
+   * output is also deleted from the worktrees nobody is working in (`WorkspacePort.reclaim`), at most every ten minutes:
+   * builds that run side by side fill a drive, and a full drive fails every one of them.
+   */
+  async function watchDisk(): Promise<void> {
+    const read = async () => void (freeDisk = await ports.workspace.freeDiskBytes().catch(() => null));
+    await read();
+    if (stopped || !diskIsLow(freeDisk, occupied().length) || ctx.now() - reclaimedAt < RECLAIM_EVERY_MS) return;
+    reclaimedAt = ctx.now();
+    const before = freeGb();
+    // busy for the moment: no run may start in a worktree while files are deleted from it
+    const idle = store.openTasks().map((t) => t.id).filter((id) => !busy.has(id) && !hasWorker(id) && !occupied().some((r) => r.taskId === id));
+    for (const id of idle) busy.add(id);
+    try {
+      await Promise.all(idle.map((id) => ports.workspace.reclaim(id).catch(() => {})));
+    } finally {
+      for (const id of idle) busy.delete(id);
+    }
+    await read();
+    if (!stopped) store.event({ type: 'workspace.reclaimed', level: 'warn', message: `Disk space ran low (${before} free): deleted the build output of ${idle.length} idle worktrees, ${freeGb()} are free now` });
   }
 
   function schedule(): void {
@@ -532,7 +561,7 @@ export function createEngine(ctx: Ctx) {
   }
 
   return {
-    schedule, idle, recover, cancelRuns, occupied,
+    schedule, watchDisk, idle, recover, cancelRuns, occupied,
     foreignHead,
     /** inside a control-plane step that has no run row (publishing, merging) */
     isBusy: (taskId: string) => busy.has(taskId),
