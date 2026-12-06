@@ -9,7 +9,7 @@ import type { ChangeBatch } from './types';
 
 const repo: Repo = { id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', autoStart: true, priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null };
 const blank: Omit<Task, 'version' | 'updatedAt'> = {
-  id: 't1', repoId: 'r1', kind: 'issue', number: 1, title: 'A task', url: '', author: 'alice', contributorOwned: false, labels: ['agent'], state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null,
+  id: 't1', repoId: 'r1', kind: 'issue', number: 1, title: 'A task', brief: null, url: '', author: 'alice', contributorOwned: false, labels: ['agent'], state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null,
   priority: 2, complexity: null, scope: ['src/a/'], dependsOn: [], plan: null, baseRef: null, baseSha: null, branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null,
   prNumber: null, prUrl: null, revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: 1, createdAt: '2026-01-15T12:00:00.000Z',
 };
@@ -93,7 +93,7 @@ describe('task transitions', () => {
 
 describe('migrations', () => {
   /** Fills a database of an older schema through today's store, which also writes columns that came later: they are lent for the writes and taken back. */
-  const LATER = [['repos', 'auto_start INTEGER NOT NULL DEFAULT 0'], ['tasks', 'started_at TEXT']] as const;
+  const LATER = [['repos', 'auto_start INTEGER NOT NULL DEFAULT 0'], ['tasks', 'started_at TEXT'], ['tasks', 'brief TEXT']] as const;
   function fillOld(db: ReturnType<typeof openDb>, fill: (store: ReturnType<typeof createStore>) => void): void {
     for (const [table, column] of LATER) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column}`);
     fill(createStore(db, () => Date.UTC(2026, 0, 15, 12)));
@@ -144,7 +144,7 @@ describe('migrations', () => {
 
   it('moves stored policies off the names the service used on GitHub, so they still validate', () => {
     const db = openDb(':memory:');
-    migrate(db, 'core', MIGRATIONS.slice(0, -2));
+    migrate(db, 'core', MIGRATIONS.slice(0, -3));
     const old = 'eligibility:\n  trustedLabels:\n    - craftops\nbranches:\n  botPrefix: craftops/\npublishing:\n  prBodyTemplate: "Closes #{issue}\\n\\n_Opened as a draft by CraftOps. A human must review and merge._"\n';
     fillOld(db, (store) => store.saveRepo({ ...repo, policyOverride: 'branches:\n  botPrefix: "craftops/"\n' }));
     db.prepare("INSERT INTO policy_versions (repo_id, version, yaml, workflow_md, author, note, created_at) VALUES (NULL, 1, ?, ?, '{}', NULL, '2026-01-15T12:00:00.000Z')").run(old, 'label `craftops`, branch `craftops/issue-1`');

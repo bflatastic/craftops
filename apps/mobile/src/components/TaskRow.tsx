@@ -1,4 +1,4 @@
-import type { Task, TaskAction } from '@craftops/contracts';
+import { taskRef, type Task, type TaskAction } from '@craftops/contracts';
 import { STATE_META, space } from '@craftops/design-tokens';
 import { Link } from 'expo-router';
 import { memo, useState } from 'react';
@@ -49,7 +49,7 @@ export const TaskRow = memo(function TaskRow({ task, repo, block, startable = fa
         <Link.Trigger>
           <Row
             onLongPress={Platform.OS === 'ios' ? undefined : () => setSheetOpen(true)}
-            accessibilityLabel={`${meta.label}. Number ${task.number}, ${task.title}. ${repo}.${cause ? ` ${cause}` : ''}${progress ? ` ${progress}` : ''}`}
+            accessibilityLabel={`${meta.label}. ${taskRef(task).replace('#', 'Number ')}, ${task.title}. ${repo}.${cause ? ` ${cause}` : ''}${progress ? ` ${progress}` : ''}`}
             accessibilityHint="Opens the task. Touch and hold for actions."
             accessibilityState={{ busy: pending !== null }}
             accessibilityActions={choices.map(({ id, label }) => ({ name: id, label }))}
@@ -60,7 +60,7 @@ export const TaskRow = memo(function TaskRow({ task, repo, block, startable = fa
               <View style={styles.meta}>
                 <StatusBadge state={task.state} />
                 <T variant="secondary" color="textMuted" style={styles.tabular}>
-                  #{task.number}
+                  {taskRef(task)}
                 </T>
                 <T variant="secondary" color="textMuted" numberOfLines={1} style={styles.shrink}>
                   {repo}
@@ -85,7 +85,7 @@ export const TaskRow = memo(function TaskRow({ task, repo, block, startable = fa
           ))}
         </Link.Menu>
       </Link>
-      {sheetOpen ? <ActionSheet title={`#${task.number} ${task.title}`} message={block} choices={choices} onClose={() => setSheetOpen(false)} /> : null}
+      {sheetOpen ? <ActionSheet title={`${taskRef(task)} ${task.title}`} message={block} choices={choices} onClose={() => setSheetOpen(false)} /> : null}
     </>
   );
 });

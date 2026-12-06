@@ -154,7 +154,7 @@ function columnsFor(segment: Segment, repoNames: ReadonlyMap<string, string>): A
 
 const getKey = (t: Task) => t.id;
 const openTask = (t: Task) => navigate(taskPath(t.id));
-const prText = (t: Task) => fullText(t, t.prNumber ?? t.number);
+const prText = (t: Task) => fullText(t, `#${t.prNumber ?? t.number}`);
 
 function PullRequestList() {
   const tasks = useTasks();

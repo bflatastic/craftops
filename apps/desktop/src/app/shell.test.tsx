@@ -111,11 +111,22 @@ describe('the first page', () => {
     await waitFor(() => expect(sent[1]).toEqual({ taskIds: ['p1', 'p3'], action: { action: 'start' } }));
   });
 
-  it('has nothing to pick where every enabled repository works by itself', async () => {
+  it('offers features to pick even where every enabled repository works by itself, and asks for a roadmap to be read', async () => {
+    h.dispose();
+    const feature = makeTask({ id: 'f1', kind: 'feature', number: 1, title: 'Export the canvas as PNG', state: 'discovered', startedAt: null });
+    const reading = makeTask({ id: 'm1', kind: 'roadmap', number: 1, title: 'Find features in the roadmap documents', state: 'closed', stateReason: 'Found 1 feature in ROADMAP.md. Pick the ones to work on.' });
+    h = createHarness(makeSnapshot({ repos: [makeRepo({ autoStart: true })], tasks: [feature, reading, makeTask({ id: 'i1', number: 7, state: 'discovered', startedAt: null })] }));
+    const asked: string[] = [];
+    h.routes.set('POST /repos/r1/roadmap', () => (asked.push('r1'), { taskId: 'm2', ok: true, error: null }));
     await h.connect();
     h.render(<Shell />);
-    expect(main().getByRole('heading', { name: 'Needs your attention' })).toBeTruthy();
-    expect(main().queryByRole('heading', { name: 'Pick what to work on' })).toBeNull();
+    // the issue starts by itself here; the feature waits, named by what it is
+    const rows = within(main().getByRole('list', { name: 'Tasks waiting to be started' })).getAllByRole('listitem');
+    expect(rows.map((row) => row.textContent)).toEqual([expect.stringMatching(/^FeatureExport the canvas as PNG/)]);
+    expect(within(rows[0]!).getByRole('button', { name: /^Start ?Feature 1$/ })).toBeTruthy();
+    expect(main().getByText(/Found 1 feature in ROADMAP\.md/)).toBeTruthy();
+    fireEvent.click(main().getByRole('button', { name: 'Find features' }));
+    await waitFor(() => expect(asked).toEqual(['r1']));
   });
 
   it('resumes from the paused strip, after saying what resuming does', async () => {

@@ -168,7 +168,7 @@ describe('policy', () => {
     const dbPath = join(dir, 'craftops.db');
     const first = harness({ dbPath });
     const { ruleFiles: shipped, workflowMd } = first.core.policy(null);
-    expect(shipped.map((file) => file.name)).toEqual(['Issues', 'Bug fixes', 'Pull request reviews']);
+    expect(shipped.map((file) => file.name)).toEqual(['Issues', 'Bug fixes', 'Pull request reviews', 'Features']);
     await first.core.stop();
 
     // as such a server left its database: a global policy without rule files, and no note that directives were added
@@ -182,7 +182,23 @@ describe('policy', () => {
 
     const later = harness({ dbPath, world: first.world });
     expect(later.core.policy(null)).toMatchObject({ version: 3, ruleFiles: [] });
+    const mine = { name: 'Mine', text: 'No default exports.', appliesTo: 'all' as const };
+    later.core.updatePolicy({ repoId: null, yaml: later.core.policy(null).yaml, ruleFiles: [mine] }, USER);
     await later.core.stop();
+
+    // a server from the first version of the shipped directives: it gets the file that is new, next to what it has
+    const v1 = new DatabaseSync(dbPath);
+    v1.exec("UPDATE meta SET value = '1' WHERE key = 'directives_added';");
+    v1.close();
+    const moved = harness({ dbPath, world: first.world });
+    expect(moved.core.policy(null)).toMatchObject({ version: 5, ruleFiles: [mine, shipped.at(-1)] });
+    expect(moved.core.policyHistory(null)[0]).toMatchObject({ author: 'system', note: 'Updated the shipped directives' });
+    moved.core.updatePolicy({ repoId: null, yaml: moved.core.policy(null).yaml, ruleFiles: [mine] }, USER);
+    await moved.core.stop();
+    // deleted afterwards: it stays deleted
+    const again = harness({ dbPath, world: first.world });
+    expect(again.core.policy(null)).toMatchObject({ version: 6, ruleFiles: [mine] });
+    await again.core.stop();
     rmSync(dir, { recursive: true, force: true });
   });
 

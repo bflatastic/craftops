@@ -143,6 +143,16 @@ export const Policy = z.object({
       firstContactNote: z.string().default('').describe('A line added to the posted review of a pull request whose author you have never replied to before, for example an invitation to your community chat. Empty = nothing is added.'),
     })
     .prefault({}),
+  features: z
+    .object({
+      documents: z
+        .array(z.string())
+        .default([])
+        .describe(
+          'The documents features are taken from when you ask for a repository’s roadmap to be read, as paths in the repository (for example ROADMAP.md or docs/parity.md). Empty = CraftOps looks for roadmap, parity, TODO and plan documents itself; the finished roadmap task says which it used. The implement model does the reading.',
+        ),
+    })
+    .prefault({}),
   screen: z
     .object({
       control: z
@@ -184,9 +194,9 @@ export type PolicyIssue = z.infer<typeof PolicyIssue>;
 /** every file goes into the agents' instructions on each run, so the total stays bounded */
 export const RULE_FILE_LIMITS = { files: 10, name: 80, text: 10_000 } as const;
 /** Which work a rule file is read for: all of it, or one kind of task (the other values are task kinds). */
-export const RuleFileScope = z.enum(['all', 'issue', 'pr_review']);
+export const RuleFileScope = z.enum(['all', 'issue', 'pr_review', 'feature']);
 export type RuleFileScope = z.infer<typeof RuleFileScope>;
-export const RULE_FILE_SCOPE_LABELS: Record<RuleFileScope, string> = { all: 'All work', issue: 'Issues', pr_review: 'Pull request reviews' };
+export const RULE_FILE_SCOPE_LABELS: Record<RuleFileScope, string> = { all: 'All work', issue: 'Issues', pr_review: 'Pull request reviews', feature: 'Features' };
 /**
  * Instructions an admin writes in their own words, for every repository (the global policy) or for one.
  * The agents working on a task read every file that applies to it.

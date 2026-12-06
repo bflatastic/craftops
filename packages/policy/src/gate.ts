@@ -1,3 +1,4 @@
+import { ownWork } from '@craftops/contracts';
 import type { GateResult, PublicationRequest } from '@craftops/contracts';
 import { isBotBranch, isProtectedBranch, matchesAny } from './rules';
 
@@ -41,7 +42,7 @@ export function checkPublication(req: PublicationRequest): GateResult {
     need(reviewed, STALE_REVIEW);
   } else if (operation === 'push_branch' || operation === 'create_draft_pr' || operation === 'merge') {
     const merge = operation === 'merge';
-    const theirs = task.kind !== 'issue' || task.contributorOwned;
+    const theirs = !ownWork(task) || task.contributorOwned;
     if (merge && theirs) need(policy.publishing.autoMergeReviewedPrs, 'Merging other people’s pull requests by itself is turned off in the rules (publishing.autoMergeReviewedPrs).');
     else if (merge) need(policy.publishing.autoMerge, 'Merging by itself is turned off in the rules (publishing.autoMerge).');
     else if (theirs) reasons.push(...(operation === 'push_branch' ? contributorBranchRefusals(req) : ['This task reviews a pull request someone else opened: CraftOps opens none for it.']));

@@ -1,5 +1,5 @@
 import { accepted } from '@craftops/api-client';
-import { CHAT_IMAGE, CHAT_LIMITS, chatFilesProblem, splitChat, type ChatAttachment, type ChatMessage, type Task } from '@craftops/contracts';
+import { CHAT_IMAGE, CHAT_LIMITS, chatFilesProblem, splitChat, taskRef, type ChatAttachment, type ChatMessage, type Task } from '@craftops/contracts';
 import { layout, radius, space } from '@craftops/design-tokens';
 import { File } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
@@ -214,7 +214,7 @@ export default function ChatScreen() {
   const newestFirst = [...thread].reverse();
   return (
     <View ref={root} style={styles.fill} onLayout={() => root.current?.measureInWindow((_x, y) => setTop(y))}>
-      <Stack.Screen options={{ title: `Chat · #${task.number}` }} />
+      <Stack.Screen options={{ title: `Chat · ${taskRef(task)}` }} />
       <KeyboardAvoidingView style={styles.fill} behavior="padding" keyboardVerticalOffset={top}>
         <StatusStrip />
         {newestFirst.length === 0 && !running ? (

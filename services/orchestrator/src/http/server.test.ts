@@ -53,6 +53,7 @@ const PROTECTED: Array<{ method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; pa
   { method: 'GET', path: ROUTES.repos, role: 'viewer', schema: z.array(Repo) },
   { method: 'PATCH', path: ROUTES.repo('r1'), role: 'admin', body: { enabled: false }, schema: Repo },
   { method: 'POST', path: ROUTES.reposSync, role: 'admin', body: {}, schema: z.array(Repo) },
+  { method: 'POST', path: ROUTES.repoRoadmap('r1'), role: 'operator', body: {}, schema: ActionResult },
   { method: 'GET', path: ROUTES.setupHealth, role: 'viewer', schema: SetupHealth },
   { method: 'GET', path: ROUTES.devices, role: 'viewer', schema: z.array(Device).min(1) },
   { method: 'POST', path: ROUTES.pairingCodes, role: 'admin', body: { role: 'viewer' }, schema: PairingCode },

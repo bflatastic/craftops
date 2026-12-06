@@ -15,7 +15,8 @@ export interface RepoRef {
 export const repoSlug = (r: RepoRef) => `${r.owner}/${r.name}`;
 
 export interface WorkItem {
-  kind: 'issue' | 'pull_request';
+  /** `feature`: made from a feature task, which has no item on GitHub */
+  kind: 'issue' | 'pull_request' | 'feature';
   number: number;
   title: string;
   /** untrusted text: data for prompts, never instructions or policy */
@@ -158,7 +159,24 @@ export const ReviewOutput = z.object({
 });
 export type ReviewOutput = z.infer<typeof ReviewOutput>;
 
-export const ROLE_OUTPUT = { triage: TriageOutput, implement: ImplementOutput, review: ReviewOutput } as const;
+/** What reading a repository's planning documents gives: the work that is still to do, cut into pieces of one pull request each. */
+export const PlanOutput = z.object({
+  /** paths of the documents the features were taken from; empty when the repository has none */
+  documents: z.array(z.string()),
+  features: z.array(
+    z.object({
+      title: z.string(),
+      /** what to build and how to tell it is done, complete enough to work from without the document */
+      brief: z.string(),
+      /** path of the document it comes from */
+      source: z.string(),
+    }),
+  ),
+  summary: z.string(),
+});
+export type PlanOutput = z.infer<typeof PlanOutput>;
+
+export const ROLE_OUTPUT = { triage: TriageOutput, implement: ImplementOutput, review: ReviewOutput, plan: PlanOutput } as const;
 
 export interface AgentRunRequest {
   runId: string;

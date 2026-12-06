@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { AI_ROLES, ROLE_OUTPUT, ZERO_USAGE, addUsage, awaitsStart, canTransition } from '@craftops/contracts';
+import { AI_ROLES, ROLE_OUTPUT, ZERO_USAGE, addUsage, awaitsStart, canTransition, taskRef } from '@craftops/contracts';
 import type { AgentRole, AgentRunRequest, AgentRunResult, FailureClass, Policy, RuleFile, Run, SchedulerDecision, SchedulerInput, Task, TaskKind, Usage } from '@craftops/contracts';
 import { backoffMs, planDispatch, scopesOverlap } from '@craftops/scheduler';
 import { redactSecrets } from '@craftops/worker';
@@ -174,7 +174,7 @@ export function createEngine(ctx: Ctx) {
     const until = ctx.now() + Math.min(Math.max(hintMs, backoffMs(strikes, backoffBaseSeconds, backoffMaxSeconds)), backoffMaxSeconds * 1000);
     store.backoffs.set('task', task.id, until);
     const reason = `${who} ${kind}; retrying after ${clock(until)}`;
-    store.event({ type: 'rate_limit.backoff', level: 'warn', repoId: task.repoId, taskId: task.id, runId: run?.id ?? null, message: `#${task.number}: ${reason}`, data: { who, retryAfterMs: hintMs, until } });
+    store.event({ type: 'rate_limit.backoff', level: 'warn', repoId: task.repoId, taskId: task.id, runId: run?.id ?? null, message: `${taskRef(task)}: ${reason}`, data: { who, retryAfterMs: hintMs, until } });
     // only work with nothing to lose goes back through the queue; a later stage waits in place
     if (run?.stage === 'planning' && canTransition(task.state, 'rate_limited')) store.transition(task.id, 'rate_limited', { reason, runId: run.id });
     else store.updateTask(task.id, { stateReason: reason });
@@ -183,7 +183,7 @@ export function createEngine(ctx: Ctx) {
 
   /** Nothing from a worktree whose `.git` entry was changed by the code that ran in it is trusted. */
   function quarantine(task: Task, runId: string | null): void {
-    store.event({ type: 'security.worktree_tampered', level: 'error', repoId: task.repoId, taskId: task.id, runId, message: `#${task.number}: something that ran in the checkout changed its git metadata. The change was discarded, the task is parked and nothing from that run is published.` });
+    store.event({ type: 'security.worktree_tampered', level: 'error', repoId: task.repoId, taskId: task.id, runId, message: `${taskRef(task)}: something that ran in the checkout changed its git metadata. The change was discarded, the task is parked and nothing from that run is published.` });
     if (canTransition(task.state, 'blocked')) store.transition(task.id, 'blocked', { runId, reason: 'The agent changed git metadata in its checkout; the change was discarded — needs human review' });
   }
 
@@ -195,7 +195,7 @@ export function createEngine(ctx: Ctx) {
       if (isTampered(error)) return quarantine(task, null);
       const hint = retryHint(error);
       if (hint !== null) return void slowDown(task, 'GitHub', hint, null);
-      store.event({ type: 'publication.failed', level: 'error', repoId: task.repoId, taskId, message: `${what} failed for #${task.number}: ${errorText(error)}` });
+      store.event({ type: 'publication.failed', level: 'error', repoId: task.repoId, taskId, message: `${what} failed for ${taskRef(task)}: ${errorText(error)}` });
       consumeAttempt(task, `${what} failed: ${errorText(error)}`, true);
     });
   }

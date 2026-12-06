@@ -105,6 +105,8 @@ export interface Core {
   repos(): Repo[];
   patchRepo(id: string, patch: RepoPatch, actor: Actor): Repo | null;
   syncRepos(actor: Actor): Promise<Repo[]>;
+  /** Starts a roadmap task for the repository: its planning documents are read and what is still to build is listed as feature tasks. `taskId` is that task. */
+  readRoadmap(repoId: string, actor: Actor): ActionResult;
 
   setupHealth(): Promise<SetupHealth>;
   /** Already signature-verified and normalized. Deduplicates by delivery id; returns false for a duplicate. */

@@ -1,4 +1,4 @@
-import { PRIORITY_LABELS, type Check, type Finding, type Task, type TaskAction, type TaskDetail } from '@craftops/contracts';
+import { KIND_SOURCE, PRIORITY_LABELS, taskRef, type Check, type Finding, type Task, type TaskAction, type TaskDetail } from '@craftops/contracts';
 import { STATE_META, space, type Tone } from '@craftops/design-tokens';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
@@ -21,6 +21,8 @@ const PLAN_LINES_COLLAPSED = 8;
 const FILES_SHOWN = 30;
 const TIMELINE_SHOWN = 8;
 const PRIORITY_OPTIONS = PRIORITY_LABELS.map((label, id) => ({ id, label }));
+/** said before GitHub's number; a feature or a roadmap reading is named in full by `taskRef` */
+const KIND_PREFIX: Partial<Record<Task['kind'], string>> = { issue: 'Issue ', pr_review: 'PR ' };
 
 interface Mark {
   label: string;
@@ -215,7 +217,7 @@ export default function TaskScreen() {
 
   return (
     <View style={styles.fill}>
-      <Stack.Screen options={{ title: `#${task.number}` }} />
+      <Stack.Screen options={{ title: taskRef(task) }} />
       <ScrollView contentInsetAdjustmentBehavior="automatic" stickyHeaderIndices={[0]} contentContainerStyle={styles.content} refreshControl={refreshControl}>
         <StatusStrip />
         <View style={styles.header}>
@@ -225,7 +227,8 @@ export default function TaskScreen() {
           <View style={styles.meta}>
             <StatusBadge state={task.state} />
             <T variant="secondary" color="textMuted">
-              {task.kind === 'pr_review' ? 'PR' : 'Issue'} #{task.number}
+              {KIND_PREFIX[task.kind]}
+              {taskRef(task)}
             </T>
             <T variant="secondary" color="textMuted" style={styles.shrink}>
               {repo ? repoLabel(repo) : 'Unknown repository'}
@@ -241,9 +244,9 @@ export default function TaskScreen() {
           ) : null}
         </View>
 
-        <Row onPress={() => openExternal(task.prUrl ?? task.url)} accessibilityLabel={task.prUrl ? `Open pull request ${task.prNumber ?? ''} on GitHub` : 'Open on GitHub'}>
+        <Row onPress={() => openExternal(task.prUrl ?? task.url)} accessibilityLabel={task.prUrl ? `Open pull request ${task.prNumber ?? ''} on GitHub` : `Open the ${KIND_SOURCE[task.kind].toLowerCase()} on GitHub`}>
           <T color="accent" style={styles.fill}>
-            {task.prUrl ? `Open pull request #${task.prNumber ?? task.number} on GitHub` : 'Open on GitHub'}
+            {task.prUrl ? `Open pull request #${task.prNumber ?? task.number} on GitHub` : `Open the ${KIND_SOURCE[task.kind].toLowerCase()} on GitHub`}
           </T>
           <Icon name="external" color={c.accentText} size={16} />
         </Row>
@@ -261,6 +264,17 @@ export default function TaskScreen() {
 
         <SectionHeader title="Priority" detail={pending === 'reprioritize' ? ACTION_PENDING.reprioritize : undefined} />
         <Chips label="Priority" options={PRIORITY_OPTIONS} value={task.priority} disabled={block !== null || pending !== null || !actions.includes('reprioritize')} onChange={(priority) => priority !== task.priority && void run({ action: 'reprioritize', priority })} />
+
+        {task.brief ? (
+          <>
+            <SectionHeader title="What to build" />
+            <View style={styles.block}>
+              <T variant="secondary" selectable>
+                {task.brief}
+              </T>
+            </View>
+          </>
+        ) : null}
 
         {task.plan ? (
           <>

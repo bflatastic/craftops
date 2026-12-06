@@ -1,5 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog';
-import { ATTENTION_STATES, type Task, type TaskState } from '@craftops/contracts';
+import { ATTENTION_STATES, taskRef, type Task, type TaskState } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
 import { CircleAlert, FlaskConical, Loader, Pause, Play, RefreshCw, Search, Wifi, WifiOff, X } from 'lucide-react';
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
@@ -259,7 +259,7 @@ function Background() {
     if (!previous || previous.size === 0) return;
     for (const t of tasks) {
       if (previous.get(t.id) !== t.state && t.state in prefs && prefs[t.state as keyof NotifyPrefs]) {
-        void platform.notify(STATE_META[t.state].label, `#${t.number} ${t.title}${t.stateReason ? ` — ${t.stateReason}` : ''}`).catch(() => {});
+        void platform.notify(STATE_META[t.state].label, `${taskRef(t)} ${t.title}${t.stateReason ? ` — ${t.stateReason}` : ''}`).catch(() => {});
       }
     }
   }, [tasks]);

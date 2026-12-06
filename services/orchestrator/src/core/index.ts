@@ -3,9 +3,9 @@ import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { backup as sqliteBackup } from 'node:sqlite';
-import { RuleFile, awaitsStart, canTransition, chatFilesProblem, isTerminal, repoSlug, resumeTarget, ruleFilesProblem } from '@craftops/contracts';
+import { RuleFile, ZERO_USAGE, awaitsStart, canTransition, chatFilesProblem, isTerminal, ownWork, repoSlug, resumeTarget, ruleFilesProblem, taskRef } from '@craftops/contracts';
 import type { ActionResult, Actor, Change, Policy, PolicyDocument, PolicyIssue, PolicyUpdate, Repo, SendMessageBody, ServerStatus, SetupItem, Task, TaskAction, TaskState } from '@craftops/contracts';
-import { DEFAULT_POLICY_YAML, DEFAULT_RULE_FILES, DEFAULT_WORKFLOW_MD, resolvePolicy } from '@craftops/policy';
+import { DEFAULT_POLICY_YAML, DEFAULT_RULE_FILES, DEFAULT_WORKFLOW_MD, RULE_FILES_VERSION, resolvePolicy, upgradeRuleFiles, upgradeWorkflowMd } from '@craftops/policy';
 import { scopesOverlap } from '@craftops/scheduler';
 import { DEMO_POLICY_YAML, buildDemoSeed } from '@craftops/test-fixtures';
 import type { DemoSeed } from '@craftops/test-fixtures';
@@ -130,13 +130,17 @@ export function createCore(opts: CoreOptions): Core {
     if (!store.policies.latest(null)) {
       const demo = opts.mode === 'demo' && resolvePolicy(DEMO_POLICY_YAML, null).ok;
       store.policies.add({ repoId: null, yaml: demo ? DEMO_POLICY_YAML : DEFAULT_POLICY_YAML, workflowMd: DEFAULT_WORKFLOW_MD, ruleFiles: DEFAULT_RULE_FILES, author: 'system', note: demo ? 'Demo preset' : 'Shipped defaults' });
-    } else if (store.meta.get(DIRECTIVES_ADDED) === null) {
-      // a server from before the shipped directives existed gets them once, unless it already has rule files of its own
+    } else if (store.meta.get(DIRECTIVES_ADDED) !== String(RULE_FILES_VERSION)) {
+      // a server from before the shipped directives existed gets them once, unless it already has rule files of its own;
+      // one from an earlier version of them gets what changed, in the files nobody edited
       const global = store.policies.latest(null)!;
-      if (!global.ruleFiles.length) store.policies.add({ ...global, ruleFiles: DEFAULT_RULE_FILES, author: 'system', note: 'Added the shipped directives' });
+      const earlier = store.meta.get(DIRECTIVES_ADDED) !== null;
+      const ruleFiles = earlier ? upgradeRuleFiles(global.ruleFiles) : global.ruleFiles.length ? global.ruleFiles : DEFAULT_RULE_FILES;
+      const workflowMd = earlier && global.workflowMd !== null ? upgradeWorkflowMd(global.workflowMd) : global.workflowMd;
+      if (ruleFiles !== global.ruleFiles || workflowMd !== global.workflowMd) store.policies.add({ ...global, ruleFiles, workflowMd, author: 'system', note: 'Updated the shipped directives' });
     }
-    // never again: deleting them afterwards is the admin's choice
-    store.meta.set(DIRECTIVES_ADDED, '1');
+    // once per version: editing or deleting them afterwards is the admin's choice
+    store.meta.set(DIRECTIVES_ADDED, String(RULE_FILES_VERSION));
     if (store.meta.get('paused') === null) store.meta.set('paused', opts.startPaused ? '1' : '0');
   });
   if (opts.mode === 'demo' && !store.repos().length && !store.taskCount()) loadDemoSeed(opts.ports.demoSeed ?? buildDemoSeed(now()));
@@ -179,7 +183,7 @@ export function createCore(opts: CoreOptions): Core {
       case 'start':
         if (!awaitsStart(task, store.repo(task.repoId))) return 'This task does not wait to be started';
         store.updateTask(task.id, { ...started, stateReason: null });
-        store.event({ type: 'task.started', repoId: task.repoId, taskId: task.id, actor, message: `#${task.number} was started by ${actor.id}` });
+        store.event({ type: 'task.started', repoId: task.repoId, taskId: task.id, actor, message: `${taskRef(task)} was started by ${actor.id}` });
         return null;
       case 'pause':
         if (!canTransition(task.state, 'paused')) return already;
@@ -209,12 +213,12 @@ export function createCore(opts: CoreOptions): Core {
         store.deleteTask(task.id);
         engine.removeWorkspace(task.id);
         void rm(attachmentDir(attachmentsDir, task.id), { recursive: true, force: true }).catch(() => {});
-        store.event({ type: 'task.deleted', level: 'warn', repoId: task.repoId, actor, message: `#${task.number} was deleted by ${actor.id}, with its history` });
+        store.event({ type: 'task.deleted', level: 'warn', repoId: task.repoId, actor, message: `${taskRef(task)} was deleted by ${actor.id}, with its history` });
         return null;
       case 'reprioritize':
         if (isTerminal(task.state)) return already;
         store.updateTask(task.id, { priority: action.priority });
-        store.event({ type: 'task.reprioritized', repoId: task.repoId, taskId: task.id, actor, message: `#${task.number} priority changed from ${task.priority} to ${action.priority}`, data: { from: task.priority, to: action.priority } });
+        store.event({ type: 'task.reprioritized', repoId: task.repoId, taskId: task.id, actor, message: `${taskRef(task)} priority changed from ${task.priority} to ${action.priority}`, data: { from: task.priority, to: action.priority } });
         return null;
     }
   }
@@ -234,7 +238,7 @@ export function createCore(opts: CoreOptions): Core {
 
   /** Why a task takes no messages, in plain words; null when it does. */
   function chatClosed(task: Task): string | null {
-    if (task.kind !== 'issue') return 'Chat is for work CraftOps does itself. This task only reviews someone else’s pull request.';
+    if (!ownWork(task)) return task.kind === 'roadmap' ? 'Chat is for work CraftOps does itself. This task only reads the roadmap documents.' : 'Chat is for work CraftOps does itself. This task only reviews someone else’s pull request.';
     if (isTerminal(task.state)) return `This task is ${words(task.state)} and takes no more messages.`;
     if (engine.foreignHead(task)) return 'Someone else pushed to this branch, so CraftOps no longer changes it.';
     return null;
@@ -258,7 +262,7 @@ export function createCore(opts: CoreOptions): Core {
     }
     store.write(() => {
       store.chat.add({ ...message, role: 'user', agent: null, author, text: input.text.trim(), status: 'queued', runId: null });
-      store.event({ type: 'task.message', repoId: task.repoId, taskId: id, actor, message: `Message for #${task.number} from ${author}${input.now ? ', to be read at once' : ''}`, data: { messageId: message.id, attachments: files.length } });
+      store.event({ type: 'task.message', repoId: task.repoId, taskId: id, actor, message: `Message for ${taskRef(task)} from ${author}${input.now ? ', to be read at once' : ''}`, data: { messageId: message.id, attachments: files.length } });
       if (input.now) stopRunsOf(id, `Stopped to read a new message from ${author}`);
     });
     void tick().catch(report);
@@ -270,7 +274,7 @@ export function createCore(opts: CoreOptions): Core {
     if (!task) return chatResult(id, 'Task not found');
     if (!store.chat.queued(id).length) return chatResult(id, 'No message is waiting.');
     store.write(() => {
-      store.event({ type: 'task.message', repoId: task.repoId, taskId: id, actor, message: `Waiting messages for #${task.number} are read at once`, data: {} });
+      store.event({ type: 'task.message', repoId: task.repoId, taskId: id, actor, message: `Waiting messages for ${taskRef(task)} are read at once`, data: {} });
       stopRunsOf(id, 'Stopped to read the waiting messages');
     });
     void tick().catch(report);
@@ -441,6 +445,26 @@ export function createCore(opts: CoreOptions): Core {
         if (next.enabled) reconciler.markDirty(id);
         store.event({ type: 'repo.updated', repoId: id, actor, message: `${repoSlug(next)} settings changed`, data: { enabled: next.enabled, mode: next.mode, autoStart: next.autoStart, priority: next.priority } });
         return next;
+      });
+    },
+    readRoadmap(repoId, actor) {
+      return store.write((): ActionResult => {
+        const refuse = (error: string): ActionResult => ({ taskId: '', ok: false, error });
+        const repo = store.repo(repoId);
+        if (!repo) return refuse('Repository not found');
+        if (!repo.enabled) return refuse('Enable this repository first.');
+        if (store.tasksIn(repo.id).some((t) => t.kind === 'roadmap' && !isTerminal(t.state))) return refuse('The roadmap of this repository is already being read.');
+        const number = Number(store.meta.get(`roadmap_seq:${repo.id}`) ?? 0) + 1;
+        store.meta.set(`roadmap_seq:${repo.id}`, String(number));
+        const at = store.iso();
+        const task = store.insertTask({
+          id: randomUUID(), repoId: repo.id, kind: 'roadmap', number, title: 'Find features in the roadmap documents', brief: null, url: `https://github.com/${repo.owner}/${repo.name}`, author: actor.id,
+          // asked for by a person, so it does not wait to be started
+          contributorOwned: false, labels: [], state: 'discovered', stateReason: null, pausedFrom: null, startedAt: at, priority: 1, complexity: null, scope: [], dependsOn: [], plan: null, baseRef: null, baseSha: null,
+          branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null, revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: policyVersion(), createdAt: at,
+        });
+        store.event({ type: 'roadmap.requested', repoId: repo.id, taskId: task.id, actor, message: `${actor.id} asked for the roadmap of ${repoSlug(repo)} to be read` });
+        return { taskId: task.id, ok: true, error: null };
       });
     },
     async syncRepos(actor) {

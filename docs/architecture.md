@@ -41,9 +41,12 @@ pr_review tasks:  queued → validating (read-only) → reviewing → waiting_ci
                   (waiting_ci only when the rules require CI; a failed required check keeps the task there, named)
                   with publishing.fixReviewedPrs: reviewing → revising → validating → reviewing, then the fix is pushed on top of
                   the author's commits (bounded by review.maxRevisions; given up → reviewed once more as it is, changes_requested)
+roadmap tasks:    discovered → closed   (one read-only run reads the planning documents; every entry it finds becomes a feature task)
+feature tasks:    the first line, from discovered; started by a person only
 side states:      waiting_dependency · waiting_scope_lock · rate_limited · paused · blocked · failed · cancelled · superseded · closed
 ```
 
+- A task has a kind: `issue` and `pr_review` come from GitHub, `roadmap` and `feature` exist only here. A roadmap task is made when a person asks for a repository's planning documents to be read (`POST /repos/:id/roadmap`); its one run has the `plan` role, works read-only in a checkout and returns the documents it used and the features still missing. Each becomes a `feature` task with a brief and its own count per repository (`Feature 3`, branch `agent/feature-3-…`), unless a tracked task already has that title. `awaitsStart` holds a feature in every repository until a person starts it; from there it is own work like an issue (`ownWork`): triage, implement, validate, review, draft pull request, and `completed` once that pull request merges.
 - The legal edges live in `packages/contracts/src/task.ts` (`canTransition`). One store function performs every transition and writes the audit event in the same transaction.
 - Each stage consumes exactly one **run**. A run is claimed in an `IMMEDIATE` SQLite transaction that re-checks slot limits and scope locks, so the concurrency limit is transactional, not advisory. A stopped run keeps its slot until its worker process has exited, or for 8 seconds at most.
 - Runs heartbeat. A run whose lease goes stale is marked `lease_lost`; its task stays in its stage and is re-dispatched. Results carry a **fencing token** and are discarded if the run was superseded.

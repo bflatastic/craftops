@@ -1,4 +1,4 @@
-import { isTerminal, type Check, type Finding, type Run, type Task, type TaskDetail as TaskDetailData } from '@craftops/contracts';
+import { isTerminal, KIND_LABELS, KIND_SOURCE, ownWork, taskRef, type Check, type Finding, type Run, type Task, type TaskDetail as TaskDetailData } from '@craftops/contracts';
 import { ArrowDownToLine, ChevronDown, ChevronRight, ExternalLink as ExternalIcon, CircleCheck, CircleDashed, CircleHelp, CircleMinus, CircleX, Maximize2, MessageSquareWarning, Minimize2, TriangleAlert, X } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'wouter';
@@ -83,6 +83,12 @@ function Summary({ task, detail }: { task: Task; detail: TaskDetailData }) {
   const maxRevisions = (policy.data?.effective as { review?: { maxRevisions?: number } } | undefined)?.review?.maxRevisions;
   return (
     <div className="overflow-y-auto px-4 py-4">
+      {task.brief && (
+        <>
+          <Heading>What to build</Heading>
+          <p className="whitespace-pre-wrap break-words">{task.brief}</p>
+        </>
+      )}
       <Heading>Plan</Heading>
       {task.plan ? <p className="whitespace-pre-wrap break-words">{task.plan}</p> : <p className="text-muted">No plan yet — it is written when an agent starts planning.</p>}
 
@@ -489,21 +495,21 @@ export function TaskDetail({ id, expanded, onToggleExpand, onClose }: { id: stri
   }
 
   const needsAttention = groupOf(task.state) === 'attention';
-  const tab = picked ?? (task.kind === 'issue' && !isTerminal(task.state) ? 'chat' : 'summary');
+  const tab = picked ?? (ownWork(task) && !isTerminal(task.state) ? 'chat' : 'summary');
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 flex-col gap-2 border-b border-line px-4 pt-2.5 pb-3">
         <div className="flex items-start gap-2">
           <h2 className="min-w-0 flex-1 break-words text-md font-semibold">
-            <span className="font-normal text-muted">#{task.number}</span> {task.title}
+            <span className="font-normal text-muted">{taskRef(task)}</span> {task.title}
           </h2>
           {chrome}
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted">
           <StatusBadge state={task.state} className="text-fg" />
           <span>{repoNames.get(task.repoId) ?? task.repoId}</span>
-          <span>{task.kind === 'pr_review' ? 'PR review' : 'Issue'}</span>
-          <ExternalLink url={task.url}>{task.kind === 'pr_review' ? 'Pull request' : 'Issue'} on GitHub</ExternalLink>
+          <span>{KIND_LABELS[task.kind]}</span>
+          <ExternalLink url={task.url}>{KIND_SOURCE[task.kind]} on GitHub</ExternalLink>
           {task.prUrl && task.prUrl !== task.url && <ExternalLink url={task.prUrl}>Pull request #{task.prNumber}</ExternalLink>}
         </div>
         {task.stateReason && <p className={cn('break-words', needsAttention ? 'text-warning' : 'text-muted')}>{task.stateReason}</p>}

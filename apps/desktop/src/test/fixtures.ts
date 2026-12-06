@@ -11,6 +11,7 @@ export const makeTask = (over: Partial<Task> = {}): Task => ({
   title: 'Fix canvas zoom',
   url: 'https://github.com/acme/app/issues/101',
   author: 'octo',
+  brief: null,
   contributorOwned: false,
   labels: ['agent'],
   state: 'queued',

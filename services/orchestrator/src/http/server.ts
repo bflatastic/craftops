@@ -289,6 +289,7 @@ export function createServer(core: Core, opts: ServerOptions): FastifyInstance {
       api.get(ROUTES.repos, () => core.repos());
       api.patch<Id>(pattern(ROUTES.repo), admin, (req) => found(core.patchRepo(req.params.id, parse(RepoPatch, req.body), actorOf(req)), 'Repository'));
       api.post(ROUTES.reposSync, admin, (req) => core.syncRepos(actorOf(req)));
+      api.post<Id>(pattern(ROUTES.repoRoadmap), operator, (req) => core.readRoadmap(req.params.id, actorOf(req)));
       api.get(ROUTES.setupHealth, () => core.setupHealth());
 
       api.get(ROUTES.devices, (req) => auth.devices(deviceOf(req).id));

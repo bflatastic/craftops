@@ -110,4 +110,6 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE tasks ADD COLUMN started_at TEXT;
   UPDATE tasks SET started_at = created_at WHERE id IN (SELECT task_id FROM runs WHERE role != 'triage');
   `,
+  // Features taken from a repository's roadmap documents: what each one is to build is kept with its task.
+  'ALTER TABLE tasks ADD COLUMN brief TEXT;',
 ];
