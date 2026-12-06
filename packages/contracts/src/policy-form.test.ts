@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
-import { DEFAULT_POLICY } from './policy';
+import { DEFAULT_POLICY, MODEL_IDS } from './policy';
 import { getAt, parseDraft, policySections, setAt, structuredYaml, toDraft } from './policy-form';
 
 const fields = policySections(DEFAULT_POLICY).flatMap((section) => section.fields);
@@ -16,6 +16,13 @@ describe('policySections', () => {
     expect(field('concurrency.perProvider')).toMatchObject({ kind: 'json' });
     expect(field('publishing.prBodyTemplate')).toMatchObject({ kind: 'text' });
     expect(field('models.review.reasoningEffort')).toMatchObject({ kind: 'enum', optional: true });
+    // a model is chosen from what its provider takes, not typed
+    expect(field('models.review.model')).toMatchObject({ kind: 'enum', options: MODEL_IDS.codex, optional: false });
+    expect(field('models.implement.model')).toMatchObject({ kind: 'enum', options: MODEL_IDS.claude });
+    // one written into the YAML is kept as a choice; a provider with no list keeps the text field
+    const custom = policySections({ models: { review: { provider: 'codex', model: 'gpt-next' }, triage: { provider: 'mock', model: 'm1' } } })[0]!.fields;
+    expect(custom.find((f) => f.id === 'models.review.model')).toMatchObject({ kind: 'enum', options: [...MODEL_IDS.codex!, 'gpt-next'] });
+    expect(custom.find((f) => f.id === 'models.triage.model')).toMatchObject({ kind: 'string', options: null });
     expect(field('budgets.dailyUsd')?.description).toMatch(/today/);
   });
 

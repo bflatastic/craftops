@@ -1,4 +1,4 @@
-import { HARD_RULES, Policy } from './policy';
+import { HARD_RULES, MODEL_IDS, Policy } from './policy';
 import { changedFrom, isMap, toYaml } from './yaml';
 
 /**
@@ -94,14 +94,17 @@ function kindOf(value: unknown, schema: ReturnType<typeof schemaAt>): FieldKind 
   return value === undefined && schema.optional ? (PRIMITIVE_KINDS[schema.type ?? ''] ?? null) : null;
 }
 
-function collectFields(value: unknown, path: string[], out: FieldDef[] = []): FieldDef[] {
+function collectFields(value: unknown, path: string[], out: FieldDef[] = [], group: Json = {}): FieldDef[] {
   const schema = schemaAt(path);
   const kind = kindOf(value, schema);
   if (kind === 'group') {
     const map = value as Json;
-    for (const key of new Set([...Object.keys(map), ...schema.keys])) collectFields(map[key], [...path, key], out);
+    for (const key of new Set([...Object.keys(map), ...schema.keys])) collectFields(map[key], [...path, key], out, map);
   } else if (kind) {
-    out.push({ path, id: path.join('.'), label: path.slice(1).map(humanize).join(' · ') || humanize(path[0] ?? ''), description: schema.description, kind, options: schema.options, optional: schema.optional });
+    // a role's model is picked from what its provider takes; one written into the YAML stays selectable
+    const models = path[0] === 'models' && path.at(-1) === 'model' && typeof value === 'string' ? MODEL_IDS[String(group.provider)] : undefined;
+    const options = models ? [...new Set([...models, value as string])] : schema.options;
+    out.push({ path, id: path.join('.'), label: path.slice(1).map(humanize).join(' · ') || humanize(path[0] ?? ''), description: schema.description, kind: models ? 'enum' : kind, options, optional: schema.optional });
   }
   return out;
 }

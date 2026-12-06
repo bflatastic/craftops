@@ -75,6 +75,19 @@ describe('the first page', () => {
     expect(main().queryByRole('heading', { name: 'Pick what to work on' })).toBeNull();
   });
 
+  it('narrows the repository list to what is typed in its search', async () => {
+    h.dispose();
+    h = createHarness(makeSnapshot({ repos: [makeRepo({ enabled: false }), makeRepo({ id: 'r2', name: 'docs-site', enabled: false })], tasks: [], runs: [] }));
+    await h.connect();
+    h.render(<Shell />);
+    expect(main().getAllByRole('switch')).toHaveLength(2);
+    // every word has to occur, in any order and case
+    fireEvent.change(main().getByRole('searchbox', { name: 'Search repositories' }), { target: { value: 'SITE acme' } });
+    await waitFor(() => expect(main().getAllByRole('switch').map((s) => s.getAttribute('aria-label'))).toEqual(['Enable acme/docs-site']));
+    fireEvent.change(main().getByRole('searchbox', { name: 'Search repositories' }), { target: { value: 'nothing-like-it' } });
+    await waitFor(() => expect(main().getByText('No repository matches.')).toBeTruthy());
+  });
+
   it('lists what was found where the user picks the work, and starts only what is asked for', async () => {
     h.dispose();
     const found = [makeTask({ id: 'p1', number: 201, title: 'Crash on paste', state: 'discovered', priority: 2 }), makeTask({ id: 'p2', number: 202, title: 'Dark mode flicker', state: 'discovered', priority: 0 }), makeTask({ id: 'p3', number: 203, title: 'Slow export', state: 'discovered', priority: 3 })];

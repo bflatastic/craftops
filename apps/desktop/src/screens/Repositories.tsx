@@ -1,11 +1,12 @@
 import { PRIORITY_LABELS, REPO_LIMITS, REPO_MODE_LABELS, WORK_LABELS, automaticNote, enableNote, grantsMore, repoGrants, type Repo, type RepoPatch } from '@craftops/contracts';
 import { CircleAlert, CircleCheck, CircleHelp, CircleX, RefreshCw } from 'lucide-react';
-import { createContext, memo, use, useMemo, useState } from 'react';
+import { createContext, memo, use, useDeferredValue, useMemo, useState } from 'react';
 import { Link } from 'wouter';
 import { SnapshotGate } from '../app/Shell';
 import { useSession } from '../app/session';
 import { useAction, useGate, useRepos, useTasks } from '../app/store';
-import { ActionError, Badge, Button, cn, ConfirmDialog, EmptyState, RelativeTime, Select, Switch, toast, VirtualTable, type Column, type SelectOption } from '../ui';
+import { wordMatcher } from '../lib/fuzzy';
+import { ActionError, Badge, Button, cn, ConfirmDialog, EmptyState, RelativeTime, SearchInput, Select, Switch, toast, VirtualTable, type Column, type SelectOption } from '../ui';
 
 const MODE_OPTIONS: ReadonlyArray<SelectOption<Repo['mode']>> = (['read_only', 'draft_pr'] as const).map((value) => ({ value, label: REPO_MODE_LABELS[value] }));
 const WORK_OPTIONS: ReadonlyArray<SelectOption<keyof typeof WORK_LABELS>> = (['pick', 'automatic'] as const).map((value) => ({ value, label: WORK_LABELS[value] }));
@@ -139,6 +140,13 @@ export function RepoList() {
   }, [action.pending, action.run, api, gate]);
 
   const sorted = useMemo(() => [...repos].sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.priority - b.priority || repoName(a).localeCompare(repoName(b))), [repos]);
+  const [query, setQuery] = useState('');
+  // typing stays instant with hundreds of repositories: the list catches up after the keystroke
+  const deferredQuery = useDeferredValue(query);
+  const visible = useMemo(() => {
+    const matches = wordMatcher(deferredQuery);
+    return sorted.filter((repo) => matches(repoName(repo)));
+  }, [sorted, deferredQuery]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -146,16 +154,17 @@ export function RepoList() {
         <span className="min-w-0 flex-1 text-muted">
           {gate ?? `${repos.filter((r) => r.enabled).length} of ${repos.length} enabled. Nothing is discovered or run in a repository until it is enabled.`} <ActionError error={action.error} />
         </span>
+        <SearchInput label="Search repositories" value={query} onChange={setQuery} className="w-56!" />
         <Button icon={<RefreshCw size={14} aria-hidden />} pending={action.pending === 'sync'} disabled={!!action.pending} disabledReason={gate} onClick={() => action.run('sync', () => api.syncRepos(), (list) => `Synced ${list.length} repositories from GitHub`)}>
           Sync from GitHub
         </Button>
       </div>
-      {sorted.length ? (
+      {visible.length ? (
         <ControlsContext value={controls}>
-          <VirtualTable rows={sorted} columns={COLUMNS} getKey={(r) => r.id} label="Repositories" scrollKey="repositories" />
+          <VirtualTable rows={visible} columns={COLUMNS} getKey={(r) => r.id} label="Repositories" scrollKey="repositories" />
         </ControlsContext>
       ) : (
-        <EmptyState title="No repositories yet. Sync to read the repositories CraftOps can reach on GitHub." />
+        <EmptyState title={sorted.length ? 'No repository matches.' : 'No repositories yet. Sync to read the repositories CraftOps can reach on GitHub.'} />
       )}
       {confirm && (
         <ConfirmDialog

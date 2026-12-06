@@ -41,7 +41,7 @@ export function createLivePorts(config: Config): { ports: Ports; secrets: string
   // acting as a person, the commits are that person's too; a GitHub App commits as "Automation"
   const author = token ? ghAuthor() : null;
   const cli = config.agentAuth === 'cli';
-  // Codex reports tokens, not money: without this table its spend is estimated at the adapter's deliberately high fallback price
+  // Codex reports tokens, not money: this table overrides the list prices the adapter knows
   let prices: ReturnType<typeof parseCodexPrices>;
   try {
     prices = parseCodexPrices(process.env.CRAFTOPS_CODEX_PRICES);

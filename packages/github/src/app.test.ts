@@ -440,4 +440,30 @@ describe('publication', () => {
     expect(comments[1]?.body).toBe('third\n\n<!-- review -->');
     expect(count(`POST ${R}/issues/9/comments`)).toBe(1);
   });
+
+  it('posts no second comment on a commit the account already commented on', async () => {
+    const comment = (id: number, login: string, created_at: string) => ({ id, user: { login }, body: 'Thanks, two things.', created_at, html_url: `https://github.com/acme/widgets/pull/9#issuecomment-${id}` });
+    // the account's owner, or another tool of theirs, wrote comment 2 by hand: it carries no marker
+    const comments = [comment(1, 'mallory', '2026-12-03T00:00:00Z'), comment(2, 'craftops-test[bot]', '2026-12-02T00:00:00Z')];
+    const { github, count } = setup({
+      [`GET ${R}/issues/9/comments`]: () => ({ body: comments }),
+      [`GET ${R}/commits/old`]: { body: { sha: 'old', commit: { committer: { date: '2026-12-01T00:00:00Z' } } } },
+      [`GET ${R}/commits/new`]: { body: { sha: 'new', commit: { committer: { date: '2026-12-02T12:00:00Z' } } } },
+      [`POST ${R}/issues/9/comments`]: ({ body }) => {
+        const created = { ...comment(3, 'craftops-test[bot]', '2026-12-04T00:00:00Z'), body: body.body };
+        comments.push(created);
+        return { status: 201, body: created };
+      },
+      [`PATCH ${R}/issues/comments/3`]: ({ body }) => ({ body: Object.assign(comments[2] as object, { body: body.body }) }),
+    });
+
+    expect(await github.upsertComment(repo, 9, { marker: 'review', body: 'first', unlessAnswered: 'old' })).toEqual({ url: 'https://github.com/acme/widgets/pull/9#issuecomment-2', already: true });
+    expect(count(`POST ${R}/issues/9/comments`)).toBe(0);
+    // a commit that came after that comment has not been answered; someone else's later comment does not count
+    expect(await github.upsertComment(repo, 9, { marker: 'review', body: 'second', unlessAnswered: 'new' })).toEqual({ url: 'https://github.com/acme/widgets/pull/9#issuecomment-3' });
+    // from then on the marked comment is the one kept up to date, whatever else the account says
+    expect(await github.upsertComment(repo, 9, { marker: 'review', body: 'third', unlessAnswered: 'old' })).toEqual({ url: 'https://github.com/acme/widgets/pull/9#issuecomment-3' });
+    expect(comments[2]?.body).toBe('third\n\n<!-- review -->');
+    expect(count(`POST ${R}/issues/9/comments`)).toBe(1);
+  });
 });

@@ -506,6 +506,28 @@ describe('community pull requests', () => {
     await h.core.stop();
   });
 
+  it('posts no review comment on a commit the account already commented on', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy('publishing:\n  postReviewComments: true\n');
+    h.codex.script.review = { output: changes('Must fix') };
+    // the account's owner, or another tool of theirs, already answered the commit that is there now
+    const said = { kind: 'comment' as const, author: await h.github.botLogin(), at: '2026-12-02T00:00:00Z', state: null, path: null, line: null, body: 'Thanks @mika, two things.' };
+    const pr = h.github.addPr(REPO, { title: 'Fix ruler labels', author: 'mika', discussion: [said] });
+    h.github.commitAt(REPO, pr.pr!.headSha, '2026-12-01T00:00:00Z');
+    await h.settle();
+
+    const posted = () => h.core.events({ type: 'publication.comment', limit: 5 }).map((e) => [e.message, e.data.already]);
+    expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'changes_requested', reviewedSha: pr.pr!.headSha });
+    expect(posted()).toEqual([[`Review feedback not posted on #${pr.number}: this account already commented on ${pr.pr!.headSha.slice(0, 7)}`, true]]);
+
+    // the author pushes again: that commit has no answer yet
+    h.github.commitAt(REPO, h.github.movePrHead(REPO, pr.number), '2026-12-03T00:00:00Z');
+    await h.settle();
+    expect(posted()[0]).toEqual([`Review feedback posted on #${pr.number}`, false]);
+    await h.core.stop();
+  });
+
   it('adds the first-contact line only for an author who was never answered, and keeps it on that pull request', async () => {
     const h = harness();
     await h.enable();

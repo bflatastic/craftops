@@ -107,8 +107,12 @@ export interface GitHubPort {
    * GitHub refuses: a 4xx `status` (other than 408 and 429) is a refusal that will not go away by itself (branch rules, a conflict, a moved head, missing permission).
    */
   mergePullRequest(repo: RepoRef, number: number, sha: string): Promise<void>;
-  /** Creates or updates the single comment carrying `marker` (a hidden HTML comment), so retries never duplicate. */
-  upsertComment(repo: RepoRef, number: number, input: { marker: string; oldMarkers?: readonly string[]; body: string }): Promise<{ url: string }>;
+  /**
+   * Creates or updates the single comment carrying `marker` (a hidden HTML comment), so retries never duplicate.
+   * `unlessAnswered` (a commit of the pull request): when the marked comment does not exist yet and the account already commented after that commit
+   * (its owner, or another tool of theirs), nothing is posted; `already` is then true and `url` is that earlier comment.
+   */
+  upsertComment(repo: RepoRef, number: number, input: { marker: string; oldMarkers?: readonly string[]; body: string; unlessAnswered?: string }): Promise<{ url: string; already?: boolean }>;
 }
 
 /* ───────────── agents ───────────── */

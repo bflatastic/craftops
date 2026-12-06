@@ -70,7 +70,7 @@ Two reviews were run by agents that did not write the code.
 - H1/H2 — "ready for merge review" now needs positive CI evidence for the head commit and is taken back when it changes.
 - H3 — commits CraftOps did not make on its own branch are re-validated and re-reviewed read-only, never built on.
 - H4/H5 — "Fixes #N" counts only from a maintainer's open PR; eligibility is re-decided on every pass.
-- H6 — Codex spend is priced from `CRAFTOPS_CODEX_PRICES`; an unknown model is charged at a deliberately high fallback.
+- H6 — Codex spend is priced from list prices (`CRAFTOPS_CODEX_PRICES` overrides them); an unknown model is charged at a deliberately high fallback.
 - M1–M7, L1–L9 — gate re-checked at publish time, untrusted text delimited in prompts, model output redacted before storage and neutralised before GitHub, usage of cancelled runs charged, and smaller items.
 
 A regression introduced by that pass was caught in the demo and fixed: a ready task whose check re-ran was sent back through the queue and re-implemented. It now returns to "Waiting for CI".
@@ -98,7 +98,7 @@ The control plane is deterministic code; models never decide what is published. 
 ## Before going live
 
 1. Sign in on the server's computer: `gh auth login`, `claude`, `codex login`. For a shared server use a GitHub App and API keys instead ([github-app.md](github-app.md), [providers.md](providers.md)).
-2. Fill `CRAFTOPS_CODEX_PRICES` with current prices (costs are estimates on CLI logins either way).
+2. Check the Codex list prices in `packages/agent-adapters/src/codex.ts` are current, or set `CRAFTOPS_CODEX_PRICES` (costs are estimates on CLI logins either way).
 3. Start in live mode: repositories start disabled, read-only and on "You pick", so nothing runs until you start a task.
 4. Run one repository in read-only mode and read the eligible-task preview before switching it to draft PR mode.
 5. Install Docker and enable container isolation if any repository runs code you do not fully trust.
