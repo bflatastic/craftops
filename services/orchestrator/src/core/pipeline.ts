@@ -116,8 +116,10 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const [self, discussion, referenced] = await Promise.all([github.botLogin(), github.getPullRequestDiscussion(repo, item.number), Promise.all(numbers.map((n) => github.getWorkItem(repo, n)))]);
     return {
       author: thankable(item.author, self), self, discussion, referenced: referenced.filter((found) => found !== null), open: store.tasksIn(repo.id).filter((t) => t.id !== task.id && !isTerminal(t.state)),
-      // what GitHub says describes the commit it has: a fix that is not pushed yet already carries the base branch
-      conflictsWith: item.pr?.mergeable === false && fixBase(task.id) === null ? item.pr.baseRef : null, fixes: fixCommits(task.id),
+      // What GitHub says describes the commit it has: a fix that is not pushed yet already carries the base branch. Each time the
+      // base branch moves GitHub has no answer for a while: a conflict already found for this commit (`resolveConflict`) stands until it has.
+      conflictsWith: item.pr && fixBase(task.id) === null && (item.pr.mergeable === false || (item.pr.mergeable === null && store.note.get('conflict', task.id) === item.pr.headSha)) ? item.pr.baseRef : null,
+      fixes: fixCommits(task.id),
     };
   }
   /** The operator's line for an author they never replied to. A task whose comment carried it keeps it, whatever is answered elsewhere later. */
