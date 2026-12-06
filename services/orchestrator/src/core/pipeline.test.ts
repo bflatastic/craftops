@@ -970,6 +970,28 @@ describe('a waiting pull request that starts to conflict with its base branch', 
     expect(lastComment(h)).not.toContain('**Conflicts:**');
     await h.core.stop();
   });
+
+  it('still resolves a conflict it found when GitHub is working it out again as the review starts', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy(`${VALIDATION}  runContributorCode: host\n`);
+    h.workspace.conflicts = ['src/rulers.ts'];
+    const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
+    const theirs = pr.pr!.headSha;
+    await h.settle();
+
+    const onGitHub = h.github.item(REPO, pr.number).pr!;
+    onGitHub.mergeable = false;
+    // the base branch moves once more right after the conflict was found: GitHub has no answer when the review asks
+    h.github.intercept.getPullRequestDiff = () => void (onGitHub.mergeable = null);
+    h.clock.advance(AFTER_A_WHILE);
+    await h.settle();
+    const task = h.task(pr.number, 'pr_review');
+    expect(task.headSha).not.toBe(theirs);
+    expect(h.workspace.merges).toEqual([{ taskId: task.id, baseRef: 'main' }]);
+    expect(h.workspace.pushes).toEqual([expect.objectContaining({ branch: 'fix-rulers', sha: task.headSha, onto: theirs })]);
+    await h.core.stop();
+  });
 });
 
 describe('an approved pull request that cannot be brought up to date', () => {
