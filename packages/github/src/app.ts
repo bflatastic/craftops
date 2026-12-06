@@ -300,12 +300,13 @@ function createPort(identity: Identity): GitHubPort {
 
     async mergePullRequest(repo, number, sha) {
       const { gh, at } = await on(repo);
-      const [{ data: pr }, { data: settings }] = await Promise.all([gh.rest.pulls.get({ ...at, pull_number: number }), gh.rest.repos.get(at)]);
+      const { data: pr } = await gh.rest.pulls.get({ ...at, pull_number: number });
       // a draft cannot be merged
       await undraft(gh, pr);
-      // the first method the repository allows; `sha` makes GitHub refuse when the head is no longer the reviewed commit
-      const merge_method = settings.allow_squash_merge !== false ? 'squash' : settings.allow_merge_commit !== false ? 'merge' : 'rebase';
-      await gh.rest.pulls.merge({ ...at, pull_number: number, sha, merge_method });
+      // always a merge commit under GitHub's usual title, so the pull request's commits stay in the history; a repository
+      // that allows none refuses. `sha` makes GitHub refuse when the head is no longer the reviewed commit.
+      const from = pr.head.repo?.owner.login ?? pr.head.user?.login;
+      await gh.rest.pulls.merge({ ...at, pull_number: number, sha, merge_method: 'merge', ...(from && { commit_title: `Merge pull request #${number} from ${from}/${pr.head.ref}` }) });
     },
 
     async findOpenPrByHead(repo, headBranch) {

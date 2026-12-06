@@ -12,8 +12,8 @@ import { ActionSheet, Button, Row, StatusBadge, T, type Choice } from './ui';
 
 type RowAction = Exclude<ActionId, 'reprioritize'>;
 
-/** States that are waiting on something or someone: the row says why, not only the detail screen. */
-const SHOWS_CAUSE = new Set(['waiting', 'review', 'attention']);
+/** States that are waiting on something or someone, or have an agent at work (which may be resolving a conflict): the row says so, not only the detail screen. */
+const SHOWS_CAUSE = new Set(['active', 'waiting', 'review', 'attention']);
 
 /**
  * One task in a list. Memoized: the realtime reducer keeps the object identity of every task that did not change,

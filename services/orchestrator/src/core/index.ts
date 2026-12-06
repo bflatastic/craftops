@@ -364,6 +364,7 @@ export function createCore(opts: CoreOptions): Core {
       : (ticking ??= (async () => {
           await reconciler.ifDue();
           takeUpMessages();
+          await engine.watchDisk();
           engine.schedule();
         })().finally(() => {
           ticking = null;

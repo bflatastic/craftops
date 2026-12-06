@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { copyFile, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readFile, realpath, rm, statfs, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { ChangedFile, ValidationResult, WorkspacePort } from '@craftops/contracts';
@@ -65,6 +65,13 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   const emptyFile = join(root, 'empty');
   const worktree = (taskId: string) => join(root, 'worktrees', taskId);
   const stateFile = (taskId: string) => join(root, 'state', `${taskId}.json`);
+  /** Deletes a task's checkout and what was recorded about it; git forgets the worktree at its next prune. */
+  const discard = async (taskId: string) => {
+    await rm(worktree(taskId), RM);
+    await rm(stateFile(taskId), { force: true });
+  };
+  /** true when both name the same directory, however each of them is spelled */
+  const sameDir = async (a: string, b: string) => (await realpath(a).catch(() => a)) === (await realpath(b).catch(() => b));
   const identity = opts.botIdentity ?? { name: 'Automation', email: 'automation@noreply.invalid' };
   const container = opts.container ?? null;
   /** who a commit or a merge is made as */
@@ -212,6 +219,12 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
           await rm(path, RM);
           await git(bare, ['worktree', 'prune']);
           await rm(gitDir, RM);
+          // a branch belongs to one task: a checkout of ours that still holds it was left by a task that is gone, and git would refuse
+          const holder = checkoutSha ? undefined : /^worktree (.+)$/m.exec((await git(bare, ['worktree', 'list', '--porcelain'])).split(/\r?\n\r?\n/).find((entry) => entry.split(/\r?\n/).includes(`branch refs/heads/${branch}`)) ?? '')?.[1];
+          if (holder && (await sameDir(holder, worktree(basename(holder))))) {
+            await discard(basename(holder));
+            await git(bare, ['worktree', 'prune']);
+          }
           if (checkoutSha) await git(bare, ['worktree', 'add', '--quiet', '--detach', path, checkoutSha]);
           else if (await hasRef(`refs/heads/${branch}`)) await git(bare, ['worktree', 'add', '--quiet', path, branch]);
           else {
@@ -357,11 +370,18 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
     async remove(taskId) {
       assertSegment('task id', taskId);
       const tree = await load(taskId);
-      await rm(worktree(taskId), RM);
-      await rm(stateFile(taskId), { force: true });
+      await discard(taskId);
       if (tree && existsSync(join(tree.bare, 'HEAD'))) await git(tree.bare, ['worktree', 'prune']);
     },
 
     capabilities,
+
+    freeDiskBytes: () => statfs(root).then((disk) => disk.bavail * disk.bsize, () => null),
+
+    async reclaim(taskId) {
+      assertSegment('task id', taskId);
+      // -X: only what git ignores. Untracked work that is not ignored stays, and so does everything committed.
+      if (await load(taskId)) await git(await open(worktree(taskId)), ['clean', '-ffdqX']);
+    },
   };
 }

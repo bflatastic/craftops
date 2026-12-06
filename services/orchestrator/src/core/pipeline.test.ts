@@ -831,9 +831,13 @@ describe('a waiting pull request that starts to conflict with its base branch', 
     // the base branch moved on and the two no longer merge
     pr().mergeable = false;
     h.workspace.conflicts = ['src/tooltip.ts'];
+    let shown: string | null = null;
+    h.claude.script.implement = { effect: () => void (shown = h.task(issue).stateReason) };
     h.clock.advance(AFTER_A_WHILE);
     await h.settle();
     const task = h.task(issue);
+    // while the agent worked, the task said what it was doing
+    expect(shown).toBe('Resolving the conflict with main in 1 file');
     // the base branch moving on is not the work's fault: it costs no revision
     expect(task).toMatchObject({ state: 'waiting_ci', revision: 0, prNumber: first.prNumber });
     expect(task.headSha).not.toBe(first.headSha);

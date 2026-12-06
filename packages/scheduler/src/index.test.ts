@@ -78,6 +78,17 @@ describe('planDispatch: slots', () => {
     expect(plan({ paused: true, tasks: [task(), task({ state: 'triaged' })] })).toEqual([]);
   });
 
+  it('holds new runs back while the drive has no room for one more', () => {
+    const GB = 1024 ** 3;
+    const [a, b] = [task(), task()];
+    // 5 GB for each run: room for the first, not for a second next to it
+    const decisions = plan({ tasks: [a, b], freeDiskBytes: 9 * GB });
+    expect(of(decisions, a)?.type).toBe('start');
+    expect(of(decisions, b)).toEqual({ type: 'explain', taskId: b.id, reason: 'Waiting for disk space (9 GB free, 10 GB needed to start another run)' });
+    // free space that cannot be told holds nothing back
+    expect(starts(plan({ tasks: [task(), task()], freeDiskBytes: null }))).toHaveLength(2);
+  });
+
   it('starts at most 2 AI runs by default', () => {
     const tasks = [task({ state: 'discovered' }), task({ state: 'discovered' }), task({ state: 'discovered' })];
     const decisions = plan({ tasks });
