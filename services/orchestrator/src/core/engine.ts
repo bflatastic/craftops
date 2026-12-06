@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { AI_ROLES, ROLE_OUTPUT, ZERO_USAGE, addUsage, awaitsStart, canTransition, taskRef, toolLogLine } from '@craftops/contracts';
-import type { AgentRole, AgentRunRequest, AgentRunResult, FailureClass, Policy, RuleFile, Run, SchedulerDecision, SchedulerInput, Task, TaskKind, Usage } from '@craftops/contracts';
+import { AI_ROLES, ATTENTION_STATES, ROLE_OUTPUT, ZERO_USAGE, addUsage, awaitsStart, canTransition, taskRef, toolLogLine } from '@craftops/contracts';
+import type { AgentRole, AgentRunRequest, AgentRunResult, FailureClass, Policy, RuleFile, Run, SchedulerDecision, SchedulerInput, Task, TaskKind, TaskState, Usage } from '@craftops/contracts';
 import { backoffMs, diskIsLow, planDispatch, scopesOverlap } from '@craftops/scheduler';
 import { redactSecrets } from '@craftops/worker';
 import { createPipeline, mergedEarly } from './pipeline';
@@ -497,28 +497,45 @@ export function createEngine(ctx: Ctx) {
   /* ───── disk space ───── */
 
   const RECLAIM_EVERY_MS = 10 * 60_000;
+  /** the work is done for now: the pull request is open, the review is posted, or a person has to look */
+  const AT_REST = new Set<TaskState>([...ATTENTION_STATES, 'waiting_ci', 'changes_requested']);
+  /** the tasks at rest whose build output was deleted when they came to rest */
+  const rested = new Set<string>();
   let freeDisk: number | null = null;
   let reclaimedAt = -RECLAIM_EVERY_MS;
   const freeGb = () => `${Math.floor((freeDisk ?? 0) / 1024 ** 3)} GB`;
+  /** Deletes the build output from the worktrees of these tasks. They are busy meanwhile: no run may start in a worktree while files are deleted from it. */
+  async function reclaim(ids: string[]): Promise<void> {
+    for (const id of ids) busy.add(id);
+    try {
+      await Promise.all(ids.map((id) => ports.workspace.reclaim(id).catch(() => {})));
+    } finally {
+      for (const id of ids) busy.delete(id);
+    }
+  }
   /**
-   * Looks at the free disk space before each scheduler pass, which holds new runs back while it is low. Then the build
-   * output is also deleted from the worktrees nobody is working in (`WorkspacePort.reclaim`), at most every ten minutes:
-   * builds that run side by side fill a drive, and a full drive fails every one of them.
+   * Keeps the worktrees from filling the drive, before each scheduler pass. A task that comes to rest has its build
+   * output deleted (`WorkspacePort.reclaim`), once per rest: it is the largest part of a worktree, and the work itself
+   * stays. The free space is read for the scheduler, which holds new runs back while it is low; then the build output of
+   * every worktree nobody is working in goes too, at most every ten minutes. A full drive fails every build on it.
    */
   async function watchDisk(): Promise<void> {
     const read = async () => void (freeDisk = await ports.workspace.freeDiskBytes().catch(() => null));
     await read();
-    if (stopped || !diskIsLow(freeDisk, occupied().length) || ctx.now() - reclaimedAt < RECLAIM_EVERY_MS) return;
+    if (stopped) return;
+    const open = store.openTasks();
+    const runs = occupied();
+    const unused = ({ id }: Task) => !busy.has(id) && !hasWorker(id) && !runs.some((r) => r.taskId === id);
+    const resting = open.filter((t) => AT_REST.has(t.state));
+    for (const id of rested) if (!resting.some((t) => t.id === id)) rested.delete(id);
+    const cameToRest = resting.filter((t) => !rested.has(t.id) && unused(t)).map((t) => t.id);
+    for (const id of cameToRest) rested.add(id);
+    if (cameToRest.length) track(reclaim(cameToRest));
+    if (!diskIsLow(freeDisk, runs.length) || ctx.now() - reclaimedAt < RECLAIM_EVERY_MS) return;
     reclaimedAt = ctx.now();
     const before = freeGb();
-    // busy for the moment: no run may start in a worktree while files are deleted from it
-    const idle = store.openTasks().map((t) => t.id).filter((id) => !busy.has(id) && !hasWorker(id) && !occupied().some((r) => r.taskId === id));
-    for (const id of idle) busy.add(id);
-    try {
-      await Promise.all(idle.map((id) => ports.workspace.reclaim(id).catch(() => {})));
-    } finally {
-      for (const id of idle) busy.delete(id);
-    }
+    const idle = open.filter(unused).map((t) => t.id);
+    await reclaim(idle);
     await read();
     if (!stopped) store.event({ type: 'workspace.reclaimed', level: 'warn', message: `Disk space ran low (${before} free): deleted the build output of ${idle.length} idle worktrees, ${freeGb()} are free now` });
   }

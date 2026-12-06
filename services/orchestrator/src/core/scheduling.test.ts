@@ -76,6 +76,22 @@ describe('concurrency limits', () => {
     await h.core.stop();
   });
 
+  it('deletes the build output of a task when its work comes to rest, once, and not while it is worked on', async () => {
+    const h = harness();
+    await h.enable();
+    const id = h.issue('Opens a pull request');
+    await h.round();
+    expect(h.task(id).state).not.toBe('waiting_ci');
+    expect(h.workspace.reclaimed).toEqual([]);
+
+    await h.settle();
+    expect(h.task(id).state).toBe('waiting_ci');
+    expect(h.workspace.reclaimed).toEqual([h.task(id).id]);
+    await h.pump();
+    await h.pump();
+    expect(h.workspace.reclaimed).toHaveLength(1);
+  });
+
   it('holds new agents back while disk space is low, and wins space back from the worktrees nobody works in', async () => {
     const h = harness();
     await h.enable();
@@ -84,11 +100,12 @@ describe('concurrency limits', () => {
     expect(h.task(first).state).toBe('waiting_ci');
 
     const GB = 1024 ** 3;
+    const atRest = h.workspace.reclaimed.length;
     h.workspace.diskFree = 2 * GB;
     const second = h.issue('Waits for room');
     await h.pump();
     expect(h.task(second)).toMatchObject({ state: 'discovered', stateReason: 'Waiting for disk space (2 GB free, 5 GB needed to start another run)' });
-    expect(h.workspace.reclaimed).toContain(h.task(first).id);
+    expect(h.workspace.reclaimed.slice(atRest)).toContain(h.task(first).id);
     expect(h.eventTypes()).toContain('workspace.reclaimed');
     // not again on every pass
     const reclaims = h.workspace.reclaimed.length;
