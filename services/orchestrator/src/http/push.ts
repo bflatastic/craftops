@@ -1,4 +1,4 @@
-import { Policy, type Change } from '@craftops/contracts';
+import { noticeOf, Policy, type Change } from '@craftops/contracts';
 import type { Core } from '../core/types';
 import type { Auth } from './auth';
 
@@ -53,14 +53,8 @@ export function createPushNotifier(core: Core, auth: Auth, opts: PushOptions): (
         const before = taskState.get(task.id);
         taskState.set(task.id, task.state);
         if (before === task.state) return [];
-        const base = { key: task.id, taskId: task.id, body: task.stateReason ? `${task.title}: ${task.stateReason}` : task.title };
-        const pull = `#${task.prNumber ?? task.number} ${task.title}`;
-        if (task.state === 'ready_for_merge') return [{ ...base, kind: 'prReady', title: 'PR ready for your review', body: pull }];
-        // a task completes only on a merge, by CraftOps or by someone on GitHub
-        if (task.state === 'completed') return [{ ...base, kind: 'merged', title: 'Pull request merged', body: pull }];
-        if (task.state === 'blocked') return [{ ...base, kind: 'blocker', title: 'Task blocked' }];
-        if (task.state === 'failed') return [{ ...base, kind: 'failure', title: 'Task failed' }];
-        return [];
+        const notice = noticeOf(task.state, task, task.stateReason);
+        return notice ? [{ key: task.id, taskId: task.id, ...notice }] : [];
       }
       case 'task_deleted':
         taskState.delete(change.data.id);

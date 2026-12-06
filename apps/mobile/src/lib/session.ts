@@ -13,7 +13,7 @@ import { createStore } from './tiny-store';
 /** The device token lives in the Keychain / Keystore only. */
 const SESSION_KEY = 'craftops.session';
 /** Non-secret local data (expo-sqlite key-value store). */
-export const KV = { snapshot: 'craftops.snapshot', notifyPrefs: 'craftops.notify', push: 'craftops.push' } as const;
+export const KV = { snapshot: 'craftops.snapshot', notifyPrefs: 'craftops.notify', push: 'craftops.push', inboxSeen: 'craftops.inboxSeen' } as const;
 /** A burst of realtime changes becomes one write. */
 const CACHE_WRITE_DELAY_MS = 2000;
 

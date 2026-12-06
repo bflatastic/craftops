@@ -99,6 +99,7 @@ Local service install, remote Linux/VPS deployment, Tailscale, TLS, backup/resto
 | **Budgets** | Per task, daily and monthly caps in Rules. Enforced by the scheduler: at the cap, no new AI run starts. |
 | **Rules** | Global policy plus per-repository overrides (typed YAML), validated server-side, versioned and audited. On mobile, a device paired as admin edits the same settings and turns repositories on and off under Settings → Automation. |
 | **Audit** | Activity shows every transition, policy change, pairing and external mutation. |
+| **Inbox** | What a person is told about, the latest first, in both apps: a pull request that is ready or merged, a task that is blocked or failed. Entries not shown on that device yet are marked and counted. |
 | **Devices** | Settings → Devices: pairing codes with a role (viewer / operator / admin), revoke any device. |
 
 ## Repository layout

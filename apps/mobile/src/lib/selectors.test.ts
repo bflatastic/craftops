@@ -1,7 +1,7 @@
 import type { RealtimeState } from '@craftops/api-client';
 import { describe, expect, it } from 'vitest';
 
-import { activeWorkers, connectionAnnouncement, countNeedsYou, eventMessage, filterTasks, groupCounts, isGroupFilter, mergeEvents, needsYou, pickable, selectPhase, selectTasks } from './selectors';
+import { activeWorkers, connectionAnnouncement, countNeedsYou, countUnread, eventMessage, filterTasks, groupCounts, isGroupFilter, mergeEvents, needsYou, notices, pickable, selectPhase, selectTasks } from './selectors';
 import { event, run, snapshot, task } from './test-data';
 
 const state = (over: Partial<RealtimeState> = {}): RealtimeState => ({ status: 'live', snapshot: snapshot(), syncedAt: 1, stale: false, error: null, ...over });
@@ -163,5 +163,21 @@ describe('mergeEvents', () => {
   it('keeps only the requested level', () => {
     const merged = mergeEvents([event(3, { level: 'error' }), event(2)], [event(1, { level: 'error' })], 'error');
     expect(merged.map((e) => e.seq)).toEqual([3, 1]);
+  });
+});
+
+describe('inbox', () => {
+  const told = (seq: number, to: string, ts: string) => event(seq, { type: 'task.transition', taskId: 'a', ts, data: { from: 'reviewing', to } });
+  const events = [told(4, 'completed', '2026-12-06T17:00:00.000Z'), told(3, 'implementing', '2026-12-06T16:00:00.000Z'), told(2, 'blocked', '2026-12-06T15:00:00.000Z'), event(1, { type: 'run.finished', taskId: 'a', data: { to: 'failed' } })];
+
+  it('holds only the transitions a person is told about', () => {
+    expect(notices(events).map((e) => e.seq)).toEqual([4, 2]);
+  });
+
+  it('counts what happened after the newest entry this device has shown', () => {
+    const s = state({ snapshot: snapshot({ recentEvents: events }) });
+    expect(countUnread(s, 0)).toBe(2);
+    expect(countUnread(s, Date.parse('2026-12-06T15:00:00.000Z'))).toBe(1);
+    expect(countUnread(s, Date.parse('2026-12-06T17:00:00.000Z'))).toBe(0);
   });
 });

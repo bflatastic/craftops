@@ -1,5 +1,5 @@
 import type { RealtimeState } from '@craftops/api-client';
-import { ATTENTION_STATES, awaitsStart, type ActivityEvent, type Repo, type Run, type Task, type TaskState } from '@craftops/contracts';
+import { ATTENTION_STATES, awaitsStart, unreadNotices, type ActivityEvent, type Repo, type Run, type Task, type TaskState } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META, type StateMeta } from '@craftops/design-tokens';
 
 export type Group = StateMeta['group'];
@@ -101,6 +101,10 @@ export function mergeEvents(live: ActivityEvent[], older: ActivityEvent[], level
 }
 
 export { eventMessage } from '@craftops/design-tokens';
+
+export { noticesIn as notices, noticeIsNew as isUnread } from '@craftops/contracts';
+/** Inbox entries this device has not shown yet, counted among the events the live feed holds. */
+export const countUnread = (s: RealtimeState, seen: number) => unreadNotices(selectEvents(s), seen);
 
 /**
  * What to say to a screen reader when the connection changes: once when it is lost, once when it is back.

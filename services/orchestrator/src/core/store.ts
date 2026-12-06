@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { SQLInputValue, SQLOutputValue, StatementSync } from 'node:sqlite';
-import { RuleFiles, canTransition, isTerminal, taskRef } from '@craftops/contracts';
+import { NOTICE_STATES, RuleFiles, canTransition, isTerminal, taskRef } from '@craftops/contracts';
 import type { ActivityEvent, Actor, Change, ChangedFile, ChatMessage, Check, EventQuery, Finding, PolicyVersion, Repo, RuleFile, Run, ScopeLock, Task, TaskState } from '@craftops/contracts';
 import { tx } from '../db';
 import type { Db } from '../db';
@@ -213,7 +213,8 @@ export function createStore(db: Db, now: () => number) {
       ['correlation_id = ?', query.correlationId], ['instr(type, ?) = 1', query.typePrefix],
     ];
     const active = filters.filter(([, value]) => value !== undefined);
-    const where = active.length ? `WHERE ${active.map(([clause]) => clause).join(' AND ')}` : '';
+    const clauses = [...(query.notices ? [`type = 'task.transition' AND json_extract(data, '$.to') IN (${NOTICE_STATES.map((state) => `'${state}'`).join(', ')})`] : []), ...active.map(([clause]) => clause)];
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     return select(T.events, `${where} ORDER BY seq DESC LIMIT ?`, ...active.map(([, value]) => value!), query.limit) as ActivityEvent[];
   }
 

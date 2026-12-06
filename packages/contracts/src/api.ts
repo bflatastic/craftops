@@ -133,6 +133,8 @@ export const EventQuery = z.object({
   typePrefix: z.string().optional(),
   correlationId: z.string().optional(),
   level: z.enum(['info', 'warn', 'error']).optional(),
+  /** only what a person is told about (`NOTICES`): the inbox */
+  notices: z.literal('1').optional(),
   limit: z.coerce.number().int().min(1).max(500).default(100),
 });
 export type EventQuery = z.infer<typeof EventQuery>;

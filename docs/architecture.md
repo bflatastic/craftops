@@ -73,6 +73,7 @@ side states:      waiting_dependency · waiting_scope_lock · rate_limited · pa
 - A client that sees a gap discards its copy and refetches the snapshot. After a server restart every client resyncs: `seq` restarts above every value the previous process issued, and a position from before the restart is answered with "refetch".
 - The live log of a running task is kept in memory (last 500 lines) and saved with the task every 3 seconds while lines arrive, so it survives a reconnect and, up to the last save, a crash.
 - The device token travels in the first WebSocket frame, never in a URL.
+- The inbox is not stored on its own: it is the `task.transition` events into the states of `NOTICES` (`GET /events?notices=1`), the table the push notifier words its messages from. Each app keeps the time of the newest entry it has shown; what happened later counts as new.
 
 ## Demo mode
 
