@@ -188,7 +188,7 @@ export const withoutIssue = (template: string): string =>
     .replace(/^[^{}\n]*\{issue\}[^{}\n]*(\n+|$)/gm, '')
     .replace(/#?\{issue\}/g, '');
 
-/** `merged`: the base branch was merged into the checkout of someone's pull request, and these files were left with conflict markers. */
+/** `merged`: the base branch was merged into the checkout because the pull request conflicted with it, and these files were left with conflict markers. */
 export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task; findings: Finding[]; failedChecks: Check[]; operator?: OperatorMessage[]; merged?: { base: string; conflicts: string[] } | null }): string {
   const { item, repo, task, findings, failedChecks, operator = [], merged = null } = input;
   const parts = [describe(item, repo), 'Scope reserved for this task:', untrusted('SCOPE', task.scope.join('\n') || '(not set)')];
@@ -196,12 +196,14 @@ export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task;
   parts.push(...operatorSection(operator));
   const also = operator.some((m) => m.fresh) ? ', do what the new operator messages ask,' : '';
   if (item.kind === 'pull_request') parts.push(`The workspace is a checkout of this pull request's branch, with its author's commits. Fix the problems below${also} and nothing else.`);
-  else if (findings.length || failedChecks.length) parts.push(`This is a revision. Your earlier change is in the workspace. Fix the problems below${also} and nothing else.`);
+  else if (findings.length || failedChecks.length || merged) parts.push(`This is a revision. Your earlier change is in the workspace. Fix the problems below${also} and nothing else.`);
   if (merged?.conflicts.length) {
     parts.push(
       'The base branch was merged into the checkout and the files below were left with conflict markers. Resolve every conflict so that both sides keep what they were meant to do, and leave no marker behind. The merge is committed with your change.',
       untrusted('CONFLICTS', `base branch: ${merged.base}\n${merged.conflicts.join('\n')}`),
     );
+  } else if (merged) {
+    parts.push('The base branch was merged into the checkout and git found no conflict. Make sure the change still builds and works on top of it. The merge is committed with your change.');
   }
   if (findings.length) {
     parts.push('Open review findings:', untrusted('FINDINGS', findings.map((f) => `- [${f.severity}] ${f.file ?? '(general)'}${f.line === null ? '' : `:${f.line}`} ${f.title}\n  ${f.rationale}${f.suggestion ? `\n  Suggestion: ${f.suggestion}` : ''}`).join('\n')));

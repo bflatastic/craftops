@@ -22,7 +22,7 @@ const login = (name: string) => name.replace(/\[bot\]$/i, '').toLowerCase();
 const sameLabels = (a: string[], b: string[]) => a.length === b.length && a.every((label) => b.includes(label));
 
 /** Deterministic reconciliation with GitHub: no model is involved in anything here. */
-export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | 'settleCi' | 'markReady' | 'autoMerge'>) {
+export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | 'settleCi' | 'markReady' | 'autoMerge' | 'checkConflict'>) {
   const { store } = ctx;
   const { github } = ctx.ports;
   let lastRun = -Infinity;
@@ -182,13 +182,18 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
     }
   }
 
-  /** Reads CI for tasks that wait for it, and again for tasks already marked ready: a check that fails or re-runs later takes "ready" back. */
+  /** Looks for conflicts with the base branch on pull requests that wait. Reads CI for tasks that wait for it, and again for tasks already marked ready: a check that fails or re-runs later takes "ready" back. */
   async function checkCi(repo: Repo): Promise<void> {
     const { requireCi } = ctx.policy(repo.id).validation;
     for (const listed of store.tasksIn(repo.id)) {
       let task = listed;
       // only reached after a crash between the two transitions of a publication
       if (task.state === 'draft_pr') task = store.transition(task.id, requireCi ? 'waiting_ci' : 'ready_for_merge', { reason: requireCi ? 'Waiting for CI' : 'The pull request is ready for a human to review and merge' });
+      // a base branch that moved on can leave a waiting pull request in conflict: that is dealt with before its CI is read
+      if (task.state === 'waiting_ci' || task.state === 'ready_for_merge') {
+        await engine.checkConflict(task.id);
+        task = store.mustTask(task.id);
+      }
       const sha = task.headSha;
       if (sha === null || (task.state !== 'waiting_ci' && !(requireCi && task.state === 'ready_for_merge'))) continue;
       engine.settleCi(task.id, sha, requireCi ? cleanCi(await github.getChecks(repo, sha, task.baseRef ?? undefined)) : []);

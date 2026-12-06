@@ -381,7 +381,9 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     // work that is already committed and has nothing to fix (parked for a scope lock, crash, re-queue) is not redone; someone else's commit is never built on
     // operator messages waiting for an answer. Someone else's commit is never built on, so there they keep waiting.
     const asked = foreign ? 0 : store.chat.queued(task.id).length;
-    const needsAgent = !foreign && (run.stage === 'revising' || !hasWork || failedChecks.length > 0 || findings.length > 0 || asked > 0);
+    // our own pull request stopped merging cleanly (see `checkConflict`): the base branch is merged in before the agent goes on
+    const outdated = !fixing && task.headSha !== null && store.note.get('conflict', task.id) === task.headSha;
+    const needsAgent = !foreign && (run.stage === 'revising' || !hasWork || failedChecks.length > 0 || findings.length > 0 || asked > 0 || outdated);
 
     rt.step(run, () => {
       const patch: TaskPatch = { branch: ws.branch, baseRef: baseRefOf(task, repo), baseSha: ws.baseSha };
@@ -401,8 +403,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     let subject = '';
     if (needsAgent) {
       const item = await itemOf(task, repo);
-      // a pull request that conflicts with its base gets the base merged in, and the fixer resolves what git could not
-      const conflicting = fixing && task.headSha !== null && (item.pr?.mergeable === false || reviewRecord(task.id, task.headSha).conflictsWith !== null);
+      // a pull request that conflicts with its base gets the base merged in, and the agent resolves what git could not
+      const conflicting = outdated || (fixing && task.headSha !== null && (item.pr?.mergeable === false || reviewRecord(task.id, task.headSha).conflictsWith !== null));
       const merged = conflicting ? await workspace.mergeBase(ws.path, baseRefOf(task, repo)) : null;
       if (merged) baseSha = merged.baseSha;
       ({ output, result } = await rt.agent(stage, 'implement', {
@@ -872,6 +874,50 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     }
   }
 
+  /**
+   * How often GitHub is asked whether a waiting pull request still merges cleanly: that only changes when its base branch
+   * moves on. A commit is first asked about this long after it was seen, so GitHub has worked out an answer for it.
+   */
+  const CONFLICT_CHECK_MS = 5 * 60_000;
+  const conflictChecked = new Map<string, { head: string; at: number }>();
+
+  /**
+   * A pull request that waits (for CI, or to be merged) starts to conflict when its base branch moves on. Our own is
+   * brought up to date here: the implementer gets the base merged into the branch and resolves what git could not, and
+   * the new commit is validated, reviewed and pushed like any revision. Nothing is rebased, so nothing is force-pushed.
+   * When that cannot be done the task is parked for a person. Someone else's pull request is reviewed again: that
+   * review fixes it when the rules allow, and asks its author when they do not. Each commit is acted on once.
+   */
+  async function checkConflict(taskId: string): Promise<void> {
+    const task = store.mustTask(taskId);
+    const head = task.headSha;
+    const own = ownWork(task);
+    const prNumber = own ? task.prNumber : task.number;
+    const waiting = (t: Task | null | undefined) => (t?.state === 'waiting_ci' || t?.state === 'ready_for_merge') && t.headSha === head;
+    if (!waiting(task) || head === null || prNumber === null || ctx.paused() || rt.busy.has(taskId) || store.note.get('conflict', taskId) === head) return;
+    const checked = conflictChecked.get(taskId);
+    if (checked?.head !== head || ctx.now() - checked.at < CONFLICT_CHECK_MS) return void (checked?.head === head || conflictChecked.set(taskId, { head, at: ctx.now() }));
+    checked.at = ctx.now();
+    const pr = (await github.getWorkItem(repoOf(task), prNumber))?.pr;
+    // null: GitHub has not worked it out yet, and is asked again
+    if (pr?.mergeable !== false || pr.headSha !== head) return;
+    store.write(() => {
+      const now = store.task(taskId);
+      if (!now || !waiting(now)) return;
+      store.note.set('conflict', taskId, head);
+      const problem = `Pull request #${prNumber} conflicts with ${pr.baseRef}`;
+      if (own) {
+        const reason = rt.foreignHead(now) ? problem : `${problem} — merging ${pr.baseRef} into it`;
+        return rt.revise(now, reason, `${problem}, and the revisions are used up. Merge ${pr.baseRef} into ${pr.headRef} yourself, then retry`, { actor: GITHUB, data: { sha: head, conflictsWith: pr.baseRef } });
+      }
+      // the author was already asked when the review itself saw the conflict
+      if (reviewRecord(taskId, head).conflictsWith !== null) return;
+      // the comment on this commit is written again, now with the conflict in it
+      store.publications.drop(taskId, 'comment', head);
+      store.transition(taskId, 'queued', { actor: GITHUB, reason: `${problem} — reviewing it again`, patch: { reviewedSha: null, reviewVerdict: null }, data: { sha: head, conflictsWith: pr.baseRef } });
+    });
+  }
+
   const stages: Record<AgentRole, (stage: StageContext) => Promise<void>> = { triage, implement, validate, review, plan };
-  return { stages, conclude, reviewDone, settleCi, postReviewComment, markReady, autoMerge };
+  return { stages, conclude, reviewDone, settleCi, postReviewComment, markReady, autoMerge, checkConflict };
 }

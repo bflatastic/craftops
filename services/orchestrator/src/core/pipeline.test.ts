@@ -6,6 +6,8 @@ import { createFakeGitHub, createFakeWorkspace, workItemNumberOf } from '@crafto
 import { REPO, USER, gate, harness } from './testing';
 
 const VALIDATION = 'validation:\n  commands:\n    - { name: test, run: npm test }\n';
+/** the body of the review comment as it was last written */
+const lastComment = (h: ReturnType<typeof harness>) => (h.github.publications().findLast((c) => c.method === 'upsertComment')!.args[2] as { body: string }).body;
 const changes = (title: string): ReviewOutput => ({
   verdict: 'request_changes', summary: 'Not ready yet.',
   findings: [{ severity: 'major', file: 'src/issue-1/change-1.ts', line: 3, title, rationale: 'It breaks on empty input.', suggestion: 'Handle the empty case.' }],
@@ -576,7 +578,6 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
   const asks = { output: { ...changes('Off by one'), summary: 'Thanks @mika, one thing.' } };
   const approves = { output: { verdict: 'approve', summary: 'Thanks @mika, this works now.', findings: [] } };
   const transitions = (h: ReturnType<typeof harness>, number: number) => h.detail(number, 'pr_review').timeline.filter((e) => e.type === 'task.transition').map((e) => e.data.to);
-  const lastComment = (h: ReturnType<typeof harness>) => (h.github.publications().findLast((c) => c.method === 'upsertComment')!.args[2] as { body: string }).body;
 
   it('fixes what the review found, has the fix reviewed, pushes it on top of their commit and says so; then fixes CI on its own commit', async () => {
     const h = harness();
@@ -798,6 +799,85 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     // pushed to the fork, after asking about the branch there
     expect(h.workspace.pushes).toEqual([{ taskId: task.id, branch: 'patch-1', sha: task.headSha, remoteUrl: 'https://github.invalid/mika/app.git', onto: theirs }]);
     expect(h.github.calls.filter((c) => c.method === 'isBranchProtected').map((c) => c.args)).toContainEqual([{ owner: 'mika', name: 'app' }, 'patch-1']);
+    await h.core.stop();
+  });
+});
+
+describe('a waiting pull request that starts to conflict with its base branch', () => {
+  const AFTER_A_WHILE = 5 * 60_000;
+  /** our own pull request, open and waiting for CI */
+  async function published(h: ReturnType<typeof harness>) {
+    await h.enable();
+    const issue = h.issue('Add a tooltip');
+    await h.settle();
+    const task = h.task(issue);
+    expect(task.state).toBe('waiting_ci');
+    return { issue, task, pr: () => h.github.item(REPO, task.prNumber!).pr! };
+  }
+
+  it('merges the base into its own pull request, has the implementer resolve the conflicts, and pushes that as a new commit', async () => {
+    const h = harness();
+    const { issue, task: first, pr } = await published(h);
+    const agentRuns = h.claude.calls.length;
+
+    // GitHub has not worked it out yet: nothing happens
+    pr().mergeable = null;
+    h.clock.advance(AFTER_A_WHILE);
+    await h.settle();
+    expect(h.task(issue)).toMatchObject({ headSha: first.headSha, revision: 0 });
+
+    // the base branch moved on and the two no longer merge
+    pr().mergeable = false;
+    h.workspace.conflicts = ['src/tooltip.ts'];
+    h.clock.advance(AFTER_A_WHILE);
+    await h.settle();
+    const task = h.task(issue);
+    expect(task).toMatchObject({ state: 'waiting_ci', revision: 1, prNumber: first.prNumber });
+    expect(task.headSha).not.toBe(first.headSha);
+    expect(h.workspace.merges).toEqual([{ taskId: task.id, baseRef: 'main' }]);
+    expect(h.claude.calls).toHaveLength(agentRuns + 1);
+    expect(h.claude.calls.at(-1)!.prompt).toMatch(/This is a revision[\s\S]*left with conflict markers[\s\S]*base branch: main\nsrc\/tooltip\.ts/);
+    expect(h.detail(issue).timeline.some((e) => e.data.reason === `Pull request #${first.prNumber} conflicts with main — merging main into it`)).toBe(true);
+    // a new commit on top of what was there: a plain push to the same pull request, never a forced one
+    expect(h.workspace.pushes.at(-1)).toEqual(expect.objectContaining({ branch: task.branch, sha: task.headSha }));
+    expect(h.workspace.pushes.at(-1)).not.toHaveProperty('onto');
+    expect(pr().headSha).toBe(task.headSha);
+    expect(h.eventTypes()).toContain('publication.updated');
+    await h.core.stop();
+  });
+
+  it('parks its own pull request for a person when the conflict cannot be resolved here', async () => {
+    const h = harness();
+    h.policy('review:\n  maxRevisions: 0\n');
+    const { issue, task, pr } = await published(h);
+    pr().mergeable = false;
+    h.clock.advance(AFTER_A_WHILE);
+    await h.settle();
+    expect(h.task(issue)).toMatchObject({ state: 'blocked', headSha: task.headSha, stateReason: `Pull request #${task.prNumber} conflicts with main, and the revisions are used up. Merge main into ${task.branch} yourself, then retry` });
+    expect(h.workspace.merges).toEqual([]);
+    await h.core.stop();
+  });
+
+  it('reviews someone else’s pull request again and asks its author to rebase, once per commit', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy('publishing:\n  postReviewComments: true\n');
+    const pr = h.pr('Fix ruler labels');
+    await h.settle();
+    expect(h.task(pr.number, 'pr_review').state).toBe('ready_for_merge');
+    expect(lastComment(h)).not.toContain('**Conflicts:**');
+
+    h.github.item(REPO, pr.number).pr!.mergeable = false;
+    h.clock.advance(AFTER_A_WHILE);
+    await h.settle();
+    expect(h.codex.calls).toHaveLength(2);
+    expect(h.codex.calls[1]!.prompt).toContain('conflicts with its base branch "main"');
+    expect(lastComment(h)).toContain('**Conflicts:** this branch conflicts with `main`. Could you rebase it onto `main`, or merge `main` into it?');
+    // their branch is not written to, and the same commit is not looked at a third time
+    expect(h.workspace.pushes).toEqual([]);
+    h.clock.advance(AFTER_A_WHILE);
+    await h.settle();
+    expect(h.codex.calls).toHaveLength(2);
     await h.core.stop();
   });
 });

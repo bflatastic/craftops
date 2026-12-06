@@ -152,7 +152,8 @@ export const DEFAULT_RULE_FILES: RuleFile[] = [
 6. Keep it secure: validate untrusted input, add no secrets, and add no dependency the change does not need.
 7. When the change can be seen (a window, a page, a picture it draws) and you have the screen tools, open what you built and look at it before you say it works.
 8. Update every document the change affects: README, changelog, roadmap and user docs.
-9. In your summary say what changed, how you checked it, and what a person should still look at.`,
+9. When the base branch was merged into your branch and left conflicts, resolve them so that both changes keep working. Never drop what landed on the base branch to make yours fit, and run the checks again afterwards. When the two cannot both stand, set "needsHuman" and say which lines are in question.
+10. In your summary say what changed, how you checked it, and what a person should still look at.`,
   },
   {
     name: 'Bug fixes',
@@ -206,19 +207,22 @@ When building a feature
 6. Check it the way a user would: run it. When it can be seen and you have the screen tools, open what you built and compare it with what the document asks for.
 7. Write the user documentation the feature needs. Leave the planning document and a shared changelog as they are: features are built side by side, and each of them editing the same file makes them wait for one another. Name the entry that is now done in your summary instead.
 8. When the document leaves open something you cannot settle from the code, do not guess: set "needsHuman" and say what is open.
-9. In your summary say what was built, how you checked it, and what a person should still look at.`,
+9. When the base branch was merged into your branch and left conflicts, resolve them so that both changes keep working. Never drop what landed on the base branch to make yours fit, and run the checks again afterwards. When the two cannot both stand, set "needsHuman" and say which lines are in question.
+10. In your summary say what was built, how you checked it, and what a person should still look at.`,
   },
 ];
 
 /** Counts up whenever the shipped rule files or WORKFLOW.md change, so a server takes each change once (`upgradeRuleFiles`, `upgradeWorkflowMd`). */
-export const RULE_FILES_VERSION = 3;
+export const RULE_FILES_VERSION = 4;
 /** The version that added a shipped file (1 when not named): a server from before it gets the file, unless it has one of that name. One it deleted later stays deleted. */
 const ADDED_IN: Record<string, number> = { Features: 2 };
-/** Wordings of earlier versions that a later one replaced, by fingerprint: "Issues" and "Bug fixes" of version 1, "Features" of version 2. */
+/** Wordings of earlier versions that a later one replaced, by fingerprint: "Issues" and "Bug fixes" of version 1, "Features" of version 2, "Issues" and "Features" of version 3. */
 const REWORDED_RULE_FILES: ReadonlySet<string> = new Set([
   'dcf186b012c709e59c3c42488094c95e0a5aa3e18bf07b0f7f1e03e1f0028b6d',
   '4c29e6af854631a5268e18141deaa62121ad01d4109d6ec2f85dd46775617c6e',
   'c4bc961572b3334d74788285aacc7b900e38b069b3d1b24f8f6664fc6473fa86',
+  '1524da4cd2d174d516e4ec62f24c89e0483753bbdc09b33b8a13df64e874a1f2',
+  '2cdf64eb793d9cb97eea195af2f9fd674978eed7f6abb0e7f165d1f239cdfcd2',
 ]);
 const fingerprint = (text: string): string => createHash('sha256').update(text).digest('hex');
 export const ruleFileFingerprint = (file: RuleFile): string => fingerprint(JSON.stringify([file.name, file.appliesTo, file.text]));
@@ -251,7 +255,8 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 5. The repository's build and tests run before any review.
 6. A second, independent agent reviews the exact commit. Findings go back to the implementer for a limited number of revisions.
 7. When validation and review both pass on the same commit, CraftOps opens a **draft** pull request and waits for CI.
-8. A human reviews and merges.
+8. When the pull request stops merging cleanly because its base branch moved on, the base branch is merged into it, the implementer resolves the conflicts, and the new commit is validated and reviewed again. Nothing is rebased or force-pushed. When the conflicts cannot be resolved, the task is parked for a person.
+9. A human reviews and merges.
 
 ## Features
 
@@ -264,6 +269,7 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 - Open, non-draft pull requests from contributors are inspected read-only and reviewed.
 - Contributor code is not executed unless the rules allow it (validation.runContributorCode).
 - Feedback stays in CraftOps unless posting review comments is switched on. Then it is a single comment, updated in place.
+- A pull request that conflicts with its base branch is brought up to date by CraftOps when fixing pull requests is switched on. Otherwise its author is asked to rebase it.
 
 ## What CraftOps will never do
 
@@ -280,7 +286,7 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 A task is parked with a plain reason when a budget is reached, its attempts run out, a dependency is cancelled, or an agent reports that the task needs a human.
 `;
 
-/** WORKFLOW.md as version 1 shipped it, by fingerprint. */
-const WORKFLOW_MD_BEFORE: ReadonlySet<string> = new Set(['7dd577e46ba9551ce2ec6d042f541c86541a7448e7dfaa6b5ca589ae9f0ea9ff']);
+/** WORKFLOW.md as versions 1 and 3 shipped it, by fingerprint. */
+const WORKFLOW_MD_BEFORE: ReadonlySet<string> = new Set(['7dd577e46ba9551ce2ec6d042f541c86541a7448e7dfaa6b5ca589ae9f0ea9ff', '762abc75a20542c6eec7cee263b2874de2eb4688e1a7f6098e9492ac6714bcfb']);
 /** The current WORKFLOW.md for a server that never edited the one it started with; its own text otherwise. */
 export const upgradeWorkflowMd = (text: string, before: ReadonlySet<string> = WORKFLOW_MD_BEFORE): string => (before.has(fingerprint(text)) ? DEFAULT_WORKFLOW_MD : text);
