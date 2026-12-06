@@ -20,7 +20,8 @@ export function buildDemoSeed(now: number): DemoSeed {
   const kit = createKit(now);
   const { ago, day, event, iso } = kit;
 
-  const fig = kit.repo('figcraft', { enabled: true, mode: 'draft_pr', priority: 1, health: 'ok', lastSyncedAt: iso(ago(2)) });
+  // figcraft works by itself; in photocraft the user picks what is worked on
+  const fig = kit.repo('figcraft', { enabled: true, mode: 'draft_pr', autoStart: true, priority: 1, health: 'ok', lastSyncedAt: iso(ago(2)) });
   const photo = kit.repo('photocraft', { enabled: true, health: 'ok', lastSyncedAt: iso(ago(2)) });
   kit.repo('vectorcraft');
   kit.repo('materialcraft', { priority: 3 });
@@ -473,6 +474,21 @@ export function buildDemoSeed(now: number): DemoSeed {
   if (crossing) {
     event(Date.parse(crossing.endedAt!) + 1_000, 'budget.alert', `Today’s spend reached $${spent.toFixed(2)} of the $${dailyUsd.toFixed(2)} daily budget (${alertAtFraction * 100}%)`, { level: 'warn', data: { scope: 'daily', spentUsd: Number(spent.toFixed(2)), limitUsd: dailyUsd } });
   }
+
+  /* ───── found in PhotoCraft, where the user picks the work: nothing has run for these ───── */
+
+  kit.story(photo, 'issue', 66, 'Crop tool: keep the aspect ratio while Shift is held', {
+    at: ago(22), author: 'lumen-otter', labels: ['agent', 'enhancement', 'priority: high'],
+    body: 'Dragging a crop handle with Shift held should keep the ratio the crop had when the drag began.',
+  });
+  kit.story(photo, 'issue', 67, 'Histogram is empty for 16-bit TIFF files', {
+    at: ago(15), author: 'halcyon-kit', labels: ['agent', 'bug'],
+    body: 'The histogram panel stays blank for 16-bit TIFFs. 8-bit files are fine.',
+  });
+  pull(photo, 68, 'Batch export: remember the last output folder', {
+    at: ago(6), author: 'nadir-loop', code: CODE.exportFolder, pr: { headRef: 'feature/remember-export-folder', fork: true },
+    body: 'Stores the folder chosen in the batch export dialog and offers it again next time.',
+  });
 
   /* ───── what happens on GitHub after the demo starts ───── */
 

@@ -129,6 +129,8 @@ export const Task = z.object({
   /** plain-language cause of the current state; always set for waiting/blocked/failed */
   stateReason: z.string().nullable(),
   pausedFrom: TaskState.nullable(),
+  /** when someone started the task, or its first work run began; null = nothing has been asked for yet (see `awaitsStart`) */
+  startedAt: z.string().nullable(),
   priority: Priority,
   /** set by triage; drives optional model escalation */
   complexity: z.enum(['small', 'medium', 'large']).nullable(),
@@ -274,6 +276,8 @@ export const Repo = z.object({
   enabled: z.boolean(),
   /** read_only: inspect and report only. draft_pr: may push bot branches and open draft PRs. */
   mode: z.enum(['read_only', 'draft_pr']),
+  /** false ("you pick"): a task starts only when someone starts it. true ("automatic"): every eligible issue and pull request is taken on. */
+  autoStart: z.boolean(),
   priority: Priority,
   /** YAML policy override, merged over the global policy */
   policyOverride: z.string().nullable(),
@@ -296,21 +300,46 @@ export const REPO_LIMITS = 'It never pushes to protected branches and never forc
 export const DELETE_NOTE =
   'Deleting removes the runs, findings, chat and cost from this app. Nothing on GitHub is changed. An issue or pull request that is still open comes back as a new task when it next changes, or when its repository is enabled again.';
 
-/** Shown with the grants when a repository is enabled: enabling pauses automation, and resuming is the start. */
-export const ENABLE_HOLD = 'Nothing starts yet. Automation is paused when you enable a repository, and work begins when you resume it.';
+export const WORK_LABELS = { pick: 'You pick', automatic: 'Automatic' } as const;
+/** Why the scheduler leaves a task alone in a repository where the user picks the work. */
+export const HELD_REASON = 'Waiting for you to start it';
+const NEEDS_MORE_THAN_START: readonly TaskState[] = ['paused', 'blocked', 'failed'];
+/**
+ * A task nobody has asked for yet, in a repository where the user picks the work: nothing runs for it, and both apps list
+ * it to be started. A paused, blocked or failed one is resumed or retried instead, which also starts it.
+ */
+export const awaitsStart = (task: Pick<Task, 'state' | 'startedAt'>, repo: Pick<Repo, 'autoStart'> | null | undefined): boolean =>
+  repo?.autoStart === false && task.startedAt === null && !isTerminal(task.state) && !includes(NEEDS_MORE_THAN_START, task.state);
+
+/** Shown with the grants when a repository is enabled: what starts, and what does not. */
+export const enableNote = (repo: Pick<Repo, 'autoStart'>): string =>
+  repo.autoStart
+    ? `This repository is set to ${WORK_LABELS.automatic}: work on every eligible issue and pull request starts as soon as it is enabled.`
+    : 'Nothing starts by itself. CraftOps lists the issues and pull requests it finds, and you pick what it works on.';
+/** Shown before a repository is set to work by itself. */
+export const automaticNote = (repo: Pick<Repo, 'id' | 'autoStart'>, tasks: ReadonlyArray<Pick<Task, 'state' | 'startedAt' | 'repoId'>>): string => {
+  const waiting = tasks.filter((task) => task.repoId === repo.id && awaitsStart(task, repo)).length;
+  return `CraftOps takes on every eligible issue and pull request here by itself${waiting ? `, starting with the ${counted(waiting, 'task')} waiting now` : ''}, and spends budget until you switch it back to “${WORK_LABELS.pick}” or pause.`;
+};
 
 const counted = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** What resuming sets in motion: asked by both apps before automation is resumed. */
-export function resumeSummary(tasks: ReadonlyArray<Pick<Task, 'state' | 'repoId'>>, repos: ReadonlyArray<Pick<Repo, 'id' | 'enabled'>>): string {
-  const enabled = new Set(repos.filter((repo) => repo.enabled).map((repo) => repo.id));
-  const waiting = tasks.filter((task) => enabled.has(task.repoId) && !isTerminal(task.state) && task.state !== 'paused' && !includes(ATTENTION_STATES, task.state));
-  const start = waiting.length
-    ? `Work starts or continues on ${counted(waiting.length, 'task')} in ${counted(new Set(waiting.map((task) => task.repoId)).size, 'repository', 'repositories')}.`
-    : enabled.size
-      ? 'No task is waiting yet.'
-      : 'No repository is enabled, so nothing starts.';
-  return `${start} After that the agents keep taking on every eligible issue and pull request in the enabled repositories, and spend budget, until you pause.`;
+export function resumeSummary(tasks: ReadonlyArray<Pick<Task, 'state' | 'repoId' | 'startedAt'>>, repos: ReadonlyArray<Pick<Repo, 'id' | 'enabled' | 'autoStart'>>): string {
+  const enabled = new Map(repos.filter((repo) => repo.enabled).map((repo) => [repo.id, repo]));
+  if (!enabled.size) return 'No repository is enabled, so nothing starts.';
+  const going = tasks.filter(
+    (task) => enabled.has(task.repoId) && !isTerminal(task.state) && task.state !== 'paused' && !includes(ATTENTION_STATES, task.state) && !awaitsStart(task, enabled.get(task.repoId)),
+  );
+  const start = going.length
+    ? `Work starts or continues on ${counted(going.length, 'task')} in ${counted(new Set(going.map((task) => task.repoId)).size, 'repository', 'repositories')}.`
+    : 'No started task is waiting.';
+  const automatic = [...enabled.values()].filter((repo) => repo.autoStart).length;
+  return `${start} ${
+    automatic
+      ? `In the ${counted(automatic, 'repository', 'repositories')} set to ${WORK_LABELS.automatic}, the agents keep taking on every eligible issue and pull request, and spend budget, until you pause.`
+      : 'Nothing else starts until you start it.'
+  }`;
 }
 
 /* ───────────── chat with a task ───────────── */

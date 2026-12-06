@@ -6,9 +6,9 @@ import { useSearch } from 'wouter';
 import { PREF, readPref, usePref, writePref } from '../app/prefs';
 import { navigate, taskPath } from '../app/router';
 import { SnapshotGate } from '../app/Shell';
-import { useGate, useRepoNames, useRepos, useRunningRun, useTasks } from '../app/store';
+import { useGate, useRepoMap, useRepoNames, useRepos, useRunningRun, useTasks } from '../app/store';
 import { formatAge, useNow } from '../lib/format';
-import { DEFAULT_DIR, DEFAULT_VIEW, filterTasks, fullText, groupOf, NEEDS_YOU, parseView, serializeView, sortTasks, toggleSelection, type SortKey, type TaskView } from '../lib/tasks';
+import { DEFAULT_DIR, DEFAULT_VIEW, filterTasks, fullText, groupOf, NEEDS_YOU, NOT_STARTED, parseView, serializeView, sortTasks, toggleSelection, type SortKey, type TaskView } from '../lib/tasks';
 import { Button, Checkbox, cn, EmptyState, IconButton, Money, openLink, Popover, ROW_SELECTED, RowContextMenu, SearchInput, Select, StateIcon, StatusBadge, TextField, VirtualList, VirtualTable, type Column, type MenuItemDef, type SelectOption } from '../ui';
 import { ActionOutcomeLine, TaskActionButtons, taskMenuItems, useTaskActions } from './taskActions';
 import { TaskDetail } from './TaskDetail';
@@ -92,7 +92,7 @@ const makeColumns = (toggle: (id: string, shift: boolean) => void): ReadonlyArra
 /** the column that shows what each sort key orders by; "updated" has no column */
 const SORT_COLUMN: Partial<Record<SortKey, string>> = { state: 'status', priority: 'priority', age: 'age', cost: 'cost' };
 
-const STATUS_OPTIONS: ReadonlyArray<SelectOption> = [{ value: '', label: 'All' }, { value: NEEDS_YOU, label: 'Needs your attention' }, ...STATE_GROUPS.map((g) => ({ value: `g:${g.id}`, label: `Group: ${g.label}` })), ...TASK_STATES.map((s) => ({ value: s, label: STATE_META[s].label }))];
+const STATUS_OPTIONS: ReadonlyArray<SelectOption> = [{ value: '', label: 'All' }, { value: NEEDS_YOU, label: 'Needs your attention' }, { value: NOT_STARTED, label: 'Not started' }, ...STATE_GROUPS.map((g) => ({ value: `g:${g.id}`, label: `Group: ${g.label}` })), ...TASK_STATES.map((s) => ({ value: s, label: STATE_META[s].label }))];
 const KIND_OPTIONS: ReadonlyArray<SelectOption<TaskView['kind']>> = [
   { value: '', label: 'All' },
   { value: 'issue', label: 'Issue' },
@@ -275,6 +275,7 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
   const urlSearch = useSearch();
   const tasks = useTasks();
   const repoNames = useRepoNames();
+  const repos = useRepoMap();
   const gate = useGate();
   const actions = useTaskActions((ids) => taskId && ids.includes(taskId) && go(null, search));
 
@@ -292,9 +293,9 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
   };
   const setView = (patch: Partial<TaskView>) => restore(serializeView({ ...view, ...patch }));
 
-  const rows = useMemo(() => sortTasks(filterTasks(tasks, view, repoNames), view.sort, view.dir), [tasks, view, repoNames]);
+  const rows = useMemo(() => sortTasks(filterTasks(tasks, view, repoNames, repos), view.sort, view.dir), [tasks, view, repoNames, repos]);
   // how much finished work the default view leaves out, so an empty or short list is never a surprise
-  const doneHidden = useMemo(() => (view.done || view.status ? 0 : filterTasks(tasks, { ...view, done: true }, repoNames).length - rows.length), [tasks, view, repoNames, rows.length]);
+  const doneHidden = useMemo(() => (view.done || view.status ? 0 : filterTasks(tasks, { ...view, done: true }, repoNames, repos).length - rows.length), [tasks, view, repoNames, repos, rows.length]);
 
   /* selection: kept as ids, applied to what is visible */
   const [selected, setSelected] = useState<ReadonlySet<string>>(EMPTY_SET);

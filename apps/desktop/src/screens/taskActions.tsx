@@ -2,7 +2,7 @@ import { DELETE_NOTE, PRIORITY_LABELS, type ActionResult, type Task, type TaskAc
 import { ChevronDown, Pause, Play, RotateCcw, Trash2, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useSession } from '../app/session';
-import { errorMessage, useGate } from '../app/store';
+import { errorMessage, useGate, useRepoMap } from '../app/store';
 import { ACTION_LABEL, legalActions, legalTargets, summarizeResults, type TaskActionName } from '../lib/tasks';
 import { Button, cn, ConfirmDialog, Menu, toast, type MenuItemDef } from '../ui';
 
@@ -33,9 +33,11 @@ export function useTaskActions(onDeleted?: (ids: string[]) => void) {
   const [asking, setAsking] = useState<{ action: Confirmed; tasks: Task[] } | null>(null);
   // deleting also removes what the task cost, which the budgets are checked against
   const deleteGate = useGate('admin');
+  // whether a task can be started depends on its repository's work setting
+  const repos = useRepoMap();
 
   const execute = async (tasks: readonly Task[], action: TaskAction) => {
-    const targets = legalTargets(tasks, action.action);
+    const targets = legalTargets(tasks, action.action, repos);
     if (!targets.length) return;
     setPending(action.action);
     setOutcome(null);
@@ -58,12 +60,13 @@ export function useTaskActions(onDeleted?: (ids: string[]) => void) {
     }
   };
 
-  const targets = asking ? legalTargets(asking.tasks, asking.action) : [];
+  const targets = asking ? legalTargets(asking.tasks, asking.action, repos) : [];
   const verb = asking ? ACTION_LABEL[asking.action] : '';
   return {
     pending,
     outcome,
     deleteGate,
+    repos,
     clearOutcome: () => setOutcome(null),
     /** cancel and delete are consequential and go through the confirmation dialog; everything else runs at once */
     request: (tasks: readonly Task[], action: TaskAction) => (asksFirst(action.action) ? setAsking({ action: action.action, tasks: [...tasks] }) : void execute(tasks, action)),
@@ -84,8 +87,9 @@ export function useTaskActions(onDeleted?: (ids: string[]) => void) {
 
 export type TaskActions = ReturnType<typeof useTaskActions>;
 
-const BUTTON_ACTIONS = ['pause', 'resume', 'retry', 'cancel', 'delete'] as const;
+const BUTTON_ACTIONS = ['start', 'pause', 'resume', 'retry', 'cancel', 'delete'] as const;
 const ICON: Record<(typeof BUTTON_ACTIONS)[number], ReactNode> = {
+  start: <Play size={14} aria-hidden />,
   pause: <Pause size={14} aria-hidden />,
   resume: <Play size={14} aria-hidden />,
   retry: <RotateCcw size={14} aria-hidden />,
@@ -104,14 +108,14 @@ const priorityItems = (tasks: readonly Task[], actions: TaskActions): MenuItemDe
 /** Buttons for exactly the actions that are legal for `tasks`; a partial count is shown when not every task qualifies. */
 export function TaskActionButtons({ tasks, actions }: { tasks: readonly Task[]; actions: TaskActions }) {
   const gate = useGate();
-  const legal = legalActions(tasks);
+  const legal = legalActions(tasks, actions.repos);
   const single = tasks.length === 1 ? tasks[0]! : null;
   return (
     <>
       {BUTTON_ACTIONS.filter((a) => legal.includes(a)).map((a) => {
-        const count = legalTargets(tasks, a).length;
+        const count = legalTargets(tasks, a, actions.repos).length;
         return (
-          <Button key={a} variant={asksFirst(a) ? 'danger' : 'secondary'} icon={ICON[a]} pending={actions.pending === a} disabled={!!actions.pending} disabledReason={a === 'delete' ? actions.deleteGate : gate} onClick={() => actions.request(tasks, { action: a })}>
+          <Button key={a} variant={a === 'start' ? 'primary' : asksFirst(a) ? 'danger' : 'secondary'} icon={ICON[a]} pending={actions.pending === a} disabled={!!actions.pending} disabledReason={a === 'delete' ? actions.deleteGate : gate} onClick={() => actions.request(tasks, { action: a })}>
             {ACTION_LABEL[a]}
             {count < tasks.length && ` (${count} of ${tasks.length})`}
           </Button>
@@ -134,7 +138,7 @@ export function TaskActionButtons({ tasks, actions }: { tasks: readonly Task[]; 
 
 /** The same actions as menu items, for the row context menu. */
 export function taskMenuItems(task: Task, actions: TaskActions, gate: string | null): MenuItemDef[] {
-  const legal = legalActions([task]);
+  const legal = legalActions([task], actions.repos);
   // a disabled item always says why
   const reason = gate ?? (actions.pending ? 'Another action is still in progress' : null);
   const blocked = { disabled: !!reason, reason };

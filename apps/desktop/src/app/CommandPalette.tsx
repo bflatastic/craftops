@@ -10,7 +10,7 @@ import { cn, ConfirmDialog, FLOAT, Kbd, StateIcon, toast } from '../ui';
 import type { PauseState } from './pause';
 import { NAV, navigate, taskPath } from './router';
 import { useSession } from './session';
-import { errorMessage, sendTaskAction, useGate, useRepoNames, useTasks } from './store';
+import { errorMessage, sendTaskAction, useGate, useRepoMap, useRepoNames, useTasks } from './store';
 import { nextTheme, setTheme, useTheme } from './theme';
 
 interface Command {
@@ -25,7 +25,7 @@ interface Command {
   run: () => void | Promise<unknown>;
 }
 
-const TASK_ACTION_ICON: Record<Exclude<TaskActionName, 'reprioritize' | 'delete'>, LucideIcon> = { pause: Pause, resume: Play, cancel: X, retry: RotateCcw };
+const TASK_ACTION_ICON: Record<Exclude<TaskActionName, 'reprioritize' | 'delete'>, LucideIcon> = { start: Play, pause: Pause, resume: Play, cancel: X, retry: RotateCcw };
 const icon = (Icon: LucideIcon) => <Icon size={14} aria-hidden className="shrink-0 text-muted" />;
 
 export function CommandPalette({ open, onOpenChange, pause, selectedTask, onShowShortcuts }: { open: boolean; onOpenChange: (open: boolean) => void; pause: PauseState; selectedTask: Task | null; onShowShortcuts: () => void }) {
@@ -46,6 +46,7 @@ function PaletteBody({ close, pause, selectedTask, onShowShortcuts }: { close: (
   const { api } = useSession().client;
   const tasks = useTasks();
   const repoNames = useRepoNames();
+  const repos = useRepoMap();
   const theme = useTheme();
   const gate = useGate();
   const [query, setQuery] = useState('');
@@ -58,8 +59,8 @@ function PaletteBody({ close, pause, selectedTask, onShowShortcuts }: { close: (
     const list: Command[] = [];
     if (selectedTask) {
       const name = `#${selectedTask.number}`;
-      for (const action of ['pause', 'resume', 'retry', 'cancel'] as const) {
-        if (!isLegal(selectedTask, action)) continue;
+      for (const action of ['start', 'pause', 'resume', 'retry', 'cancel'] as const) {
+        if (!isLegal(selectedTask, action, repos)) continue;
         list.push({
           id: `task:${action}`,
           label: `${ACTION_LABEL[action]} task ${name}`,
@@ -85,7 +86,7 @@ function PaletteBody({ close, pause, selectedTask, onShowShortcuts }: { close: (
     list.push({ id: 'theme', label: `Switch theme to ${nextTheme(theme)}`, hint: `Currently ${theme}`, icon: icon(SunMoon), run: () => setTheme(nextTheme(theme)) });
     list.push({ id: 'shortcuts', label: 'Show keyboard shortcuts', icon: icon(Keyboard), keys: '?', run: onShowShortcuts });
     return list;
-  }, [api, gate, onShowShortcuts, pause, selectedTask, theme]);
+  }, [api, gate, onShowShortcuts, pause, repos, selectedTask, theme]);
 
   const results = useMemo<Command[]>(() => {
     const matched = fuzzyFilter(query, commands, (c) => c.label, 20);

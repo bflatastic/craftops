@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACTIVE_STATES, AI_ROLES, ActivityEvent, Check, DEFAULT_POLICY, Finding, Repo, Run, TASK_STATES, Task, ZERO_USAGE, addUsage, canTransition, isActive, isTerminal } from '@craftops/contracts';
+import { ACTIVE_STATES, AI_ROLES, ActivityEvent, Check, DEFAULT_POLICY, Finding, Repo, Run, TASK_STATES, Task, ZERO_USAGE, addUsage, awaitsStart, canTransition, isActive, isTerminal } from '@craftops/contracts';
 import type { ChangedFile, TaskState } from '@craftops/contracts';
 import { buildDemoSeed } from './seed';
 import type { DemoWorkItem } from './types';
@@ -92,9 +92,12 @@ describe('buildDemoSeed', () => {
   it('shows every situation the board can be in', () => {
     const count = Object.fromEntries(TASK_STATES.map((s) => [s, inState(s).length]));
     expect(tasks.length).toBeGreaterThanOrEqual(22);
-    expect(tasks.length).toBeLessThanOrEqual(28);
-    expect(count).toMatchObject({ discovered: 1, implementing: 1, reviewing: 1, revising: 1, waiting_ci: 1, ready_for_merge: 3, changes_requested: 1, waiting_scope_lock: 1, waiting_dependency: 1, rate_limited: 1, blocked: 3, failed: 1, paused: 1, completed: 4, superseded: 1, closed: 1, cancelled: 1 });
+    expect(tasks.length).toBeLessThanOrEqual(31);
+    expect(count).toMatchObject({ discovered: 4, implementing: 1, reviewing: 1, revising: 1, waiting_ci: 1, ready_for_merge: 3, changes_requested: 1, waiting_scope_lock: 1, waiting_dependency: 1, rate_limited: 1, blocked: 3, failed: 1, paused: 1, completed: 4, superseded: 1, closed: 1, cancelled: 1 });
     expect(new Set(inState('queued').map((t) => t.priority)).size).toBeGreaterThanOrEqual(3);
+    // one repository works by itself; in the other the found work waits to be picked, issues and a pull request alike
+    const waiting = tasks.filter((t) => awaitsStart(t, repos.find((r) => r.id === t.repoId)));
+    expect(waiting.map((t) => [t.repoId, t.kind, t.state])).toEqual([['repo_photocraft', 'issue', 'discovered'], ['repo_photocraft', 'issue', 'discovered'], ['repo_photocraft', 'pr_review', 'discovered']]);
     expect(new Set(tasks.map((t) => t.kind))).toEqual(new Set(['issue', 'pr_review']));
 
     // waiting, blocked, failed and paused tasks always say why, in plain language

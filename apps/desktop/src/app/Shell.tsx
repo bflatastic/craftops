@@ -213,8 +213,16 @@ function StatusStrips({ pause }: { pause: PauseState }) {
         </Strip>
       )}
       {pause.paused && (
-        <Strip tone="warning" icon={<Pause size={14} aria-hidden />}>
-          Automation is paused — no new agent runs will start{pause.reason ? ` (${pause.reason})` : ''}. Resume from the top bar.
+        <Strip
+          tone="warning"
+          icon={<Pause size={14} aria-hidden />}
+          action={
+            <Button variant="ghost" icon={<Play size={14} aria-hidden />} pending={pause.pending === 'resume'} disabledReason={pause.gate} onClick={pause.toggle}>
+              Resume
+            </Button>
+          }
+        >
+          Automation is paused — nothing runs, including tasks you started{pause.reason ? ` (${pause.reason})` : ''}.
         </Strip>
       )}
     </>

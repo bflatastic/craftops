@@ -11,14 +11,12 @@ export const LOCAL_URL = `http://127.0.0.1:${DEFAULT_PORT}`;
 interface SessionMeta {
   url: string;
   role: DeviceRole | null;
-  /** live-mode onboarding checklist still to be completed */
-  setupPending: boolean;
   /** a live server on this computer: the desktop app starts it at launch when it is not running */
   managed: boolean;
 }
 
-/** loading: reading the keychain · unpaired: no token · setup: paired, onboarding checklist · ready: the app */
-export type SessionPhase = 'loading' | 'unpaired' | 'setup' | 'ready';
+/** loading: reading the keychain · unpaired: no token · ready: the app */
+export type SessionPhase = 'loading' | 'unpaired' | 'ready';
 
 export interface Session {
   client: CraftOpsClient;
@@ -31,7 +29,6 @@ export interface Session {
   signOut: () => Promise<void>;
   /** Forget the token locally without revoking it, to pair again (possibly with another server). */
   forget: () => void;
-  setSetupPending: (pending: boolean) => void;
 }
 
 export const SessionContext = createContext<Session | null>(null);
@@ -50,11 +47,11 @@ const devicePlatform = () => (!platform.isTauri ? 'web' : platform.isMac ? 'maco
 function readMeta(): SessionMeta {
   try {
     const meta = JSON.parse(localStorage.getItem(META_KEY) ?? 'null') as Partial<SessionMeta> | null;
-    if (meta?.url) return { url: meta.url, role: meta.role ?? null, setupPending: !!meta.setupPending, managed: !!meta.managed };
+    if (meta?.url) return { url: meta.url, role: meta.role ?? null, managed: !!meta.managed };
   } catch {
     // corrupt entry: fall through to an unpaired session
   }
-  return { url: '', role: null, setupPending: false, managed: false };
+  return { url: '', role: null, managed: false };
 }
 
 export function SessionProvider({ children }: { children: ReactNode }) {
@@ -111,14 +108,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       client,
       serverUrl: meta.url,
       role: meta.role,
-      phase: paired === null ? 'loading' : !paired ? 'unpaired' : meta.setupPending ? 'setup' : 'ready',
+      phase: paired === null ? 'loading' : paired ? 'ready' : 'unpaired',
       async pair(url, code) {
         const res = await probe(url).pair({ code: code.trim(), deviceName: `CraftOps Desktop (${devicePlatform()})`, platform: devicePlatform() });
         await platform.secrets.set(TOKEN_KEY, res.token);
         token.current = res.token;
-        // nothing is enabled by pairing: a live server walks through the checklist first
-        const live = res.server.mode === 'live';
-        setMeta({ url: url.replace(/\/+$/, ''), role: res.device.role, setupPending: live, managed: live && platform.isTauri && url === LOCAL_URL });
+        // nothing is enabled by pairing: the first page is where a repository is chosen
+        setMeta({ url: url.replace(/\/+$/, ''), role: res.device.role, managed: res.server.mode === 'live' && platform.isTauri && url === LOCAL_URL });
         setPaired(true);
         return res;
       },
@@ -131,7 +127,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         forgetRef.current();
       },
       forget: () => forgetRef.current(),
-      setSetupPending: (setupPending) => setMeta({ ...meta, setupPending }),
     }),
     [client, meta, paired],
   );

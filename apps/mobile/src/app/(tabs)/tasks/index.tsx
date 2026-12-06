@@ -9,7 +9,7 @@ import { StatusStrip } from '@/components/StatusStrip';
 import { TaskRow } from '@/components/TaskRow';
 import { Chips, ListPlaceholder, PickerSheet, Row, T, useRefresh, type ChipOption } from '@/components/ui';
 import { controlBlock } from '@/lib/actions';
-import { filterTasks, groupCounts, isGroupFilter, repoLabel, selectLive, selectPhase, selectRepos, selectTasks, type GroupFilter } from '@/lib/selectors';
+import { filterTasks, groupCounts, isGroupFilter, repoLabel, selectLive, selectPhase, selectRepos, selectTasks, waitsForStart, type GroupFilter } from '@/lib/selectors';
 import { getActive, resync, useRealtime } from '@/lib/session';
 import { useColors } from '@/lib/theme';
 
@@ -37,13 +37,19 @@ export default function TasksScreen() {
 
   const repo = repos.find((r) => r.id === params.repo) ?? null;
   const repoId = repo?.id ?? null;
-  const repoNames = useMemo(() => new Map(repos.map((r) => [r.id, repoLabel(r)])), [repos]);
+  const reposById = useMemo(() => new Map(repos.map((r) => [r.id, r])), [repos]);
   const counts = useMemo(() => groupCounts(tasks, repoId), [tasks, repoId]);
   const visible = useMemo(() => filterTasks(tasks, { group, repoId, query: deferredQuery }), [tasks, group, repoId, deferredQuery]);
   const repoOptions = useMemo<ChipOption<string>[]>(() => [{ id: '', label: 'All repositories' }, ...repos.map((r) => ({ id: r.id, label: repoLabel(r) }))], [repos]);
   const groupOptions = useMemo<ChipOption<GroupFilter>[]>(() => [{ id: DEFAULT_GROUP, label: 'Open', count: counts.open }, ...STATE_GROUPS.map((g) => ({ id: g.id, label: g.label, count: counts[g.id] }))], [counts]);
 
-  const renderItem = useCallback(({ item }: { item: Task }) => <TaskRow task={item} repo={repoNames.get(item.repoId) ?? 'Unknown repository'} block={block} />, [repoNames, block]);
+  const renderItem = useCallback(
+    ({ item }: { item: Task }) => {
+      const itemRepo = reposById.get(item.repoId);
+      return <TaskRow task={item} repo={itemRepo ? repoLabel(itemRepo) : 'Unknown repository'} block={block} startable={waitsForStart(item, itemRepo)} />;
+    },
+    [reposById, block],
+  );
   const filtered = group !== DEFAULT_GROUP || repoId !== null || query !== '';
   const clearFilters = () => {
     // the native search field keeps its own text

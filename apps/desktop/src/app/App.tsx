@@ -8,7 +8,6 @@ import { TitleBar } from './TitleBar';
 
 // shown once per pairing: kept out of the first chunk, which a paired device loads on every start
 const Pairing = lazy(() => import('../screens/Pairing').then((m) => ({ default: m.Pairing })));
-const Setup = lazy(() => import('../screens/Setup').then((m) => ({ default: m.Setup })));
 
 function Root() {
   const { phase } = useSession();
@@ -23,13 +22,7 @@ function Root() {
   }
   return (
     <Suspense fallback={null}>
-      {phase === 'unpaired' ? (
-        <Pairing />
-      ) : (
-        <Router hook={useHashPath} searchHook={useHashSearch}>
-          <Setup />
-        </Router>
-      )}
+      <Pairing />
     </Suspense>
   );
 }

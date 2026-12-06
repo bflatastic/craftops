@@ -12,7 +12,7 @@ import { Button, Chips, Field, ListPlaceholder, Note, Row, SectionHeader, Status
 import { ACTION_LABELS, ACTION_PENDING, controlBlock, legalActions, type ActionId } from '@/lib/actions';
 import { formatUsd, shortSha } from '@/lib/format';
 import { confirmTaskAction, openExternal, performTaskAction } from '@/lib/perform';
-import { repoLabel, selectRepos } from '@/lib/selectors';
+import { repoLabel, selectRepos, waitsForStart } from '@/lib/selectors';
 import { getActive, resync, useRealtime } from '@/lib/session';
 import { useTaskDetail } from '@/lib/task-detail';
 import { toneColor, useColors } from '@/lib/theme';
@@ -197,7 +197,7 @@ export default function TaskScreen() {
   const meta = STATE_META[task.state];
   const repo = repos.find((r) => r.id === task.repoId);
   const { role } = getActive().session.device;
-  const actions = legalActions(task.state, role);
+  const actions = legalActions(task.state, role, waitsForStart(task, repo));
   const block = controlBlock(role, live);
   const buttons = actions.filter((action): action is Exclude<ActionId, 'reprioritize'> => action !== 'reprioritize');
 

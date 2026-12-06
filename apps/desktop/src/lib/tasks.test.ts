@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeTask } from '../test/fixtures';
-import { DEFAULT_VIEW, NEEDS_YOU, eventMessage, filterTasks, isLegal, legalActions, legalTargets, parseView, serializeView, sortTasks, summarizeResults, toggleSelection, upcomingTasks } from './tasks';
+import { DEFAULT_VIEW, NEEDS_YOU, NOT_STARTED, eventMessage, filterTasks, isLegal, legalActions, legalTargets, parseView, pickableTasks, serializeView, sortTasks, summarizeResults, toggleSelection, upcomingTasks, type RepoLookup } from './tasks';
 
 const repos = new Map([
   ['r1', 'acme/app'],
@@ -26,6 +26,7 @@ describe('task view', () => {
     expect(parseView('view=grid&status=nope&sort=name&priority=9&dir=sideways')).toEqual(DEFAULT_VIEW);
     expect(parseView('sort=cost').dir).toBe('desc');
     expect(parseView(`status=${NEEDS_YOU}`).status).toBe(NEEDS_YOU);
+    expect(parseView(`status=${NOT_STARTED}`).status).toBe(NOT_STARTED);
   });
 });
 
@@ -97,6 +98,34 @@ describe('legal actions', () => {
   it('reports bulk results per task', () => {
     const summary = summarizeResults('pause', [{ taskId: 'a', ok: true, error: null }, { taskId: 'c', ok: false, error: 'Already terminal' }], tasks);
     expect(summary).toEqual({ ok: 1, failures: ['#3: Already terminal'], text: '1 paused, 1 failed' });
+  });
+});
+
+describe('work the user picks', () => {
+  // r1: the user picks · r2: works by itself · r3: the user picks, but it is switched off
+  const settings: RepoLookup = new Map([
+    ['r1', { enabled: true, autoStart: false }],
+    ['r2', { enabled: true, autoStart: true }],
+    ['r3', { enabled: false, autoStart: false }],
+  ]);
+  const found = [
+    makeTask({ id: 'p', number: 11, state: 'discovered', priority: 2 }),
+    makeTask({ id: 'q', number: 12, state: 'discovered', priority: 0 }),
+    makeTask({ id: 'r', number: 13, state: 'queued', startedAt: '2026-12-01T00:00:00Z' }),
+    makeTask({ id: 's', number: 14, state: 'discovered', repoId: 'r2' }),
+    makeTask({ id: 't', number: 15, state: 'discovered', repoId: 'r3' }),
+    makeTask({ id: 'u', number: 16, state: 'failed' }),
+  ];
+  it('offers Start only for a task nobody asked for, in an enabled repository where the user picks', () => {
+    expect(ids(legalTargets(found, 'start', settings))).toBe('pq');
+    expect(legalActions([found[0]!], settings)[0]).toBe('start');
+    // without the repositories nothing can be said, so nothing is offered
+    expect(ids(legalTargets(found, 'start'))).toBe('');
+  });
+  it('lists what can be started by priority, filters to it, and keeps it out of the upcoming work', () => {
+    expect(ids(pickableTasks(found, settings))).toBe('qp');
+    expect(ids(filterTasks(found, view({ status: NOT_STARTED }), repos, settings))).toBe('pq');
+    expect(ids(upcomingTasks(found, settings))).toBe('rst');
   });
 });
 

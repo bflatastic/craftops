@@ -85,7 +85,7 @@ export function createHarness(initial: Snapshot = makeSnapshot()) {
   }) as typeof globalThis.fetch;
 
   const client = createClient({ baseUrl: 'http://127.0.0.1:7420', getToken: () => 'test-token', fetch, WebSocket: FakeSocket as never });
-  const session: Session = { client, serverUrl: 'http://127.0.0.1:7420', role: 'admin', phase: 'ready', pair: () => Promise.reject(new Error('not used')), signOut: async () => {}, forget: () => {}, setSetupPending: () => {} };
+  const session: Session = { client, serverUrl: 'http://127.0.0.1:7420', role: 'admin', phase: 'ready', pair: () => Promise.reject(new Error('not used')), signOut: async () => {}, forget: () => {} };
 
   return {
     client,

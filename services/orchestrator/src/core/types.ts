@@ -48,7 +48,7 @@ export interface CoreOptions {
   reconcileMs?: number;
   /** injectable clock for tests */
   now?: () => number;
-  /** paused or not on the very first start (default: paused in live mode). Afterwards the user's last choice is kept across restarts. */
+  /** paused or not on the very first start (default: not paused; nothing starts by itself anyway until a task is started or a repository is set to automatic). Afterwards the user's last choice is kept across restarts. */
   startPaused?: boolean;
   /** literal credentials of this process (provider keys, webhook secret): masked in everything stored, streamed or published */
   secrets?: string[];

@@ -137,7 +137,7 @@ export function createKit(now: number) {
     void seed.events.push({ id: '', ts: iso(at), type, level: 'info', repoId: null, taskId: null, runId: null, actor: SYSTEM, data: {}, correlationId: null, ...extra, message });
 
   function repo(name: string, patch: Partial<Repo> = {}): Repo {
-    const row: Repo = { id: `repo_${name}`, owner: ORG, name, defaultBranch: 'main', enabled: false, mode: 'read_only', priority: 2, policyOverride: null, health: 'unknown', healthDetail: null, lastSyncedAt: null, ...patch };
+    const row: Repo = { id: `repo_${name}`, owner: ORG, name, defaultBranch: 'main', enabled: false, mode: 'read_only', autoStart: false, priority: 2, policyOverride: null, health: 'unknown', healthDetail: null, lastSyncedAt: null, ...patch };
     seed.repos.push(row);
     return row;
   }
@@ -153,7 +153,7 @@ export function createKit(now: number) {
     const code = init.code ?? { diff: null, changedFiles: [] };
     const artifact: DemoSeed['artifacts'][string] = { diff: isPr ? code.diff : null, changedFiles: isPr ? code.changedFiles : [], logTail: [] };
     const task: Task = {
-      id, repoId: repo.id, kind, number, title, url: work.item.url, author: init.author, contributorOwned: isPr, labels, state: 'discovered', stateReason: null, pausedFrom: null,
+      id, repoId: repo.id, kind, number, title, url: work.item.url, author: init.author, contributorOwned: isPr, labels, state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null,
       priority: priorityOf(labels), complexity: init.complexity ?? null, scope: init.scope ?? [], dependsOn: init.dependsOn ?? [], plan: init.plan ?? null,
       baseRef: isPr ? repo.defaultBranch : null, baseSha: isPr ? baseShaOf(repo) : null, branch: init.pr?.headRef ?? null, headSha: head0, validatedSha: null, reviewedSha: null, reviewVerdict: null,
       prNumber: null, prUrl: null, revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: 1, createdAt: iso(init.at), updatedAt: iso(init.at), version: 1,
@@ -180,6 +180,8 @@ export function createKit(now: number) {
         sha: task.headSha, fencingToken: 0, sessionRef: role === 'implement' ? `claude-session-${key}` : null, lastActivity: null, usage: ZERO_USAGE, startedAt: iso(cursor), heartbeatAt: iso(cursor), endedAt: null,
       };
       seed.runs.push(run);
+      // as the engine does: the first work run is the start of the task
+      if (role !== 'triage') task.startedAt ??= run.startedAt;
       if (task.state !== stage) api.to(stage, null, { runId: run.id });
       say('run.started', `${capital(role)} run started${model ? ` on ${run.provider} (${model})` : ''}`, { runId: run.id, data: { stage } });
       return run;

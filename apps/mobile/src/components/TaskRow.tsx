@@ -8,7 +8,7 @@ import { ACTION_LABELS, ACTION_PENDING, legalActions, type ActionId } from '@/li
 import { confirmTaskAction, openExternal, performTaskAction } from '@/lib/perform';
 import { getActive } from '@/lib/session';
 
-import { ActionSheet, Row, StatusBadge, T, type Choice } from './ui';
+import { ActionSheet, Button, Row, StatusBadge, T, type Choice } from './ui';
 
 type RowAction = Exclude<ActionId, 'reprioritize'>;
 
@@ -17,9 +17,9 @@ const SHOWS_CAUSE = new Set(['waiting', 'review', 'attention']);
 
 /**
  * One task in a list. Memoized: the realtime reducer keeps the object identity of every task that did not change,
- * so an update re-renders only its own row.
+ * so an update re-renders only its own row. `startable`: the task waits for the user's go-ahead, and the row carries the button for it.
  */
-export const TaskRow = memo(function TaskRow({ task, repo, block }: { task: Task; repo: string; block: string | null }) {
+export const TaskRow = memo(function TaskRow({ task, repo, block, startable = false }: { task: Task; repo: string; block: string | null; startable?: boolean }) {
   const meta = STATE_META[task.state];
   const cause = SHOWS_CAUSE.has(meta.group) ? task.stateReason : null;
   const [pending, setPending] = useState<RowAction | null>(null);
@@ -36,7 +36,7 @@ export const TaskRow = memo(function TaskRow({ task, repo, block }: { task: Task
 
   // One list for the iOS context menu, the sheet elsewhere, and the screen-reader actions.
   // Priority has four choices, so it is changed from the task screen rather than a menu item.
-  const actions = block || pending ? [] : legalActions(task.state, getActive().session.device.role).filter((action): action is RowAction => action !== 'reprioritize');
+  const actions = block || pending ? [] : legalActions(task.state, getActive().session.device.role, startable).filter((action): action is RowAction => action !== 'reprioritize');
   const choices: Choice[] = [
     { id: 'github', label: 'Open on GitHub', onPress: () => openExternal(task.prUrl ?? task.url) },
     ...actions.map((action) => ({ id: action, label: ACTION_LABELS[action], destructive: action === 'cancel' || action === 'delete', onPress: () => void run(action) })),
@@ -76,6 +76,7 @@ export const TaskRow = memo(function TaskRow({ task, repo, block }: { task: Task
                 </T>
               ) : null}
             </View>
+            {startable ? <Button variant="primary" label={pending === 'start' ? ACTION_PENDING.start : ACTION_LABELS.start} pending={pending === 'start'} disabled={block !== null || pending !== null} onPress={() => void run('start')} /> : null}
           </Row>
         </Link.Trigger>
         <Link.Menu title={block ?? undefined}>

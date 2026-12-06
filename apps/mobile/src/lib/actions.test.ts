@@ -16,6 +16,11 @@ describe('legalActions', () => {
     expect(legalActions('implementing')).toEqual(['pause', 'reprioritize', 'cancel']);
   });
 
+  it('offers Start first for a task that waits for the go-ahead, and only then', () => {
+    expect(legalActions('discovered', 'operator', true)).toEqual(['start', 'pause', 'reprioritize', 'cancel']);
+    for (const state of TASK_STATES) expect(legalActions(state), state).not.toContain('start');
+  });
+
   it('offers retry first for the states that can only go back to the queue', () => {
     expect(legalActions('failed')[0]).toBe('retry');
     expect(legalActions('blocked')[0]).toBe('retry');

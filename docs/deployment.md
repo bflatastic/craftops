@@ -7,7 +7,7 @@ The orchestrator is one Node process and one SQLite file. Desktop and mobile app
 | Mode | What runs | How to start |
 |---|---|---|
 | **Demo** (default) | Real scheduler, state machine and gate on seeded fictional data with simulated agents. No GitHub, no API keys, nothing leaves the machine. | `pnpm demo` |
-| **Live** | Real GitHub + providers. **Paused** until you start it from an app, and your choice is kept across restarts (the startup banner says which). Repositories are disabled and read-only until you enable them. | `CRAFTOPS_MODE=live` plus the configuration below |
+| **Live** | Real GitHub + providers. Repositories are disabled and read-only until you enable them, and a task runs only once you start it in an app, unless its repository is set to Automatic. Pausing is kept across restarts (the startup banner says which). | `CRAFTOPS_MODE=live` plus the configuration below |
 
 Live mode starts only when `CRAFTOPS_MODE=live` is set explicitly. By default it uses the sign-ins of the computer it runs on: the GitHub CLI (`gh auth login`) for GitHub, and the Claude Code and Codex logins for agents. A dedicated GitHub App and API keys are the alternative for a shared or unattended server. If a sign-in is missing it prints exactly what to do.
 

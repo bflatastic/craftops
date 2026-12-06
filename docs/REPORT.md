@@ -99,7 +99,7 @@ The control plane is deterministic code; models never decide what is published. 
 
 1. Sign in on the server's computer: `gh auth login`, `claude`, `codex login`. For a shared server use a GitHub App and API keys instead ([github-app.md](github-app.md), [providers.md](providers.md)).
 2. Fill `CRAFTOPS_CODEX_PRICES` with current prices (costs are estimates on CLI logins either way).
-3. Start in live mode: it starts paused, repositories start read-only.
+3. Start in live mode: repositories start disabled, read-only and on "You pick", so nothing runs until you start a task.
 4. Run one repository in read-only mode and read the eligible-task preview before switching it to draft PR mode.
 5. Install Docker and enable container isolation if any repository runs code you do not fully trust.
 6. Sign the installers and generate the updater key pair ([desktop-build.md](desktop-build.md)).

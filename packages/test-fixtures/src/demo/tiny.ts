@@ -10,7 +10,7 @@ import type { DemoSeed, DemoWorkItem } from './types';
  */
 export function tinyDemoSeed(now: number): DemoSeed {
   const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
-  const repo: Repo = { id: 'tinycraft', owner: 'artcraft-demo', name: 'tinycraft', defaultBranch: 'main', enabled: true, mode: 'draft_pr', priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null };
+  const repo: Repo = { id: 'tinycraft', owner: 'artcraft-demo', name: 'tinycraft', defaultBranch: 'main', enabled: true, mode: 'draft_pr', autoStart: true, priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null };
   const slug = 'artcraft-demo/tinycraft';
   const base = fakeSha(`${slug}:main`);
   const file = (path: string): ChangedFile => ({ path, status: 'modified', additions: 4, deletions: 1 });
@@ -23,7 +23,7 @@ export function tinyDemoSeed(now: number): DemoSeed {
   const work = (wi: WorkItem, path: string): DemoWorkItem => ({ repoId: repo.id, item: wi, diff: diff(path), changedFiles: [file(path)], ci: [] });
   const task = (number: number, title: string, over: Partial<Task>): Task => ({
     id: `tiny-${number}`, repoId: repo.id, kind: 'issue', number, title, url: `https://github.invalid/${slug}/issues/${number}`, author: 'demo-maintainer', contributorOwned: false, labels: ['agent'],
-    state: 'queued', stateReason: null, pausedFrom: null, priority: 2, complexity: 'small', scope: [`src/area-${number}/`], dependsOn: [], plan: 'Small demo change.', baseRef: null, baseSha: null,
+    state: 'queued', stateReason: null, pausedFrom: null, startedAt: null, priority: 2, complexity: 'small', scope: [`src/area-${number}/`], dependsOn: [], plan: 'Small demo change.', baseRef: null, baseSha: null,
     branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null, revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: 1,
     createdAt: at(30), updatedAt: at(5), version: 3, ...over,
   });

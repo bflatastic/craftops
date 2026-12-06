@@ -52,8 +52,7 @@ async function serve(argv: string[]) {
   const ports = live?.ports ?? (await import('@craftops/test-fixtures')).createDemoPorts({ speed: config.demoSpeed });
   // imported here so the maintenance commands never load the scheduler and pipeline
   const { createCore } = await import('./core');
-  // live mode never begins work on its own: it is paused until the user starts automation from the app, and that choice is then kept
-  const core = createCore({ dbPath: join(config.dataDir, DB_FILE), mode: config.mode, ports, version: pkg.version, startPaused: config.mode === 'live', secrets: [...knownSecrets(process.env), ...(live?.secrets ?? [])] });
+  const core = createCore({ dbPath: join(config.dataDir, DB_FILE), mode: config.mode, ports, version: pkg.version, secrets: [...knownSecrets(process.env), ...(live?.secrets ?? [])] });
   // live only: the desktop app on this computer pairs with this instead of a typed code. Whoever can read the data folder could mint a code anyway.
   const localKey = config.mode === 'live' ? randomBytes(32).toString('hex') : undefined;
   const localKeyPath = join(config.dataDir, LOCAL_KEY_FILE);

@@ -14,7 +14,7 @@ export const task = (over: Partial<Task> = {}): Task => ({
   labels: [],
   state: 'queued',
   stateReason: null,
-  pausedFrom: null,
+  pausedFrom: null, startedAt: null,
   priority: 2,
   complexity: null,
   scope: [],
@@ -80,7 +80,7 @@ export const event = (seq: number, over: Partial<ActivityEvent> = {}): ActivityE
 export const snapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
   seq: 7,
   server: { version: '0.1.0', mode: 'demo', paused: false, pausedReason: null, startedAt: '2026-12-01T09:00:00.000Z', policyVersion: 1, slots: { aiLimit: 2, aiActive: 1, validationLimit: 1, validationActive: 0 } },
-  repos: [{ id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null }],
+  repos: [{ id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', autoStart: true, priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null }],
   tasks: [task()],
   runs: [run()],
   usage: { todayUsd: 1.5, monthUsd: 20, dailyLimitUsd: 10, monthlyLimitUsd: 200, estimated: false },

@@ -1,13 +1,14 @@
-import { PRIORITY_LABELS, ENABLE_HOLD, REPO_LIMITS, REPO_MODE_LABELS, grantsMore, repoGrants, type Repo, type RepoPatch } from '@craftops/contracts';
+import { PRIORITY_LABELS, REPO_LIMITS, REPO_MODE_LABELS, WORK_LABELS, automaticNote, enableNote, grantsMore, repoGrants, type Repo, type RepoPatch } from '@craftops/contracts';
 import { CircleAlert, CircleCheck, CircleHelp, CircleX, RefreshCw } from 'lucide-react';
 import { createContext, memo, use, useMemo, useState } from 'react';
 import { Link } from 'wouter';
 import { SnapshotGate } from '../app/Shell';
 import { useSession } from '../app/session';
-import { useAction, useGate, useRepos } from '../app/store';
-import { ActionError, Badge, Button, cn, ConfirmDialog, EmptyState, RelativeTime, Select, Switch, VirtualTable, type Column, type SelectOption } from '../ui';
+import { useAction, useGate, useRepos, useTasks } from '../app/store';
+import { ActionError, Badge, Button, cn, ConfirmDialog, EmptyState, RelativeTime, Select, Switch, toast, VirtualTable, type Column, type SelectOption } from '../ui';
 
 const MODE_OPTIONS: ReadonlyArray<SelectOption<Repo['mode']>> = (['read_only', 'draft_pr'] as const).map((value) => ({ value, label: REPO_MODE_LABELS[value] }));
+const WORK_OPTIONS: ReadonlyArray<SelectOption<keyof typeof WORK_LABELS>> = (['pick', 'automatic'] as const).map((value) => ({ value, label: WORK_LABELS[value] }));
 const PRIORITY_OPTIONS: ReadonlyArray<SelectOption> = PRIORITY_LABELS.map((label, i) => ({ value: String(i), label }));
 
 const HEALTH = {
@@ -17,8 +18,8 @@ const HEALTH = {
   unknown: { label: 'Unknown', icon: CircleHelp, tone: 'text-muted' },
 } as const;
 
-/** Exactly what the service may do in each mode; shown before anything is enabled. */
-function Permission({ name, mode, enabling }: { name: string; mode: Repo['mode']; enabling: boolean }) {
+/** Exactly what the service may do in each mode; shown before anything is enabled. `note` says what starts, when enabling. */
+function Permission({ name, mode, note }: { name: string; mode: Repo['mode']; note: string | null }) {
   return (
     <div className="flex flex-col gap-2">
       <p>
@@ -30,9 +31,14 @@ function Permission({ name, mode, enabling }: { name: string; mode: Repo['mode']
         ))}
       </ul>
       <p>{REPO_LIMITS}</p>
-      {enabling && <p>{ENABLE_HOLD}</p>}
+      {note && <p>{note}</p>}
     </div>
   );
+}
+
+/** What setting a repository to work by itself starts. Reads the tasks only while the question is open. */
+function AutomaticNote({ repo }: { repo: Repo }) {
+  return <p>{automaticNote(repo, useTasks())}</p>;
 }
 
 interface RepoControls {
@@ -55,6 +61,11 @@ const EnabledCell = memo(function EnabledCell({ repo }: { repo: Repo }) {
 const ModeCell = memo(function ModeCell({ repo }: { repo: Repo }) {
   const { gate, pending, patch } = use(ControlsContext);
   return <Select inTable label={`Mode for ${repoName(repo)}`} value={repo.mode} options={MODE_OPTIONS} disabled={!!gate || pending === repo.id} onChange={(mode) => patch(repo, { mode })} />;
+});
+
+const WorkCell = memo(function WorkCell({ repo }: { repo: Repo }) {
+  const { gate, pending, patch } = use(ControlsContext);
+  return <Select inTable label={`Who picks the work in ${repoName(repo)}`} value={repo.autoStart ? 'automatic' : 'pick'} options={WORK_OPTIONS} disabled={!!gate || pending === repo.id} onChange={(work) => patch(repo, { autoStart: work === 'automatic' })} />;
 });
 
 const PriorityCell = memo(function PriorityCell({ repo }: { repo: Repo }) {
@@ -80,6 +91,7 @@ const COLUMNS: ReadonlyArray<Column<Repo>> = [
       </>
     ),
   },
+  { id: 'work', header: 'Work', className: 'w-28 shrink-0', cell: (r) => <WorkCell repo={r} /> },
   { id: 'mode', header: 'Mode', className: 'w-28 shrink-0', cell: (r) => <ModeCell repo={r} /> },
   { id: 'priority', header: 'Priority', className: 'w-24 shrink-0', cell: (r) => <PriorityCell repo={r} /> },
   {
@@ -104,13 +116,13 @@ const COLUMNS: ReadonlyArray<Column<Repo>> = [
   { id: 'synced', header: 'Last sync', className: 'w-20 shrink-0 justify-end text-muted max-[1180px]:hidden', cell: (r) => <RelativeTime iso={r.lastSyncedAt} /> },
 ];
 
-/** The repository table with its controls. Also embedded in the onboarding checklist. */
+/** The repository table with its controls. Also the first page, until a repository is enabled. */
 export function RepoList() {
   const { api } = useSession().client;
   const repos = useRepos();
   const gate = useGate('admin');
   const action = useAction();
-  // enabling a repo, or switching an enabled repo to publishing, asks first and says exactly what is granted
+  // enabling a repo, or letting an enabled one publish or start work by itself, asks first and says exactly what is granted
   const [confirm, setConfirm] = useState<{ repo: Repo; patch: RepoPatch } | null>(null);
 
   const controls = useMemo<RepoControls>(() => {
@@ -149,11 +161,16 @@ export function RepoList() {
         <ConfirmDialog
           open
           onOpenChange={(open) => !open && setConfirm(null)}
-          title={confirm.patch.enabled ? `Enable ${repoName(confirm.repo)}?` : `Allow draft pull requests in ${repoName(confirm.repo)}?`}
-          description={<Permission name={repoName(confirm.repo)} mode={confirm.patch.mode ?? confirm.repo.mode} enabling={confirm.patch.enabled === true} />}
-          confirmLabel={confirm.patch.enabled ? 'Enable repository' : 'Allow draft PRs'}
+          {...(confirm.patch.autoStart
+            ? { title: `Set ${repoName(confirm.repo)} to ${WORK_LABELS.automatic}?`, confirmLabel: `Set to ${WORK_LABELS.automatic}`, description: <AutomaticNote repo={confirm.repo} /> }
+            : {
+                title: confirm.patch.enabled ? `Enable ${repoName(confirm.repo)}?` : `Allow draft pull requests in ${repoName(confirm.repo)}?`,
+                confirmLabel: confirm.patch.enabled ? 'Enable repository' : 'Allow draft PRs',
+                description: <Permission name={repoName(confirm.repo)} mode={confirm.patch.mode ?? confirm.repo.mode} note={confirm.patch.enabled ? enableNote(confirm.repo) : null} />,
+              })}
           onConfirm={async () => {
             await api.patchRepo(confirm.repo.id, confirm.patch);
+            toast.success(`Updated ${repoName(confirm.repo)}`);
           }}
         />
       )}

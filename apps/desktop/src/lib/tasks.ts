@@ -1,4 +1,4 @@
-import { ATTENTION_STATES, canTransition, isActive, isTerminal, TASK_STATES, type ActionResult, type AgentRole, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
+import { ATTENTION_STATES, awaitsStart, canTransition, isActive, isTerminal, TASK_STATES, type ActionResult, type AgentRole, type Repo, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META, type StateMeta } from '@craftops/design-tokens';
 
 export const ROLE_LABEL: Record<AgentRole, string> = { triage: 'Triage', implement: 'Implement', review: 'Review', validate: 'Validate' };
@@ -9,12 +9,17 @@ const SORT_KEYS = ['state', 'priority', 'age', 'updated', 'cost'] as const;
 export type SortKey = (typeof SORT_KEYS)[number];
 /** status filter for what the Overview calls "Needs your attention": the contracts' `ATTENTION_STATES` */
 export const NEEDS_YOU = 'needs-you';
+/** status filter for what the Overview offers under "Pick what to work on" */
+export const NOT_STARTED = 'not-started';
+/** repo id → the repository settings that decide what a task may do */
+export type RepoLookup = ReadonlyMap<string, Pick<Repo, 'enabled' | 'autoStart'>>;
+const NO_REPOS: RepoLookup = new Map();
 export interface TaskView {
   view: 'table' | 'board';
   q: string;
   /** repo id, '' = all */
   repo: string;
-  /** '' = all open work, `NEEDS_YOU`, `g:<group>` or a single state */
+  /** '' = all open work, `NEEDS_YOU`, `NOT_STARTED`, `g:<group>` or a single state */
   status: string;
   kind: '' | Task['kind'];
   /** '' = all, or '0'…'3' */
@@ -41,7 +46,7 @@ export function parseView(search: string): TaskView {
     view: oneOf(p.get('view'), ['table', 'board'], 'table'),
     q: p.get('q') ?? '',
     repo: p.get('repo') ?? '',
-    status: status === NEEDS_YOU || (TASK_STATES as readonly string[]).includes(status) || STATE_GROUPS.some((g) => `g:${g.id}` === status) ? status : '',
+    status: status === NEEDS_YOU || status === NOT_STARTED || (TASK_STATES as readonly string[]).includes(status) || STATE_GROUPS.some((g) => `g:${g.id}` === status) ? status : '',
     kind: oneOf(p.get('kind'), ['', 'issue', 'pr_review'], ''),
     priority: oneOf(p.get('priority'), ['', '0', '1', '2', '3'], ''),
     blocker: p.get('blocker') === '1',
@@ -66,6 +71,11 @@ export function serializeView(view: TaskView): string {
 export const groupOf = (state: TaskState): StateMeta['group'] => STATE_META[state].group;
 /** The one definition of "needs your attention": blocked, failed and ready for merge review. */
 export const needsYou = (task: Task) => (ATTENTION_STATES as readonly TaskState[]).includes(task.state);
+/** Found in an enabled repository where the user picks the work, and not asked for yet: nothing runs for it until it is started. */
+export const waitsForStart = (task: Task, repos: RepoLookup) => {
+  const repo = repos.get(task.repoId);
+  return !!repo?.enabled && awaitsStart(task, repo);
+};
 /** The badge label for a state id that arrives as data (events); an id this build does not know is shown as sent. */
 export { eventMessage, stateLabel } from '@craftops/design-tokens';
 /** A task row untruncated — number, title and cause — for the line under a list. A pull request row passes its PR number. */
@@ -73,12 +83,12 @@ export const fullText = (task: Task, number = task.number) => `#${number} ${task
 /** Something other than a free slot is holding the task back. */
 export const hasBlocker = (task: Task) => groupOf(task.state) === 'waiting' || groupOf(task.state) === 'attention';
 
-export function filterTasks(tasks: readonly Task[], view: TaskView, repoNames: ReadonlyMap<string, string>): Task[] {
+export function filterTasks(tasks: readonly Task[], view: TaskView, repoNames: ReadonlyMap<string, string>, repos: RepoLookup = NO_REPOS): Task[] {
   const terms = view.q.toLowerCase().split(/\s+/).filter(Boolean);
   const group = view.status.startsWith('g:') ? view.status.slice(2) : null;
   return tasks.filter((t) => {
     if (view.repo && t.repoId !== view.repo) return false;
-    if (view.status === NEEDS_YOU ? !needsYou(t) : group ? groupOf(t.state) !== group : view.status && t.state !== view.status) return false;
+    if (view.status === NEEDS_YOU ? !needsYou(t) : view.status === NOT_STARTED ? !waitsForStart(t, repos) : group ? groupOf(t.state) !== group : view.status && t.state !== view.status) return false;
     // finished work is listed on request only: the toggle, or a status filter that names it
     if (!view.done && !view.status && groupOf(t.state) === 'done') return false;
     if (view.kind && t.kind !== view.kind) return false;
@@ -108,23 +118,27 @@ export function sortTasks(tasks: readonly Task[], sort: SortKey, dir: TaskView['
   return [...tasks].sort((a, b) => sign * (value(a) - value(b)) || Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id));
 }
 
-/** Not yet started work in the order the scheduler considers it: priority, then age. */
-export const upcomingTasks = (tasks: readonly Task[]) =>
+/** Work that is lined up to run, in the order the scheduler considers it: priority, then age. What still waits to be started is not lined up. */
+export const upcomingTasks = (tasks: readonly Task[], repos: RepoLookup = NO_REPOS) =>
   sortTasks(
-    tasks.filter((t) => groupOf(t.state) === 'backlog' || (groupOf(t.state) === 'waiting' && t.state !== 'paused')),
+    tasks.filter((t) => (groupOf(t.state) === 'backlog' || (groupOf(t.state) === 'waiting' && t.state !== 'paused')) && !waitsForStart(t, repos)),
     'priority',
     'asc',
   );
+/** What the user can start, most important first. */
+export const pickableTasks = (tasks: readonly Task[], repos: RepoLookup) => sortTasks(tasks.filter((t) => waitsForStart(t, repos)), 'priority', 'asc');
 
 /* ───────────── actions ───────────── */
 
 export type TaskActionName = TaskAction['action'];
-export const ACTION_LABEL: Record<TaskActionName, string> = { pause: 'Pause', resume: 'Resume', cancel: 'Cancel', retry: 'Retry', reprioritize: 'Set priority', delete: 'Delete' };
-export const ACTION_DONE: Record<TaskActionName, string> = { pause: 'paused', resume: 'resumed', cancel: 'cancelled', retry: 'queued for retry', reprioritize: 'reprioritized', delete: 'deleted' };
+export const ACTION_LABEL: Record<TaskActionName, string> = { start: 'Start', pause: 'Pause', resume: 'Resume', cancel: 'Cancel', retry: 'Retry', reprioritize: 'Set priority', delete: 'Delete' };
+export const ACTION_DONE: Record<TaskActionName, string> = { start: 'started', pause: 'paused', resume: 'resumed', cancel: 'cancelled', retry: 'queued for retry', reprioritize: 'reprioritized', delete: 'deleted' };
 
 /** Mirrors the state machine in contracts; the server remains the authority and answers per task. */
-export function isLegal(task: Task, action: TaskActionName): boolean {
+export function isLegal(task: Task, action: TaskActionName, repos: RepoLookup = NO_REPOS): boolean {
   switch (action) {
+    case 'start':
+      return waitsForStart(task, repos);
     case 'pause':
       return canTransition(task.state, 'paused');
     case 'resume':
@@ -141,9 +155,9 @@ export function isLegal(task: Task, action: TaskActionName): boolean {
   }
 }
 
-export const legalTargets = (tasks: readonly Task[], action: TaskActionName) => tasks.filter((t) => isLegal(t, action));
+export const legalTargets = (tasks: readonly Task[], action: TaskActionName, repos?: RepoLookup) => tasks.filter((t) => isLegal(t, action, repos));
 /** Actions worth offering for a selection: legal for at least one selected task. */
-export const legalActions = (tasks: readonly Task[]): TaskActionName[] => (Object.keys(ACTION_LABEL) as TaskActionName[]).filter((a) => tasks.some((t) => isLegal(t, a)));
+export const legalActions = (tasks: readonly Task[], repos?: RepoLookup): TaskActionName[] => (Object.keys(ACTION_LABEL) as TaskActionName[]).filter((a) => tasks.some((t) => isLegal(t, a, repos)));
 
 /** Honest per-task outcome of a bulk action: what succeeded, and each failure with its reason. */
 export function summarizeResults(action: TaskActionName, results: readonly ActionResult[], tasks: readonly Task[]) {

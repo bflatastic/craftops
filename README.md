@@ -69,7 +69,7 @@ CRAFTOPS_MODE=live pnpm --filter @craftops/orchestrator start      # the desktop
 pnpm --filter @craftops/orchestrator start pair-code --role operator
 ```
 
-Then, in the app: pair → work through the setup checklist → enable a repository (it starts **read-only**) → review the preview of eligible tasks → set budgets and validation commands in **Rules** → switch the repository to **draft PR** mode when ready → **Start automation**. Automation starts paused; nothing runs until you say so.
+Then, in the app: pair → on the first page, enable a repository (it starts **read-only**, and on **You pick**) → its open issues and pull requests are listed under **Pick what to work on** → press **Start** on the ones you want → set budgets and validation commands in **Rules** → switch the repository to **draft PR** mode when ready. Nothing runs, and nothing is spent, for a task you did not start. The server checklist (GitHub, agents, isolation) is in **Settings**.
 
 An example repository override for FigCraft is in [infra/examples/figcraft.policy.yaml](infra/examples/figcraft.policy.yaml). Adding PhotoCraft, VectorCraft or MaterialCraft later is the same flow: install the GitHub App on the repository, sync, enable. No code changes.
 
@@ -79,8 +79,8 @@ Local service install, remote Linux/VPS deployment, Tailscale, TLS, backup/resto
 
 | | |
 |---|---|
-| **Global pause** | Top bar on desktop, Overview on mobile. Stops running agents; tasks keep their place. |
-| **Starting work** | Enabling a repository pauses automation: its tasks are listed, and nothing runs until you resume. Resume asks first and says how many tasks it sets in motion. |
+| **Global pause** | Top bar on desktop, Overview on mobile. Stops running agents; tasks keep their place. Nothing runs while paused, including tasks you started; Resume says what continues. |
+| **Starting work** | Each repository is on **You pick** or **Automatic** (Repositories → Work). You pick: what is found is listed on the Overview, and a task runs once you press Start on it. Automatic: every eligible issue and pull request is taken on; switching to it asks first and says how many tasks start. |
 | **Delete a task** | Admin only, from the task, the row menu or a selection on desktop, and from the task on mobile. Removes the task with its runs, chat and cost from the app; GitHub is untouched. Cancel a task an agent is working on first. An item that is still open comes back as a new task when it changes or when its repository is enabled again. |
 | **Chat** | Every task CraftOps works on has a chat, on desktop and mobile: write to the agent, attach photos or files. While it works, a message is queued for the end of its turn, or **Send now** stops the turn so it reads it at once. |
 | **Why is this waiting?** | Every waiting, blocked or failed task shows its cause in lists and in detail. |
