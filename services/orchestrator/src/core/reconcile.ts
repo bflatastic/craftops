@@ -208,6 +208,35 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
     }
   }
 
+  /** The repositories whose waiting pull requests were all looked at for an answer since this process started. */
+  const answersRead = new Set<string>();
+  /**
+   * An author who answers the review without pushing (the finding was dealt with already, or is wrong) gets the pull
+   * request reviewed again, and that review reads the answer. Asked about: the pull requests that changed on GitHub
+   * since the last pass, and all of them once after a start, for the answers given while nothing was running. Only
+   * the author's own comments on the pull request count, written after the review; their replies in other threads do
+   * not. An author who is this account is left out: its comments cannot be told from the review's.
+   */
+  async function reviewAnswers(repo: Repo, items: WorkItem[]): Promise<void> {
+    const listed = new Set(items.filter((item) => item.pr && item.state === 'open').map((item) => item.number));
+    const all = !answersRead.has(repo.id);
+    for (const task of store.tasksIn(repo.id)) {
+      if (task.kind !== 'pr_review' || task.state !== 'changes_requested' || task.author === bot || !(all || listed.has(task.number))) continue;
+      const review = store.events({ taskId: task.id, type: 'review.recorded', limit: 1 })[0];
+      if (!review || review.data.sha !== task.headSha) continue;
+      const answer = (await github.getPullRequestDiscussion(repo, task.number)).findLast((entry) => entry.kind === 'comment' && entry.author === task.author);
+      if (!answer || Date.parse(answer.at) <= Date.parse(review.ts)) continue;
+      store.write(() => {
+        const now = store.mustTask(task.id);
+        if (now.state !== 'changes_requested' || now.headSha !== task.headSha) return;
+        // the comment on this commit is written again, by the review that read the answer
+        store.publications.drop(task.id, 'comment', task.headSha!);
+        store.transition(task.id, 'queued', { actor: GITHUB, reason: `@${task.author} answered the review — reviewing it again`, patch: { reviewedSha: null, reviewVerdict: null }, data: { sha: task.headSha, answeredAt: answer.at } });
+      });
+    }
+    answersRead.add(repo.id);
+  }
+
   /** How many tasks `learnOpened` asks GitHub about in one pass. */
   const OPENED_PER_PASS = 20;
   /** A task from before `openedAt` was kept learns it from GitHub, a few per pass. One whose item is gone keeps the day it was picked up. */
@@ -267,6 +296,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
         }),
       );
       await checkCi(repo);
+      await reviewAnswers(repo, items);
       await learnOpened(repo);
       const latest = store.repo(repo.id);
       if (latest && (latest.health !== 'ok' || latest.lastSyncedAt !== syncedAt)) store.saveRepo({ ...latest, health: 'ok', healthDetail: null, lastSyncedAt: syncedAt });

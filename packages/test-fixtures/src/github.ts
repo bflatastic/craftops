@@ -30,6 +30,8 @@ export interface FakeGitHub extends GitHubPort {
   setDiff(repo: Target, number: number, diff: string): void;
   /** the account has answered this person somewhere before */
   markReplied(login: string): void;
+  /** someone writes a comment on an issue or pull request */
+  say(repo: Target, number: number, author: string, body: string): void;
   item(repo: Target, number: number): WorkItem;
   items(repo: Target): WorkItem[];
   update(repo: Target, number: number, patch: Partial<Omit<WorkItem, 'pr'>>): void;
@@ -199,6 +201,12 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
     addItem: (repo: Target, { kind, pr, ...rest }: WorkItem, diff?: string | null) => add(repo, kind, { ...rest, ...(pr && { pr }), ...(typeof diff === 'string' && { diff }) }),
     setDiff: (repo: Target, number: number, diff: string) => void state(repo).diffs.set(number, diff),
     markReplied: (login: string) => void repliedTo.add(login),
+    /** someone writes a comment on an issue or pull request */
+    say(repo: Target, number: number, author: string, body: string) {
+      const r = state(repo);
+      r.discussions.set(number, [...(r.discussions.get(number) ?? []), { kind: 'comment', author, at: iso(), state: null, path: null, line: null, body }]);
+      touch(get(repo, number));
+    },
     commitAt: (repo: Target, sha: string, at: string) => void state(repo).commitTimes.set(sha, at),
     item: get,
     items: (repo: Target) => [...state(repo).items.values()],

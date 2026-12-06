@@ -388,4 +388,34 @@ describe('reopened issues and pull requests', () => {
     expect(h.task(number).openedAt).toBe(h.github.item(REPO, number).createdAt);
     await h.core.stop();
   });
+
+  it('reviews a pull request again when its author answers the review without pushing, and reads the answer', async () => {
+    const h = harness();
+    await h.enable();
+    h.codex.script.review = { output: { verdict: 'request_changes', summary: 'One thing.', findings: [{ severity: 'blocking', file: 'src/ruler.ts', line: 3, title: 'Must fix', rationale: 'The label overlaps.', suggestion: 'Clip it.' }] } };
+    const pr = h.pr('Fix ruler labels');
+    await h.settle();
+    expect(h.task(pr.number, 'pr_review').state).toBe('changes_requested');
+    const reviews = () => h.codex.calls.filter((call) => call.role === 'review');
+    expect(reviews()).toHaveLength(1);
+
+    // somebody else's comment, and the author's replies in other threads, start nothing
+    h.clock.advance(60_000);
+    h.github.say(REPO, pr.number, 'someone-else', 'I agree with the review.');
+    await h.settle();
+    expect(reviews()).toHaveLength(1);
+
+    h.clock.advance(60_000);
+    h.github.say(REPO, pr.number, 'mika', 'That is handled in src/ruler.ts already: the label is clipped.');
+    await h.settle();
+    expect(reviews()).toHaveLength(2);
+    expect(reviews()[1]!.prompt).toContain('That is handled in src/ruler.ts already');
+    expect(h.detail(pr.number, 'pr_review').timeline.map((e) => e.message)).toContain(`#${pr.number} changes_requested → queued: @mika answered the review — reviewing it again`);
+    // the same answer starts no third review
+    expect(h.task(pr.number, 'pr_review').state).toBe('changes_requested');
+    await h.round();
+    await h.settle();
+    expect(reviews()).toHaveLength(2);
+    await h.core.stop();
+  });
 });
