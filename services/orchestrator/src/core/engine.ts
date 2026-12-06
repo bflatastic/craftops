@@ -158,12 +158,15 @@ export function createEngine(ctx: Ctx) {
   /** The head is a commit someone else pushed to the bot's branch: it is inspected, never built on. */
   const foreignHead = (task: Task) => task.headSha !== null && store.note.get('foreign_head', task.id) === task.headSha;
 
-  /** Sends work back to the implementer while the revision budget lasts, otherwise parks it for a human. */
-  function revise(task: Task, reason: string, exhausted: string, input: TransitionInput = {}): void {
+  /**
+   * Sends work back to the implementer while the revision budget lasts, otherwise parks it for a human. `exhausted: null`
+   * is a revision the work did not cause (its base branch moved on): it is not counted and has no limit.
+   */
+  function revise(task: Task, reason: string, exhausted: string | null, input: TransitionInput = {}): void {
     if (foreignHead(task)) return void store.transition(task.id, 'blocked', { ...input, reason: `${reason}. CraftOps did not make this commit, so it will not change it — needs a human` });
-    if (task.revision >= ctx.policy(task.repoId).review.maxRevisions) return void store.transition(task.id, 'blocked', { ...input, reason: exhausted });
+    if (exhausted !== null && task.revision >= ctx.policy(task.repoId).review.maxRevisions) return void store.transition(task.id, 'blocked', { ...input, reason: exhausted });
     // from a state with no edge to `revising` the task re-enters through the queue and the implementer finds the open problems there
-    store.transition(task.id, canTransition(task.state, 'revising') ? 'revising' : 'queued', { ...input, reason, patch: { ...input.patch, revision: task.revision + 1 } });
+    store.transition(task.id, canTransition(task.state, 'revising') ? 'revising' : 'queued', { ...input, reason, patch: { ...input.patch, revision: task.revision + (exhausted === null ? 0 : 1) } });
   }
 
   /** Waits out a rate limit without spending an attempt. The hint is the limiter's own; policy bounds it. */
@@ -326,7 +329,10 @@ export function createEngine(ctx: Ctx) {
         if (!endRun(run, { status: 'failed', failureClass: 'lease_lost', failureDetail: detail })) return;
         store.event({ type: 'run.lease_lost', level: 'warn', repoId: run.repoId, taskId: run.taskId, runId: run.id, message: `${capital(run.role)} run lost its lease: ${detail}`, data: { fencingToken: run.fencingToken } });
         const task = store.task(run.taskId);
-        if (task) consumeAttempt(task, detail, false, run.id);
+        if (!task) return;
+        // a restart is nobody's failure: the task goes on where it was, with every attempt it had
+        if (all) store.updateTask(task.id, { stateReason: `${detail}. It is picked up again.` });
+        else consumeAttempt(task, detail, false, run.id);
       });
       // not flagged as cancelled: if the worker answers after all, the discarded result is on record
       stopWorker(run, false);

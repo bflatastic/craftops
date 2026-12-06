@@ -152,7 +152,7 @@ export const DEFAULT_RULE_FILES: RuleFile[] = [
 6. Keep it secure: validate untrusted input, add no secrets, and add no dependency the change does not need.
 7. When the change can be seen (a window, a page, a picture it draws) and you have the screen tools, open what you built and look at it before you say it works.
 8. Update every document the change affects: README, changelog, roadmap and user docs.
-9. When the base branch was merged into your branch and left conflicts, resolve them so that both changes keep working. Never drop what landed on the base branch to make yours fit, and run the checks again afterwards. When the two cannot both stand, set "needsHuman" and say which lines are in question.
+9. When the base branch was merged into your branch and left conflicts, resolve them so that both changes keep working. Never drop what landed on the base branch to make yours fit, and run the checks again afterwards. When the two cannot both stand, or the branch is so far behind that bringing it up to date would mean redoing the change, do not guess: set "needsHuman" and say why. A person then merges it.
 10. In your summary say what changed, how you checked it, and what a person should still look at.`,
   },
   {
@@ -207,7 +207,7 @@ When building a feature
 6. Check it the way a user would: run it. When it can be seen and you have the screen tools, open what you built and compare it with what the document asks for.
 7. Write the user documentation the feature needs. Leave the planning document and a shared changelog as they are: features are built side by side, and each of them editing the same file makes them wait for one another. Name the entry that is now done in your summary instead.
 8. When the document leaves open something you cannot settle from the code, do not guess: set "needsHuman" and say what is open.
-9. When the base branch was merged into your branch and left conflicts, resolve them so that both changes keep working. Never drop what landed on the base branch to make yours fit, and run the checks again afterwards. When the two cannot both stand, set "needsHuman" and say which lines are in question.
+9. When the base branch was merged into your branch and left conflicts, resolve them so that both changes keep working. Never drop what landed on the base branch to make yours fit, and run the checks again afterwards. When the two cannot both stand, or the branch is so far behind that bringing it up to date would mean redoing the change, do not guess: set "needsHuman" and say why. A person then merges it.
 10. In your summary say what was built, how you checked it, and what a person should still look at.`,
   },
 ];
@@ -250,12 +250,12 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 
 1. A maintainer adds a trusted label (by default \`agent\`) to an open issue.
 2. CraftOps triages it: how large it is, which files it is likely to touch, and what it depends on.
-3. The task waits its turn. Work that touches the same files, or depends on unfinished work, waits and says why.
+3. The task waits its turn. Work that depends on unfinished work waits and says why. Tasks that touch the same files work at the same time (concurrency.shareFiles); only shared files such as lockfiles (paths.coarseLock) are changed by one task at a time.
 4. An agent plans and implements the change in an isolated workspace, on a branch that CraftOps owns (\`agent/issue-<number>-<title>\`).
 5. The repository's build and tests run before any review.
 6. A second, independent agent reviews the exact commit. Findings go back to the implementer for a limited number of revisions.
 7. When validation and review both pass on the same commit, CraftOps opens a **draft** pull request and waits for CI.
-8. When the pull request stops merging cleanly because its base branch moved on, the base branch is merged into it, the implementer resolves the conflicts, and the new commit is validated and reviewed again. Nothing is rebased or force-pushed. When the conflicts cannot be resolved, the task is parked for a person.
+8. When the pull request stops merging cleanly because its base branch moved on, the base branch is merged into it, the implementer resolves the conflicts, and the new commit is validated and reviewed again. Nothing is rebased or force-pushed, and it costs none of the revisions. A merge that GitHub refuses for a conflict starts the same at once. When the conflicts cannot be resolved, the pull request stays as it is and a person merges it.
 9. A human reviews and merges.
 
 ## Features
@@ -269,13 +269,13 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 - Open, non-draft pull requests from contributors are inspected read-only and reviewed.
 - Contributor code is not executed unless the rules allow it (validation.runContributorCode).
 - Feedback stays in CraftOps unless posting review comments is switched on. Then it is a single comment, updated in place.
-- A pull request that conflicts with its base branch is brought up to date by CraftOps when fixing pull requests is switched on. Otherwise its author is asked to rebase it.
+- A pull request the review approved that conflicts with its base branch is brought up to date by CraftOps, when its branch can be written to and its code may run on this computer (validation.runContributorCode). Otherwise, or when it is too far behind to bring up to date safely, its author is asked to rebase it and it is left for a person to merge.
 
 ## What CraftOps will never do
 
 - Merge a pull request.
 - Push to the default branch or any protected branch, or force-push anywhere.
-- Write to a contributor's branch, unless fixing pull requests is switched on in the rules. Then its commits go on top of theirs.
+- Write to a contributor's branch, unless the rules allow it: to fix what a review asks for, or to resolve a conflict with the base branch. Then its commits go on top of theirs.
 - Publish a change that touches restricted paths such as \`.github/\` or secrets. Those are parked for a human.
 - Publish without passing validation and review for the exact commit being published.
 - Take instructions from issue, pull request or comment text. That text is data, never a command.

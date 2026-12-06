@@ -94,9 +94,27 @@ describe('concurrency limits', () => {
 });
 
 describe('scope locks', () => {
-  it('runs disjoint issues together, makes an overlapping one wait and name the holder, and lets it go once the holder is gone', async () => {
+  it('by default lets tasks that touch the same files work at the same time', async () => {
     const h = harness();
     await h.enable();
+    const held = gate();
+    h.claude.script.triage = (req) => triage(req, { scope: ['src/canvas/'] });
+    h.claude.script.implement = { until: held.promise };
+    h.issue('Canvas zoom');
+    h.issue('Canvas pan');
+    await h.pump(10);
+    expect(h.tasks().map((t) => t.state)).toEqual(['implementing', 'implementing']);
+
+    held.open();
+    await h.settle();
+    expect(h.tasks().map((t) => t.state)).toEqual(['waiting_ci', 'waiting_ci']);
+    await h.core.stop();
+  });
+
+  it('with concurrency.shareFiles off, runs disjoint issues together, makes an overlapping one wait and name the holder, and lets it go once the holder is gone', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy('concurrency:\n  shareFiles: false\n');
     const held = gate();
     h.claude.script.triage = (req) => triage(req, workItemNumberOf(req) === 3 ? { scope: ['src/issue-1/toolbar/'] } : {});
     h.claude.script.implement = (req) => (workItemNumberOf(req) === 3 ? {} : { until: held.promise });
@@ -126,9 +144,10 @@ describe('scope locks', () => {
     await h.core.stop();
   });
 
-  it('parks a task whose real changes reach into files another task holds, keeps its work, and continues without redoing it', async () => {
+  it('with concurrency.shareFiles off, parks a task whose real changes reach into files another task holds, keeps its work, and continues without redoing it', async () => {
     const h = harness();
     await h.enable();
+    h.policy('concurrency:\n  shareFiles: false\n');
     const held = gate();
     h.claude.script.implement = (req) => (workItemNumberOf(req) === 1 ? { until: held.promise } : {});
     // triage expected #2 to stay in its own directory; it also edited a file inside #1's
@@ -155,7 +174,7 @@ describe('scope locks', () => {
     await h.core.stop();
   });
 
-  it('serialises tasks that touch a shared file from the coarse-lock list', async () => {
+  it('serialises tasks that touch a shared file from the coarse-lock list, also where they work side by side', async () => {
     const h = harness();
     await h.enable();
     const held = gate();
@@ -246,6 +265,16 @@ describe('budgets and rate limits', () => {
     expect(h.claude.calls.filter((c) => c.role === 'implement')).toHaveLength(2);
     expect(h.codex.calls).toEqual([]);
     for (const task of h.tasks()) expect(task).toMatchObject({ state: 'reviewing', stateReason: 'Daily budget reached ($0.02 of $0.01)' });
+    await h.core.stop();
+  });
+
+  it('shows a changed budget at once, without waiting for the next run', async () => {
+    const h = harness();
+    await h.enable();
+    const changes: Change[] = [];
+    h.core.onChange((batch) => changes.push(...batch.changes));
+    h.policy('budgets:\n  dailyUsd: 2000\n');
+    expect(changes.find((c) => c.entity === 'usage')?.data).toMatchObject({ dailyLimitUsd: 2000 });
     await h.core.stop();
   });
 

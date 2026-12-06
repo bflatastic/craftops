@@ -17,7 +17,7 @@ const SEGMENTS: ReadonlyArray<{ id: Segment; label: string; empty: string }> = [
   { id: 'ready', label: 'Ready for merge', empty: 'Nothing is ready for merge review yet.' },
 ];
 
-const isCommunity = (t: Task) => t.contributorOwned || t.kind === 'pr_review';
+const isCommunity = (t: Task) => t.contributorOwned;
 const moved = (sha: string | null, head: string | null) => !!sha && !!head && sha !== head;
 
 /** Merged, closed and cancelled work needs nothing further, so it is in no segment. */
@@ -111,7 +111,8 @@ function columnsFor(segment: Segment, repoNames: ReadonlyMap<string, string>): A
           <span className="truncate" title={t.title}>
             {t.title}
           </span>
-          {isCommunity(t) && <Badge tone="info">Community</Badge>}
+          {/* a reviewed pull request is someone else's or the operator's own; what CraftOps opened itself needs no badge */}
+          {isCommunity(t) ? <Badge tone="info">Community</Badge> : t.kind === 'pr_review' && <Badge>Yours</Badge>}
         </>
       ),
     },

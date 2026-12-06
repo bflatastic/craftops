@@ -199,7 +199,7 @@ export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task;
   else if (findings.length || failedChecks.length || merged) parts.push(`This is a revision. Your earlier change is in the workspace. Fix the problems below${also} and nothing else.`);
   if (merged?.conflicts.length) {
     parts.push(
-      'The base branch was merged into the checkout and the files below were left with conflict markers. Resolve every conflict so that both sides keep what they were meant to do, and leave no marker behind. The merge is committed with your change.',
+      'The base branch was merged into the checkout and the files below were left with conflict markers. Resolve every conflict so that both sides keep what they were meant to do, and leave no marker behind. The merge is committed with your change. When the branch is so far behind that resolving them would mean redoing the change, or you cannot tell what both sides were meant to do, do not guess: set "needsHuman" and say why in one line.',
       untrusted('CONFLICTS', `base branch: ${merged.base}\n${merged.conflicts.join('\n')}`),
     );
   } else if (merged) {

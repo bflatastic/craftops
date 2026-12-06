@@ -54,6 +54,7 @@ export const Policy = z.object({
       perRepo: z.number().int().min(1).max(16).default(2).describe('Maximum AI agents running at once in a single repository.'),
       perProvider: z.record(z.string(), z.number().int().min(0)).default({}).describe('Optional cap per provider, e.g. { codex: 1 }.'),
       validation: z.number().int().min(1).max(8).default(1).describe('Deterministic validation jobs (build/test) running at once. These use CPU, not AI slots.'),
+      shareFiles: z.boolean().default(true).describe('Tasks that touch the same files work at the same time. A pull request that then conflicts with its base branch gets the base merged in and the conflict resolved. When off, a task waits until the other one is merged or closed. The files under paths.coarseLock are changed by one task at a time either way.'),
     })
     .prefault({}),
   budgets: z
@@ -75,7 +76,7 @@ export const Policy = z.object({
   paths: z
     .object({
       restricted: z.array(z.string()).default(['.github/', '**/*.pem', '**/.env*', 'infra/secrets/']).describe('A change touching these paths is parked for a human instead of published.'),
-      coarseLock: z.array(z.string()).default(['package.json', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'Cargo.lock', '**/migrations/']).describe('Shared files only one task may change at a time.'),
+      coarseLock: z.array(z.string()).default(['package.json', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'Cargo.lock', '**/migrations/']).describe('Shared files only one task may change at a time, also where tasks otherwise work on the same files side by side (concurrency.shareFiles).'),
     })
     .prefault({}),
   validation: z
@@ -89,7 +90,7 @@ export const Policy = z.object({
         .enum(['never', 'container_only', 'host'])
         .default('never')
         .describe(
-          'Whether code from other people’s pull requests may be executed. "never" = their pull requests are only read. "container_only" = the validation commands run on them inside a container. "host" = a pull request that CraftOps fixes (publishing.fixReviewedPrs) is built and checked directly on this computer, under your account, whoever wrote it: its code can then run anything here. It is read and reviewed first, and one the review hands to a human is never run.',
+          'Whether code from other people’s pull requests may be executed. "never" = their pull requests are only read. "container_only" = the validation commands run on them inside a container. "host" = a pull request that CraftOps fixes (publishing.fixReviewedPrs) or brings up to date with its base branch is built and checked directly on this computer, under your account, whoever wrote it: its code can then run anything here. It is read and reviewed first, and one the review hands to a human is never run.',
         ),
     })
     .prefault({}),
@@ -137,7 +138,7 @@ export const Policy = z.object({
         .boolean()
         .default(false)
         .describe(
-          'Fix someone else’s pull request itself: what its review says must change, and conflicts with the base branch. The fix is reviewed like any change, then pushed as new commits on top of theirs, never as a force push. Only works with validation.runContributorCode set to "host", because building and checking the fix runs the pull request’s code on this computer. Off = the author is told what to change.',
+          'Fix someone else’s pull request itself: what its review says must change. The fix is reviewed like any change, then pushed as new commits on top of theirs, never as a force push. Only works with validation.runContributorCode set to "host", because building and checking the fix runs the pull request’s code on this computer. Off = the author is told what to change. A pull request the review approved that only conflicts with its base branch is brought up to date either way, the same way and under the same condition.',
         ),
       postReviewComments: z.boolean().default(false).describe('Post review feedback on contributor PRs as a single comment. Off = feedback stays in CraftOps.'),
       firstContactNote: z.string().default('').describe('A line added to the posted review of a pull request whose author you have never replied to before, for example an invitation to your community chat. Empty = nothing is added.'),

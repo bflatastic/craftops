@@ -6,7 +6,7 @@ import { backup as sqliteBackup } from 'node:sqlite';
 import { RuleFile, ZERO_USAGE, awaitsStart, canTransition, chatFilesProblem, isTerminal, ownWork, repoSlug, resumeTarget, ruleFilesProblem, taskRef } from '@craftops/contracts';
 import type { ActionResult, Actor, Change, Policy, PolicyDocument, PolicyIssue, PolicyUpdate, Repo, SendMessageBody, ServerStatus, SetupItem, Task, TaskAction, TaskState } from '@craftops/contracts';
 import { DEFAULT_POLICY_YAML, DEFAULT_RULE_FILES, DEFAULT_WORKFLOW_MD, RULE_FILES_VERSION, resolvePolicy, upgradeRuleFiles, upgradeWorkflowMd } from '@craftops/policy';
-import { scopesOverlap } from '@craftops/scheduler';
+import { heldAlone, scopesOverlap } from '@craftops/scheduler';
 import { DEMO_POLICY_YAML, buildDemoSeed } from '@craftops/test-fixtures';
 import type { DemoSeed } from '@craftops/test-fixtures';
 import { migrate, openDb } from '../db';
@@ -107,9 +107,10 @@ export function createCore(opts: CoreOptions): Core {
     };
   };
   const serverChanged = () => store.changed({ entity: 'server', data: serverStatus() });
+  const usageChange = (): Change => ({ entity: 'usage', data: usageSummary(store, policy(null), now()) });
   // slot counts and spend move whenever a run starts or ends
   store.feed.derived = (changes): Change[] =>
-    changes.some((c) => c.entity === 'run' || c.entity === 'task_deleted') ? [{ entity: 'server', data: serverStatus() }, { entity: 'usage', data: usageSummary(store, policy(null), now()) }] : [];
+    changes.some((c) => c.entity === 'run' || c.entity === 'task_deleted') ? [{ entity: 'server', data: serverStatus() }, usageChange()] : [];
 
   /* ───── first start ───── */
   function loadDemoSeed(seed: DemoSeed): void {
@@ -170,6 +171,8 @@ export function createCore(opts: CoreOptions): Core {
       effective.clear();
       store.event({ type: 'policy.updated', repoId, actor, message: `${repo ? `Policy override for ${repoSlug(repo)}` : 'Global policy'} updated to version ${row.version}`, data: { version: row.version, note: row.note } });
       serverChanged();
+      // the budget shown next to the spend is one of the rules
+      store.changed(usageChange());
     });
     return policyDocument(repoId);
   }
@@ -386,7 +389,7 @@ export function createCore(opts: CoreOptions): Core {
       const artifact = store.artifact(id);
       const stale = (sha: string | null) => sha !== null && sha !== task.headSha;
       const blockedBy =
-        task.state === 'waiting_scope_lock' ? store.locks().filter((l) => l.taskId !== id && l.repoId === task.repoId && scopesOverlap(task.scope, l.paths)).map((l) => l.taskId)
+        task.state === 'waiting_scope_lock' ? store.locks().filter((l) => l.taskId !== id && l.repoId === task.repoId && scopesOverlap(heldAlone(task.scope, policy(task.repoId)), l.paths)).map((l) => l.taskId)
         : task.state === 'waiting_dependency' ? task.dependsOn.filter((dep) => {
             const on = store.task(dep);
             return on !== null && on.state !== 'completed' && !mergedEarly(on);

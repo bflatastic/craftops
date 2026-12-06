@@ -49,8 +49,8 @@ describe('crash recovery', () => {
     const recovered = b.core.snapshot();
     expect(recovered.runs.filter((r) => r.status === 'running')).toEqual([]);
     for (const run of orphaned) expect(recovered.runs.find((r) => r.id === run.id)).toMatchObject({ status: 'failed', failureClass: 'lease_lost' });
-    // tasks stay in their stage with one attempt spent; queued work is untouched
-    expect(b.tasks().map((t) => [t.state, t.attempts])).toEqual([['implementing', 1], ['implementing', 1], ['queued', 0]]);
+    // tasks stay in their stage, and a restart spends none of their attempts; queued work is untouched
+    expect(b.tasks().map((t) => [t.state, t.attempts])).toEqual([['implementing', 0], ['implementing', 0], ['queued', 0]]);
     expect(b.eventTypes().filter((t) => t === 'run.lease_lost')).toHaveLength(2);
 
     await b.settle();

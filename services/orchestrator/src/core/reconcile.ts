@@ -40,6 +40,8 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
    */
   const isOwn = (repo: Repo, item: WorkItem) =>
     github.personal ? item.pr !== null && !item.pr.isFork && isBotBranch(item.pr.headRef, ctx.policy(repo.id)) : login(item.author) === login(bot ?? '');
+  /** Written by the person CraftOps acts as: their pull requests are reviewed like anyone's, and are not called someone else's. */
+  const byOperator = (author: string | null) => github.personal === true && author !== null && login(author) === login(bot ?? '');
   /** CraftOps's login is its own, or the person's it acts as: `checkEligibility` takes the two apart */
   const eligibility = (repo: Repo, item: WorkItem) => checkEligibility(item, repo, ctx.policy(repo.id), github.personal ? undefined : bot, github.personal ? bot : undefined);
 
@@ -61,7 +63,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
     const task = store.insertTask({
       id: previous ? `${previous.id.replace(/-r\d+$/, '')}${round}` : randomUUID(),
       repoId: repo.id, kind, number: item.number, title: item.title, brief: null, closesIssue: null, url: item.url, author: item.author,
-      contributorOwned: item.pr !== null && !isOwn(repo, item), labels: item.labels, state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null,
+      contributorOwned: item.pr !== null && !isOwn(repo, item) && !byOperator(item.author), labels: item.labels, state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null,
       priority: priorityFor(item.labels, policy), complexity: null, scope: [], dependsOn: [], plan: null, baseRef: item.pr?.baseRef ?? null, baseSha: item.pr?.baseSha ?? null,
       // new work on a reopened issue gets its own branch (and pull request): the earlier one may be merged, or still checked out
       branch: item.pr?.headRef ?? (previous ? `${branchNameFor(item, policy)}${round}` : null), headSha: item.pr?.headSha ?? null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null,
@@ -135,7 +137,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
       abort(task, NEW_COMMITS);
       store.backoffs.clear('task', task.id);
       // the author's new commit starts over: a fix in the making is dropped, and the fixes are counted from zero
-      for (const note of ['fix_base', 'fix_commits', 'fix_gave_up'] as const) store.note.set(note, task.id, null);
+      for (const note of ['fix_base', 'fix_commits', 'fix_gave_up', 'fix_up_to_date'] as const) store.note.set(note, task.id, null);
       store.updateTask(task.id, { headSha: pr.headSha, baseSha: pr.baseSha, baseRef: pr.baseRef, branch: pr.headRef, attempts: 0, revision: 0 });
     }
     if (stillEligible(repo, task, item) && moved) requeue(task.id, NEW_COMMITS, { previousSha: task.headSha, sha: pr.headSha });
@@ -227,6 +229,8 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
           const find = (kind: Task['kind'], number: number) => tasks.find((t) => t.kind === kind && t.number === number);
           const current = (task: Task | undefined) => (task ? store.mustTask(task.id) : undefined);
           const covering = new Map<number, WorkItem>();
+          // tasks from before a person's own pull requests were told apart from other people's
+          for (const task of tasks) if (task.kind === 'pr_review' && task.contributorOwned && byOperator(task.author)) store.updateTask(task.id, { contributorOwned: false });
           const answering = new Map(tasks.filter((t) => t.closesIssue !== null && !isTerminal(t.state)).map((t) => [t.closesIssue!, t]));
 
           // pull requests first, so a merge is seen before the issue it closes
