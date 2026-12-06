@@ -1,4 +1,4 @@
-import { ACTIVE_STATES, AI_ROLES, HELD_REASON, awaitsStart, canTransition, isActive } from '@craftops/contracts';
+import { ACTIVE_STATES, AI_ROLES, HELD_REASON, awaitsStart, canTransition, isActive, ownWork, taskRef } from '@craftops/contracts';
 import type { AgentRole, PlanDispatch, Policy, RoleModel, SchedulerDecision, ScopeLock, Task, TaskState } from '@craftops/contracts';
 
 /** An empty path ("./", ".") is the repository root, so it locks everything. */
@@ -22,12 +22,14 @@ const NO_MODEL: { provider: 'none'; model: null; reasoningEffort?: undefined } =
 
 const isAi = (role: AgentRole) => (AI_ROLES as readonly AgentRole[]).includes(role);
 const usd = (n: number) => `$${n.toFixed(2)}`;
-const label = (t: Task) => `#${t.number} "${t.title}"`;
+const label = (t: Task) => `${taskRef(t)} "${t.title}"`;
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 function modelFor(role: Exclude<AgentRole, 'validate'>, task: Task, { models, review }: Policy): RoleModel {
   const large = task.complexity === 'large';
   if (role === 'triage') return models.triage;
+  // reading the documents against the code and cutting the work up is the implementer's kind of thinking
+  if (role === 'plan') return models.implement;
   if (role === 'implement') return models.allowComplexEscalation && large ? models.implementComplex : models.implement;
   return review.escalateComplexReview && large ? models.reviewComplex : models.review;
 }
@@ -112,6 +114,7 @@ export const planDispatch: PlanDispatch = (input) => {
     switch (t.state) {
       case 'discovered':
         if (t.kind === 'pr_review') return move(t, 'triaged', "Scope taken from the pull request's changed files");
+        if (t.kind === 'roadmap') return ready ? start(t, 'discovered', 'plan', []) : null;
         return ready ? start(t, 'discovered', 'triage', []) : null;
       case 'triaged':
       case 'waiting_dependency':
@@ -124,13 +127,15 @@ export const planDispatch: PlanDispatch = (input) => {
         return rival ? move(t, 'blocked', `${label(t)} and ${label(rival)} each wait for files the other holds. This one was set aside so the other can finish: retry it afterwards`, [rival.id]) : null;
       }
       case 'rate_limited': {
-        const provider = t.kind === 'issue' ? modelFor('implement', t, policy).provider : 'none';
+        const provider = ownWork(t) || t.kind === 'roadmap' ? modelFor('implement', t, policy).provider : 'none';
         return ready && now >= (input.providerBackoffUntil[provider] ?? 0) ? move(t, 'queued', 'Rate limit window has passed') : null;
       }
       case 'queued': {
         if (!ready) return null;
         // pr_review is read-only: it never locks and starts with deterministic inspection
         if (t.kind === 'pr_review') return start(t, 'validating', 'validate', []);
+        // read again after a failed reading; it changes nothing, so it takes no lock
+        if (t.kind === 'roadmap') return start(t, 'queued', 'plan', []);
         // never triaged (retried after triage failed or refused it): without a scope it would run unlocked, so triage comes first
         if (!t.scope.length) return start(t, 'queued', 'triage', []);
         if (unmet(t).length) return holdForDependencies(t);
@@ -155,7 +160,7 @@ export const planDispatch: PlanDispatch = (input) => {
         // finish what is started before taking new work
         Number(!isActive(a.state)) - Number(!isActive(b.state)) ||
         a.priority - b.priority ||
-        (prFirst ? Number(a.kind === 'issue') - Number(b.kind === 'issue') : 0) ||
+        (prFirst ? Number(ownWork(a)) - Number(ownWork(b)) : 0) ||
         repoPriority(a) - repoPriority(b) ||
         compare(a.createdAt, b.createdAt) ||
         compare(a.id, b.id),

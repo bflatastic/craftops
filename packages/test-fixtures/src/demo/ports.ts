@@ -1,6 +1,6 @@
 import { repoSlug } from '@craftops/contracts';
 import type { AgentRunRequest, ImplementOutput, Provider, ReviewOutput, TriageOutput } from '@craftops/contracts';
-import { createFakeAdapter, operatorWrote, workItemRefOf } from '../adapter';
+import { createFakeAdapter, isFeature, operatorWrote, workItemRefOf } from '../adapter';
 import type { FakeAdapter, FakeStep } from '../adapter';
 import { createFakeGitHub } from '../github';
 import type { FakeGitHub } from '../github';
@@ -99,7 +99,8 @@ export function createDemoPorts({ speed = 1, seed = buildDemoSeed(Date.now()), n
   const reviews = new Map<string, number>();
   const workOf = (req: AgentRunRequest) => {
     const ref = workItemRefOf(req);
-    return ref ? { ref, work: works.get(key(ref.repo, ref.number)) } : null;
+    // a feature counts for itself: the GitHub item with its number is something else
+    return ref ? { ref, dir: `${isFeature(req) ? 'feature-' : ''}${ref.number}`, work: isFeature(req) ? undefined : works.get(key(ref.repo, ref.number)) } : null;
   };
 
   function step(provider: Provider, req: AgentRunRequest): FakeStep {
@@ -108,7 +109,7 @@ export function createDemoPorts({ speed = 1, seed = buildDemoSeed(Date.now()), n
     const found = workOf(req);
     const item = found?.work?.item;
     const files = found?.work?.changedFiles ?? [];
-    const label = found ? `#${found.ref.number}` : 'the task';
+    const label = !found ? 'the task' : isFeature(req) ? `feature ${found.ref.number}` : `#${found.ref.number}`;
     const estimated = provider !== 'claude';
 
     if (req.role === 'triage') {
@@ -116,10 +117,10 @@ export function createDemoPorts({ speed = 1, seed = buildDemoSeed(Date.now()), n
       const duplicate = numbersAfter(item?.body ?? '', 'duplicate of')[0] ?? null;
       const output: TriageOutput = {
         eligible: true, ineligibleReason: null, classification: item?.labels.includes('bug') ? 'bug' : 'feature', complexity: size > 200 ? 'large' : size > 40 ? 'medium' : 'small',
-        scope: files.length ? [...new Set(files.map((f) => dirOf(f.path)))] : [`src/${label.slice(1)}/`], duplicateOf: duplicate, dependsOn: numbersAfter(item?.body ?? '', 'depends on'),
+        scope: files.length ? [...new Set(files.map((f) => dirOf(f.path)))] : [`src/${found?.dir ?? 'task'}/`], duplicateOf: duplicate, dependsOn: numbersAfter(item?.body ?? '', 'depends on'),
         summary: `Self-contained change in ${files.length ? dirOf(files[0]!.path) : 'one module'}.`,
       };
-      return { delayMs: ms(3), output, usage: { inputTokens: 2400, outputTokens: 220, costUsd: 0.01, estimated }, logs: [`Reading issue ${label}`, 'Checking tracked issues for duplicates and dependencies', `Likely scope: ${output.scope.join(', ')}`] };
+      return { delayMs: ms(3), output, usage: { inputTokens: 2400, outputTokens: 220, costUsd: 0.01, estimated }, logs: [`Reading ${isFeature(req) ? label : `issue ${label}`}`, 'Checking tracked issues for duplicates and dependencies', `Likely scope: ${output.scope.join(', ')}`] };
     }
 
     if (req.role === 'implement') {
@@ -168,6 +169,8 @@ export function createDemoPorts({ speed = 1, seed = buildDemoSeed(Date.now()), n
   workspace.validationDelayMs = ms(4);
   workspace.onPush = (push) => github.recordPush(push.remoteUrl, push.branch, push.sha);
   workspace.changes = ({ repo, branch, commit }) => {
+    const feature = /feature-\d+/.exec(branch)?.[0];
+    if (feature) return [`src/${feature}/change-${commit + 1}.ts`];
     const number = byBranch.get(key(repo, branch)) ?? /issue-(\d+)/.exec(branch)?.[1] ?? '0';
     const work = works.get(key(repo, number));
     if (!work?.changedFiles.length) return [`src/issue-${number}/change-${commit + 1}.ts`];

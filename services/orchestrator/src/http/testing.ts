@@ -18,7 +18,7 @@ const AT = '2026-01-01T00:00:00.000Z';
 export const makeRepo = (over: Partial<Repo> = {}): Repo => ({ id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', autoStart: true, priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null, ...over });
 
 export const makeTask = (over: Partial<Task> = {}): Task => ({
-  id: 't1', repoId: 'r1', kind: 'issue', number: 7, title: 'Fix the canvas', url: 'https://example.test/7', author: 'dev', contributorOwned: false, labels: [],
+  id: 't1', repoId: 'r1', kind: 'issue', number: 7, title: 'Fix the canvas', brief: null, url: 'https://example.test/7', author: 'dev', contributorOwned: false, labels: [],
   state: 'queued', stateReason: null, pausedFrom: null, startedAt: null, priority: 2, complexity: null, scope: ['*'], dependsOn: [], plan: null, baseRef: null, baseSha: null,
   branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null, revision: 0, attempts: 0,
   usage: ZERO, policyVersion: 1, createdAt: AT, updatedAt: AT, version: 1, ...over,
@@ -108,6 +108,7 @@ export function createStubCore(): StubCore {
     repos: () => [repo],
     patchRepo: (id, patch) => (id === repo.id ? { ...repo, ...patch } : null),
     syncRepos: async () => [repo],
+    readRoadmap: (id) => ({ taskId: id === repo.id ? 'roadmap-1' : '', ok: id === repo.id, error: id === repo.id ? null : 'Repository not found' }),
     setupHealth: async () => ({ items: [], liveReady: false }),
     ingestWebhook(event) {
       if (deliveries.has(event.deliveryId)) return false;

@@ -86,8 +86,19 @@ export function resumeTarget(pausedFrom: TaskState | null): TaskState {
   return pausedFrom;
 }
 
-export const TaskKind = z.enum(['issue', 'pr_review']);
+/**
+ * `issue` and `pr_review` come from GitHub. A `roadmap` task reads a repository's planning documents and lists what is still
+ * to build; each entry becomes a `feature` task, which exists only here until its pull request opens.
+ */
+export const TaskKind = z.enum(['issue', 'pr_review', 'feature', 'roadmap']);
 export type TaskKind = z.infer<typeof TaskKind>;
+/** Work that is implemented here and gets its own pull request, as opposed to looking at someone else's. */
+export const ownWork = (task: { kind: TaskKind }): boolean => task.kind === 'issue' || task.kind === 'feature';
+export const KIND_LABELS: Record<TaskKind, string> = { issue: 'Issue', pr_review: 'PR review', feature: 'Feature', roadmap: 'Roadmap' };
+/** What a task's `url` opens on GitHub. */
+export const KIND_SOURCE: Record<TaskKind, string> = { issue: 'Issue', pr_review: 'Pull request', feature: 'Source document', roadmap: 'Repository' };
+/** How a task is named in a line of text: GitHub's number for what comes from there, its own count for the rest. */
+export const taskRef = (task: { kind: TaskKind; number: number }): string => (task.kind === 'feature' || task.kind === 'roadmap' ? `${KIND_LABELS[task.kind]} ${task.number}` : `#${task.number}`);
 
 /** 0 = urgent … 3 = low. */
 export const Priority = z.number().int().min(0).max(3);
@@ -117,9 +128,11 @@ export const Task = z.object({
   id: z.string(),
   repoId: z.string(),
   kind: TaskKind,
-  /** GitHub issue or PR number this task tracks */
+  /** GitHub issue or PR number this task tracks; a feature or roadmap task counts for itself within its repository */
   number: z.number().int(),
   title: z.string(),
+  /** what a feature task is to build, as the roadmap documents say it; null for everything else */
+  brief: z.string().nullable(),
   url: z.string(),
   author: z.string(),
   /** true when the source PR's head branch is owned by someone other than the bot */
@@ -164,10 +177,10 @@ export const Task = z.object({
 });
 export type Task = z.infer<typeof Task>;
 
-export const AgentRole = z.enum(['triage', 'implement', 'review', 'validate']);
+export const AgentRole = z.enum(['triage', 'implement', 'review', 'validate', 'plan']);
 export type AgentRole = z.infer<typeof AgentRole>;
 /** Roles that occupy a global AI slot. `validate` is deterministic and has its own limit. */
-export const AI_ROLES = ['triage', 'implement', 'review'] as const satisfies readonly AgentRole[];
+export const AI_ROLES = ['triage', 'implement', 'review', 'plan'] as const satisfies readonly AgentRole[];
 
 export const Provider = z.enum(['claude', 'codex', 'mock', 'none']);
 export type Provider = z.infer<typeof Provider>;
@@ -307,9 +320,10 @@ const NEEDS_MORE_THAN_START: readonly TaskState[] = ['paused', 'blocked', 'faile
 /**
  * A task nobody has asked for yet, in a repository where the user picks the work: nothing runs for it, and both apps list
  * it to be started. A paused, blocked or failed one is resumed or retried instead, which also starts it.
+ * A feature waits in every repository: one reading of a roadmap lists many, and each of them is a pull request.
  */
-export const awaitsStart = (task: Pick<Task, 'state' | 'startedAt'>, repo: Pick<Repo, 'autoStart'> | null | undefined): boolean =>
-  repo?.autoStart === false && task.startedAt === null && !isTerminal(task.state) && !includes(NEEDS_MORE_THAN_START, task.state);
+export const awaitsStart = (task: Pick<Task, 'state' | 'startedAt'> & { kind?: TaskKind }, repo: Pick<Repo, 'autoStart'> | null | undefined): boolean =>
+  (repo?.autoStart === false || task.kind === 'feature') && task.startedAt === null && !isTerminal(task.state) && !includes(NEEDS_MORE_THAN_START, task.state);
 
 /** Shown with the grants when a repository is enabled: what starts, and what does not. */
 export const enableNote = (repo: Pick<Repo, 'autoStart'>): string =>
@@ -317,15 +331,16 @@ export const enableNote = (repo: Pick<Repo, 'autoStart'>): string =>
     ? `This repository is set to ${WORK_LABELS.automatic}: work on every eligible issue and pull request starts as soon as it is enabled.`
     : 'Nothing starts by itself. CraftOps lists the issues and pull requests it finds, and you pick what it works on.';
 /** Shown before a repository is set to work by itself. */
-export const automaticNote = (repo: Pick<Repo, 'id' | 'autoStart'>, tasks: ReadonlyArray<Pick<Task, 'state' | 'startedAt' | 'repoId'>>): string => {
-  const waiting = tasks.filter((task) => task.repoId === repo.id && awaitsStart(task, repo)).length;
+export const automaticNote = (repo: Pick<Repo, 'id' | 'autoStart'>, tasks: ReadonlyArray<Pick<Task, 'state' | 'startedAt' | 'repoId'> & { kind?: TaskKind }>): string => {
+  // features go on waiting to be picked
+  const waiting = tasks.filter((task) => task.repoId === repo.id && task.kind !== 'feature' && awaitsStart(task, repo)).length;
   return `CraftOps takes on every eligible issue and pull request here by itself${waiting ? `, starting with the ${counted(waiting, 'task')} waiting now` : ''}, and spends budget until you switch it back to “${WORK_LABELS.pick}” or pause.`;
 };
 
 const counted = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** What resuming sets in motion: asked by both apps before automation is resumed. */
-export function resumeSummary(tasks: ReadonlyArray<Pick<Task, 'state' | 'repoId' | 'startedAt'>>, repos: ReadonlyArray<Pick<Repo, 'id' | 'enabled' | 'autoStart'>>): string {
+export function resumeSummary(tasks: ReadonlyArray<Pick<Task, 'state' | 'repoId' | 'startedAt'> & { kind?: TaskKind }>, repos: ReadonlyArray<Pick<Repo, 'id' | 'enabled' | 'autoStart'>>): string {
   const enabled = new Map(repos.filter((repo) => repo.enabled).map((repo) => [repo.id, repo]));
   if (!enabled.size) return 'No repository is enabled, so nothing starts.';
   const going = tasks.filter(

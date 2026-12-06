@@ -1,4 +1,4 @@
-import { PRIORITY_LABELS, TASK_STATES, type Task } from '@craftops/contracts';
+import { KIND_LABELS, PRIORITY_LABELS, TASK_STATES, TaskKind, taskRef, type Task } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, Bookmark, ExternalLink as ExternalIcon, PanelRight, SlidersHorizontal, SquareKanban, Table2, Trash2, X } from 'lucide-react';
 import { createContext, memo, use, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
@@ -54,7 +54,7 @@ const makeColumns = (toggle: (id: string, shift: boolean) => void): ReadonlyArra
           toggle(t.id, e.shiftKey);
         }}
       >
-        <Checkbox hideLabel label={`Select #${t.number}`} checked={selected} onChange={() => {}} tabIndex={-1} />
+        <Checkbox hideLabel label={`Select ${taskRef(t)}`} checked={selected} onChange={() => {}} tabIndex={-1} />
       </span>
     ),
   },
@@ -66,7 +66,7 @@ const makeColumns = (toggle: (id: string, shift: boolean) => void): ReadonlyArra
     className: 'flex-[3] @7xl:flex-[2]',
     cell: (t) => (
       <>
-        <span className="shrink-0 text-muted">#{t.number}</span>
+        <span className="shrink-0 text-muted">{taskRef(t)}</span>
         <span className="truncate" title={t.title}>
           {t.title}
         </span>
@@ -93,11 +93,7 @@ const makeColumns = (toggle: (id: string, shift: boolean) => void): ReadonlyArra
 const SORT_COLUMN: Partial<Record<SortKey, string>> = { state: 'status', priority: 'priority', age: 'age', cost: 'cost' };
 
 const STATUS_OPTIONS: ReadonlyArray<SelectOption> = [{ value: '', label: 'All' }, { value: NEEDS_YOU, label: 'Needs your attention' }, { value: NOT_STARTED, label: 'Not started' }, ...STATE_GROUPS.map((g) => ({ value: `g:${g.id}`, label: `Group: ${g.label}` })), ...TASK_STATES.map((s) => ({ value: s, label: STATE_META[s].label }))];
-const KIND_OPTIONS: ReadonlyArray<SelectOption<TaskView['kind']>> = [
-  { value: '', label: 'All' },
-  { value: 'issue', label: 'Issue' },
-  { value: 'pr_review', label: 'PR review' },
-];
+const KIND_OPTIONS: ReadonlyArray<SelectOption<TaskView['kind']>> = [{ value: '', label: 'All' }, ...TaskKind.options.map((value) => ({ value, label: KIND_LABELS[value] }))];
 const PRIORITY_OPTIONS: ReadonlyArray<SelectOption> = [{ value: '', label: 'All' }, ...PRIORITY_LABELS.map((label, i) => ({ value: String(i), label }))];
 const SORT_OPTIONS: ReadonlyArray<SelectOption<SortKey>> = [
   { value: 'state', label: 'Status' },
@@ -223,7 +219,7 @@ const BoardCard = memo(function BoardCard({ task, open, onOpen }: { task: Task; 
     <div onClick={() => onOpen(task)} className={cn('mx-2 flex h-[74px] cursor-pointer flex-col justify-center gap-0.5 rounded-md border border-line bg-surface px-2.5 transition-colors duration-100', open ? ROW_SELECTED : 'lit inset-shadow-edge hover:border-line-strong')}>
       <div className="flex items-center gap-1.5">
         <StateIcon state={task.state} />
-        <span className="shrink-0 text-muted">#{task.number}</span>
+        <span className="shrink-0 text-muted">{taskRef(task)}</span>
         <span className="truncate" title={task.title}>
           {task.title}
         </span>
@@ -326,7 +322,7 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
   const menuTask = menuTaskId ? tasks.find((t) => t.id === menuTaskId) : undefined;
   const menuItems: MenuItemDef[] = menuTask
     ? [
-        { id: 'open', label: `Open #${menuTask.number}`, icon: <PanelRight size={14} aria-hidden />, onSelect: () => open(menuTask) },
+        { id: 'open', label: `Open ${taskRef(menuTask)}`, icon: <PanelRight size={14} aria-hidden />, onSelect: () => open(menuTask) },
         { id: 'github', label: 'Open on GitHub', icon: <ExternalIcon size={14} aria-hidden />, onSelect: () => openLink(menuTask.prUrl ?? menuTask.url) },
         'separator',
         ...taskMenuItems(menuTask, actions, gate),

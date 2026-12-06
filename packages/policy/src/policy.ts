@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Document, isMap, isScalar, parse } from 'yaml';
 import type { YAMLMap } from 'yaml';
 import { z } from 'zod';
@@ -135,7 +136,7 @@ export const DEFAULT_POLICY_YAML: string = (() => {
 })();
 
 /**
- * The directives a new server starts with: how to take on issues, fix bugs and review pull requests. They are about
+ * The directives a new server starts with: how to take on issues, fix bugs, list and build features and review pull requests. They are about
  * how to work, not about one team's standards, and an admin edits or deletes them in Rules like any rule file.
  * They only ask for what an agent can do here: it cannot comment, push or merge.
  */
@@ -149,8 +150,9 @@ export const DEFAULT_RULE_FILES: RuleFile[] = [
 4. Match the structure, naming and style of the surrounding code, and reuse existing helpers and components.
 5. Add tests for new logic. Handle edge cases and invalid input without crashing.
 6. Keep it secure: validate untrusted input, add no secrets, and add no dependency the change does not need.
-7. Update every document the change affects: README, changelog, roadmap and user docs.
-8. In your summary say what changed, how you checked it, and what a person should still look at.`,
+7. When the change can be seen (a window, a page, a picture it draws) and you have the screen tools, open what you built and look at it before you say it works.
+8. Update every document the change affects: README, changelog, roadmap and user docs.
+9. In your summary say what changed, how you checked it, and what a person should still look at.`,
   },
   {
     name: 'Bug fixes',
@@ -160,7 +162,7 @@ export const DEFAULT_RULE_FILES: RuleFile[] = [
 1. Confirm it is a real bug: find the code path and reproduce it, ideally with a test that fails.
 2. Fix the root cause with the smallest clean change. Do not patch over the symptom.
 3. Keep the test that failed before the fix.
-4. Run the repository's tests and linters, and check the behaviour around the fix for crashes and regressions.
+4. Run the repository's tests and linters, and check the behaviour around the fix for crashes and regressions. When the bug shows on screen and you have the screen tools, look at it there after the fix.
 5. When you cannot find the cause, do not guess at a fix: set "needsHuman" and say what you tried.
 6. In your summary say what caused the bug, what you changed and how you checked it.`,
   },
@@ -183,7 +185,53 @@ export const DEFAULT_RULE_FILES: RuleFile[] = [
 6. Keep "blocking" and "major" for what has to change before a merge: a bug, a security problem, or the pull request not doing what it says. Polish, style and nice-to-have tests are "minor" or "nit". When nothing has to change, approve.
 7. Write the summary for the author: short, friendly and specific to their contribution, and thank them for it. Do not mention internal tooling or how the review was produced.`,
   },
+  {
+    name: 'Features',
+    appliesTo: 'feature',
+    text: `Applies to features taken from the repository's planning documents (roadmap, parity, TODO, plan): to listing them, and to building the one you were given.
+
+When listing features
+1. Read the documents together with the code. List what is still missing: leave out what is built, what is already tracked, and what an open pull request covers.
+2. One feature is one pull request: something one agent can finish and a person can review in one sitting. Cut a larger entry into steps that each work by themselves, in the order they have to be built.
+3. Keep the documents' own priorities: what they put first, or call blocking, comes first. Among the rest, what can be built without waiting for another feature comes first.
+4. Write each brief so it can be worked from without the document: what to build, where it belongs in the code, and how to tell it is done. When the document names something to match (another product, a reference, a design), say exactly what has to match.
+5. List only what the documents ask for, no ideas of your own.
+
+When building a feature
+1. Read the project's own guidance (README, AGENTS.md, CLAUDE.md, CONTRIBUTING, docs) and the document the feature comes from. Build what it describes and nothing beyond it.
+2. One feature, one focused change. No drive-by refactors, and no reformatting of code you did not touch.
+3. Match the structure, naming and style of the surrounding code, and reuse existing helpers and components.
+4. Add tests for new logic. Handle edge cases and invalid input without crashing.
+5. Keep it secure: validate untrusted input, add no secrets, and add no dependency the feature does not need.
+6. Check it the way a user would: run it. When it can be seen and you have the screen tools, open what you built and compare it with what the document asks for.
+7. Write the user documentation the feature needs. Leave the planning document and a shared changelog as they are: features are built side by side, and each of them editing the same file makes them wait for one another. Name the entry that is now done in your summary instead.
+8. When the document leaves open something you cannot settle from the code, do not guess: set "needsHuman" and say what is open.
+9. In your summary say what was built, how you checked it, and what a person should still look at.`,
+  },
 ];
+
+/** Counts up whenever the shipped rule files or WORKFLOW.md change, so a server takes each change once (`upgradeRuleFiles`, `upgradeWorkflowMd`). */
+export const RULE_FILES_VERSION = 2;
+/** Shipped files this version adds: a server that has none of that name gets it. One it deleted later stays deleted. */
+const NEW_RULE_FILES = ['Features'];
+/** The shipped files of earlier versions that this version rewords ("Issues" and "Bug fixes" of version 1), by fingerprint. */
+const REWORDED_RULE_FILES: ReadonlySet<string> = new Set(['dcf186b012c709e59c3c42488094c95e0a5aa3e18bf07b0f7f1e03e1f0028b6d', '4c29e6af854631a5268e18141deaa62121ad01d4109d6ec2f85dd46775617c6e']);
+const fingerprint = (text: string): string => createHash('sha256').update(text).digest('hex');
+export const ruleFileFingerprint = (file: RuleFile): string => fingerprint(JSON.stringify([file.name, file.appliesTo, file.text]));
+
+/**
+ * The global rule files of a server from an earlier version, brought up to this one: a shipped file nobody edited gets the
+ * current wording, and a shipped file that is new is added. Whatever an admin wrote, edited or deleted stays as it is.
+ * Returns the same array when there is nothing to do.
+ */
+export function upgradeRuleFiles(files: RuleFile[], reworded: ReadonlySet<string> = REWORDED_RULE_FILES): RuleFile[] {
+  const shipped = new Map(DEFAULT_RULE_FILES.map((file) => [file.name, file]));
+  const names = new Set(files.map((file) => file.name));
+  const added = NEW_RULE_FILES.filter((name) => !names.has(name)).map((name) => shipped.get(name)!);
+  const current = files.map((file) => (reworded.has(ruleFileFingerprint(file)) ? (shipped.get(file.name) ?? file) : file));
+  return added.length || current.some((file, i) => file !== files[i]) ? [...current, ...added] : files;
+}
+
 
 export const DEFAULT_WORKFLOW_MD = `# How CraftOps works this repository
 
@@ -200,6 +248,12 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 6. A second, independent agent reviews the exact commit. Findings go back to the implementer for a limited number of revisions.
 7. When validation and review both pass on the same commit, CraftOps opens a **draft** pull request and waits for CI.
 8. A human reviews and merges.
+
+## Features
+
+- A person asks for a repository's planning documents (roadmap, parity, TODO, plan) to be read. One agent reads them next to the code and lists what is still to build, each entry sized for one pull request.
+- Nothing that is listed starts by itself: a person picks the features to build.
+- A picked feature goes the way of an issue, on its own branch (\`agent/feature-<number>-<title>\`). It has no item on GitHub until its pull request opens.
 
 ## Community pull requests
 
@@ -221,3 +275,8 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 
 A task is parked with a plain reason when a budget is reached, its attempts run out, a dependency is cancelled, or an agent reports that the task needs a human.
 `;
+
+/** WORKFLOW.md as version 1 shipped it, by fingerprint. */
+const WORKFLOW_MD_BEFORE: ReadonlySet<string> = new Set(['7dd577e46ba9551ce2ec6d042f541c86541a7448e7dfaa6b5ca589ae9f0ea9ff']);
+/** The current WORKFLOW.md for a server that never edited the one it started with; its own text otherwise. */
+export const upgradeWorkflowMd = (text: string, before: ReadonlySet<string> = WORKFLOW_MD_BEFORE): string => (before.has(fingerprint(text)) ? DEFAULT_WORKFLOW_MD : text);

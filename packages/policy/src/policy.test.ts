@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_POLICY, HARD_RULES } from '@craftops/contracts';
 import type { PolicyParseResult } from '@craftops/contracts';
-import { DEFAULT_POLICY_YAML, DEFAULT_WORKFLOW_MD, describePolicy, parsePolicyYaml, resolvePolicy } from './index';
+import { DEFAULT_POLICY_YAML, DEFAULT_RULE_FILES, DEFAULT_WORKFLOW_MD, describePolicy, parsePolicyYaml, resolvePolicy, ruleFileFingerprint, upgradeRuleFiles, upgradeWorkflowMd } from './index';
 
 const policyOf = (result: PolicyParseResult) => {
   if (!result.ok) throw new Error(`expected a valid policy, got ${JSON.stringify(result.issues)}`);
@@ -137,11 +137,37 @@ describe('describePolicy', () => {
   });
 });
 
+describe('upgradeRuleFiles', () => {
+  const features = DEFAULT_RULE_FILES.find((file) => file.name === 'Features')!;
+
+  it('rewords a shipped file nobody edited, adds the one that is new, and leaves what an admin wrote', () => {
+    const old = { name: 'Issues', appliesTo: 'issue' as const, text: 'The wording of an earlier version.' };
+    const edited = { name: 'Bug fixes', appliesTo: 'issue' as const, text: 'My own way of fixing bugs.' };
+    expect(upgradeRuleFiles([old, edited], new Set([ruleFileFingerprint(old)]))).toEqual([DEFAULT_RULE_FILES[0], edited, features]);
+    // the same name with other words is somebody's own file
+    expect(upgradeRuleFiles([{ ...old, text: 'Edited.' }, features], new Set([ruleFileFingerprint(old)]))[0]!.text).toBe('Edited.');
+  });
+
+  it('changes nothing on a server that is up to date, or that has its own file of that name', () => {
+    expect(upgradeRuleFiles(DEFAULT_RULE_FILES)).toBe(DEFAULT_RULE_FILES);
+    const own = [{ name: 'Features', appliesTo: 'all' as const, text: 'Ours.' }];
+    expect(upgradeRuleFiles(own)).toBe(own);
+  });
+});
+
 describe('DEFAULT_WORKFLOW_MD', () => {
   it('states what CraftOps never does and that the file grants nothing', () => {
     expect(DEFAULT_WORKFLOW_MD).toContain('It grants no permission');
     expect(DEFAULT_WORKFLOW_MD).toContain('## What CraftOps will never do');
     expect(DEFAULT_WORKFLOW_MD).toContain('Merge a pull request');
+  });
+
+  it('replaces only the text an earlier version shipped, never one somebody edited', () => {
+    // sha256 of 'the old text'
+    const before = new Set(['c4486a7b646c6ad7294a00f468fafa154a7b43a9d7340a870c5015817151e909']);
+    expect(upgradeWorkflowMd('the old text', before)).toBe(DEFAULT_WORKFLOW_MD);
+    expect(upgradeWorkflowMd('the old text, edited', before)).toBe('the old text, edited');
+    expect(upgradeWorkflowMd(DEFAULT_WORKFLOW_MD)).toBe(DEFAULT_WORKFLOW_MD);
   });
 });
 

@@ -79,8 +79,8 @@ export function createFakeWorkspace(): FakeWorkspace {
   };
 
   const ws: FakeWorkspace = {
-    // matches the fake triage scope ("src/issue-<n>/") for bot branches named after their issue
-    changes: ({ branch, commit }) => [`src/${/issue-\d+/.exec(branch)?.[0] ?? branch.replace(/[^a-z0-9]+/gi, '-')}/change-${commit + 1}.ts`],
+    // matches the fake triage scope ("src/issue-<n>/", "src/feature-<n>/") for bot branches named after their task
+    changes: ({ branch, commit }) => [`src/${/(?:issue|feature)-\d+/.exec(branch)?.[0] ?? branch.replace(/[^a-z0-9]+/gi, '-')}/change-${commit + 1}.ts`],
     validation: () => undefined,
     container: false,
     validationDelayMs: 0,

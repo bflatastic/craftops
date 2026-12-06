@@ -1,6 +1,6 @@
 import type { AgentRole } from '@craftops/contracts';
 
-export const ROLE_LABELS: Record<AgentRole, string> = { triage: 'Triage agent', implement: 'Implementation agent', review: 'Review agent', validate: 'Validation' };
+export const ROLE_LABELS: Record<AgentRole, string> = { triage: 'Triage agent', implement: 'Implementation agent', review: 'Review agent', validate: 'Validation', plan: 'Roadmap agent' };
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;

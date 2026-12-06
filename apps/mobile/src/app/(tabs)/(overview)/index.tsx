@@ -1,4 +1,5 @@
-import { resumeSummary, type Task } from '@craftops/contracts';
+import { accepted } from '@craftops/api-client';
+import { resumeSummary, taskRef, type Repo, type Task } from '@craftops/contracts';
 import { STATE_GROUPS, radius, space, type Tone } from '@craftops/design-tokens';
 import { router } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
@@ -9,7 +10,7 @@ import { EventRow } from '@/components/EventRow';
 import { Icon, type IconName } from '@/components/Icon';
 import { StatusStrip } from '@/components/StatusStrip';
 import { TaskRow } from '@/components/TaskRow';
-import { Button, ListPlaceholder, NavRow, Note, Row, SectionHeader, T, useRefresh } from '@/components/ui';
+import { ActionSheet, Button, ListPlaceholder, NavRow, Note, Row, SectionHeader, T, useRefresh } from '@/components/ui';
 import { controlBlock } from '@/lib/actions';
 import { ROLE_LABELS, formatElapsed, formatUsd, percentOf } from '@/lib/format';
 import { confirm, confirmed } from '@/lib/perform';
@@ -93,7 +94,7 @@ function Workers() {
         </Row>
       ) : (
         workers.map(({ run, task }) => {
-          const title = task ? `#${task.number} ${task.title}` : 'Task not in the current snapshot';
+          const title = task ? `${taskRef(task)} ${task.title}` : 'Task not in the current snapshot';
           const meta = `${ROLE_LABELS[run.role]} · ${formatElapsed(now - Date.parse(run.startedAt))}`;
           return (
             <Row
@@ -147,14 +148,45 @@ function TaskSection({ title, tasks, shown, empty, startable }: { title: string;
   );
 }
 
-/** What was found and waits for a go-ahead, in the repositories where the user picks the work. */
+/** Asks for a repository's planning documents to be read. What they still ask for comes back as features to pick. */
+function FindFeatures({ repos }: { repos: Repo[] }) {
+  const block = useControlBlock();
+  const [choosing, setChoosing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const find = async (repo: Repo) => setError(await confirmed(async () => accepted(await getActive().client.api.readRoadmap(repo.id)), `Reading the roadmap documents of ${repoLabel(repo)}.`));
+  return (
+    <>
+      <NavRow label="Find features" description={error ?? 'Reads a repository’s roadmap, parity, TODO and plan documents and lists what is still to build. You pick which to start.'} onPress={() => setChoosing(true)} />
+      {choosing ? (
+        <ActionSheet
+          title="Find features"
+          message={block ?? 'One agent run reads the documents of the repository you choose. Nothing is written to GitHub.'}
+          choices={block ? [] : repos.map((repo) => ({ id: repo.id, label: repoLabel(repo), onPress: () => void find(repo) }))}
+          onClose={() => setChoosing(false)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/** What was found and waits for a go-ahead: issues and pull requests where the user picks the work, features everywhere. */
 function PickWork() {
   const tasks = useRealtime(selectTasks);
   const repos = useRealtime(selectRepos);
   const waiting = useMemo(() => pickable(tasks, repos), [tasks, repos]);
-  // every enabled repository works by itself: there is nothing to pick
-  if (!waiting.length && !repos.some((repo) => repo.enabled && !repo.autoStart)) return null;
-  return <TaskSection title="Pick what to work on" tasks={waiting} shown={PICK_SHOWN} empty="Nothing is waiting to be started. New issues and pull requests show up here." startable />;
+  const enabled = useMemo(() => repos.filter((repo) => repo.enabled), [repos]);
+  return (
+    <>
+      <TaskSection
+        title="Pick what to work on"
+        tasks={waiting}
+        shown={PICK_SHOWN}
+        empty={enabled.some((repo) => !repo.autoStart) ? 'Nothing is waiting to be started. New issues and pull requests show up here.' : 'Issues and pull requests start by themselves in your repositories. Features wait here until you pick them.'}
+        startable
+      />
+      <FindFeatures repos={enabled} />
+    </>
+  );
 }
 
 function NeedsYou() {

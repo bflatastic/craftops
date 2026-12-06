@@ -182,6 +182,7 @@ export function createClient(opts: ClientOptions) {
     repos: () => request<Repo[]>('GET', ROUTES.repos),
     patchRepo: (id: string, patch: RepoPatch) => request<Repo>('PATCH', ROUTES.repo(id), patch),
     syncRepos: () => request<Repo[]>('POST', ROUTES.reposSync, {}),
+    readRoadmap: (repoId: string) => request<ActionResult>('POST', ROUTES.repoRoadmap(repoId), {}),
     setupHealth: () => request<SetupHealth>('GET', ROUTES.setupHealth),
     devices: () => request<Device[]>('GET', ROUTES.devices),
     createPairingCode: (role: DeviceRole) => request<PairingCode>('POST', ROUTES.pairingCodes, { role }),

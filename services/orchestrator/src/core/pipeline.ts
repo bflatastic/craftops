@@ -1,16 +1,17 @@
-import { canTransition, isTerminal } from '@craftops/contracts';
-import type { AgentRole, AgentRunRequest, AgentRunResult, Check, CiCheck, ImplementOutput, Policy, PublicationRequest, Repo, RepoRef, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
+import { ZERO_USAGE, canTransition, isTerminal, ownWork, taskRef } from '@craftops/contracts';
+import type { AgentRole, AgentRunRequest, AgentRunResult, Check, CiCheck, ImplementOutput, PlanOutput, Policy, PublicationRequest, Repo, RepoRef, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
 import { branchNameFor, checkPublication, contributorBranchRefusals, matchesAny, renderTemplate } from '@craftops/policy';
 import { scopesOverlap } from '@craftops/scheduler';
 import { RunFailure, errorText } from './engine';
 import type { Ctx, StageContext } from './engine';
 import { attachmentDir, attachmentPath } from './chat';
-import { SYSTEM_PROMPT, commitSubject, implementPrompt, mustFix, publishable, reviewComment, reviewPrompt, thankable, triagePrompt, validationSummary } from './prompts';
+import { randomUUID } from 'node:crypto';
+import { MAX_FEATURES, SYSTEM_PROMPT, commitSubject, implementPrompt, mustFix, planPrompt, publishable, reviewComment, reviewPrompt, thankable, triagePrompt, validationSummary, withoutIssue } from './prompts';
 import type { FixCommit, OperatorMessage, PullRequestContext } from './prompts';
 import type { EventInput, TaskPatch, TransitionInput } from './store';
 
 type AiRole = AgentRunRequest['role'];
-export type RoleOutput = { triage: TriageOutput; implement: ImplementOutput; review: ReviewOutput };
+export type RoleOutput = { triage: TriageOutput; implement: ImplementOutput; review: ReviewOutput; plan: PlanOutput };
 
 /** Run-lifecycle helpers owned by the engine. */
 export interface Runtime {
@@ -89,14 +90,20 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   const { store } = ctx;
   const { github, workspace } = ctx.ports;
 
+  /** A feature's number is not an issue's: its commit and pull request must not point at one. */
+  const templateFor = (task: Task, template: string) => (task.kind === 'feature' ? withoutIssue(template) : template);
   const repoOf = (task: Task): Repo => {
     const repo = store.repo(task.repoId);
     if (!repo) throw new Error(`Task ${task.id} belongs to an unknown repository`);
     return repo;
   };
-  const itemOf = async (task: Task, repo: Repo) => {
+  const itemOf = async (task: Task, repo: Repo): Promise<WorkItem> => {
+    // a feature has no item on GitHub: what it is to build is kept with its task
+    if (task.kind === 'feature') {
+      return { kind: 'feature', number: task.number, title: task.title, body: task.brief ?? '', url: task.url, state: 'open', merged: false, draft: false, author: task.author, authorAssociation: 'OWNER', labels: [], assignees: [], milestone: null, updatedAt: task.updatedAt, pr: null };
+    }
     const item = await github.getWorkItem(repo, task.number);
-    if (!item) throw new RunFailure('provider_error', `#${task.number} was not found on GitHub`);
+    if (!item) throw new RunFailure('provider_error', `${taskRef(task)} was not found on GitHub`);
     return item;
   };
   /** What was said on a pull request, what its description refers to, and the other open work: a review judges the change against all of it. */
@@ -187,7 +194,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       store.note.set('fix_commits', taskId, JSON.stringify(commits.slice(0, commits.findIndex((commit) => commit.sha === base) + 1)));
       store.note.set('fix_base', taskId, null);
       store.note.set('fix_gave_up', taskId, base);
-      store.event({ type: 'task.fix_dropped', level: 'warn', repoId: task.repoId, taskId, runId: input.runId ?? null, message: `#${task.number} is left to its author: ${why}`, data: { sha: task.headSha, base } });
+      store.event({ type: 'task.fix_dropped', level: 'warn', repoId: task.repoId, taskId, runId: input.runId ?? null, message: `${taskRef(task)} is left to its author: ${why}`, data: { sha: task.headSha, base } });
       store.transition(taskId, 'queued', { ...input, reason: `${why}. The pull request is left to its author: reviewing it once more to tell them what is open`, patch: { ...input.patch, headSha: base, reviewedSha: null, reviewVerdict: null } });
     });
   }
@@ -266,7 +273,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const task = store.mustTask(run.taskId);
     const repo = repoOf(task);
     const policy = ctx.policy(repo.id);
-    const siblings = () => store.tasksIn(repo.id).filter((t) => t.kind === 'issue' && t.number !== task.number);
+    // features count for themselves, so a number only means something among tasks of the same kind
+    const siblings = () => store.tasksIn(repo.id).filter((t) => t.kind === task.kind && t.number !== task.number);
     const item = await itemOf(task, repo);
     const { output, result } = await rt.agent(stage, 'triage', {
       cwd: null, readOnly: true, system: SYSTEM_PROMPT.triage(ctx.ruleFiles(repo.id, task.kind)), resumeSession: null,
@@ -281,7 +289,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       const others = siblings();
       // a duplicate or dependency the service does not track is a guess, not a fact
       if (output.duplicateOf !== null && others.some((t) => t.number === output.duplicateOf)) {
-        return void store.transition(task.id, 'superseded', { runId: run.id, reason: `Duplicate of #${output.duplicateOf}` });
+        return void store.transition(task.id, 'superseded', { runId: run.id, reason: `Duplicate of ${taskRef({ kind: task.kind, number: output.duplicateOf })}` });
       }
       const byId = new Map(others.map((t) => [t.id, t]));
       const reaches = (from: Task, target: string, seen = new Set<string>()): boolean =>
@@ -292,6 +300,50 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       // a retried task is triaged where it stands: the scheduler takes it from `queued` once it has a scope
       if (canTransition(current.state, 'triaged')) store.transition(task.id, 'triaged', { runId: run.id, reason: 'Triage complete', data: { classification: output.classification }, patch });
       else store.updateTask(task.id, { ...patch, stateReason: 'Triage complete' });
+    }, result);
+  }
+
+  /* ───── roadmap → features ───── */
+
+  /** Reads the repository's planning documents and lists what is still to build as feature tasks. Each waits to be started; nothing is written to GitHub. */
+  async function plan(stage: StageContext): Promise<void> {
+    const { run } = stage;
+    const task = store.mustTask(run.taskId);
+    const repo = repoOf(task);
+    const policy = ctx.policy(repo.id);
+    const ws = await openWorkspace(task, repo, policy);
+    // what was cancelled may be listed again: someone can have changed their mind
+    const tracked = () => store.tasksIn(repo.id).filter((t) => ownWork(t) && t.state !== 'cancelled');
+    const { output, result } = await rt.agent(stage, 'plan', {
+      cwd: ws.path, readOnly: true, system: SYSTEM_PROMPT.plan(ctx.ruleFiles(repo.id, 'feature')), resumeSession: null, prompt: planPrompt(repo, policy.features.documents, tracked()),
+    });
+
+    rt.complete(run, {}, () => {
+      const same = (title: string) => title.trim().toLowerCase().replace(/\s+/g, ' ');
+      const known = new Set(tracked().map((t) => same(t.title)));
+      // a model repeats itself, and lists what it was told is tracked: the same title is one feature
+      const fresh = output.features.filter((f) => f.title.trim() && f.brief.trim() && !known.has(same(f.title)) && known.add(same(f.title))).slice(0, MAX_FEATURES);
+      const home = `https://github.com/${repo.owner}/${repo.name}`;
+      const first = Number(store.meta.get(`feature_seq:${repo.id}`) ?? 0) + 1;
+      fresh.forEach((feature, index) => {
+        const source = feature.source.trim().replace(/^\.?\//, '');
+        // a path a model wrote goes into a link only when it is a plain path
+        const linkable = /^[\w.-][\w./ -]*$/.test(source) && !source.split('/').includes('..');
+        store.insertTask({
+          id: randomUUID(), repoId: repo.id, kind: 'feature', number: first + index, title: firstLine(feature.title), brief: `${feature.brief.trim()}${source ? `\n\nSource: ${source}` : ''}`,
+          url: linkable ? `${home}/blob/${repo.defaultBranch}/${encodeURI(source)}` : home, author: task.author, contributorOwned: false, labels: [], state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null,
+          priority: 2, complexity: null, scope: [], dependsOn: [], plan: null, baseRef: null, baseSha: null, branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null,
+          // in the order they were listed: the most valuable first
+          revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: ctx.policyVersion(), createdAt: new Date(ctx.now() + index).toISOString(),
+        });
+      });
+      if (fresh.length) store.meta.set(`feature_seq:${repo.id}`, String(first + fresh.length - 1));
+      const documents = output.documents.map((path) => path.trim()).filter(Boolean);
+      const from = documents.length ? ` in ${documents.slice(0, 6).join(', ')}${documents.length > 6 ? ', …' : ''}` : '';
+      const reason = !documents.length ? 'No roadmap, parity, TODO or plan document was found' : fresh.length ? `Found ${plural(fresh.length, 'feature')}${from}. Pick the ones to work on.` : `Nothing new was found${from}`;
+      store.event({ type: 'roadmap.read', repoId: repo.id, taskId: task.id, runId: run.id, message: `${taskRef(task)}: ${reason}`, data: { documents, features: fresh.length, listed: output.features.length } });
+      // `closed`, not `completed`: that one means a pull request was merged
+      store.transition(task.id, 'closed', { runId: run.id, reason, patch: { plan: output.summary } });
     }, result);
   }
 
@@ -354,7 +406,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
           else store.transition(task.id, 'blocked', { runId: run.id, reason });
         }, result);
       }
-      subject = renderTemplate(policy.publishing.commitFormat, { type: output.commitType, summary: commitSubject(output.summary), issue: String(task.number) });
+      subject = renderTemplate(templateFor(task, policy.publishing.commitFormat), { type: output.commitType, summary: commitSubject(output.summary), issue: String(task.number) });
       await workspace.commitAll(ws.path, subject);
     }
     const head = await workspace.headSha(ws.path);
@@ -395,7 +447,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         const holders = store.locks().filter((l) => l.taskId !== task.id && l.repoId === task.repoId && scopesOverlap(outside, l.paths)).map((l) => store.mustTask(l.taskId));
         if (holders.length) {
           // the commit stays in the workspace; the task continues from it once the files are free
-          const reason = `Waiting for ${holders.map((t) => `#${t.number} "${t.title}"`).join(', ')} to release ${outside.slice(0, 3).join(', ')}${outside.length > 3 ? ', …' : ''}`;
+          const reason = `Waiting for ${holders.map((t) => `${taskRef(t)} "${t.title}"`).join(', ')} to release ${outside.slice(0, 3).join(', ')}${outside.length > 3 ? ', …' : ''}`;
           return void store.transition(task.id, 'waiting_scope_lock', { runId: run.id, patch, reason, data: { blockedByTaskIds: holders.map((t) => t.id) } });
         }
         store.lock(current, outside);
@@ -510,7 +562,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   function publicationRequest(task: Task, repo: Repo, policy: Policy, operation: PublicationRequest['operation'], branchProtected: boolean): PublicationRequest {
     const required = task.headSha === null ? [] : store.checksOf(task.id).filter((c) => c.sha === task.headSha && c.required);
     return {
-      repo, policy, operation, task, branchProtected, serverMode: ctx.opts.mode, branch: task.branch, base: task.kind === 'issue' ? repo.defaultBranch : task.baseRef,
+      repo, policy, operation, task, branchProtected, serverMode: ctx.opts.mode, branch: task.branch, base: ownWork(task) ? repo.defaultBranch : task.baseRef,
       changedFiles: store.artifact(task.id).changedFiles.map((f) => f.path),
       // "no required check" is only acceptable evidence when CI must still pass before the PR counts as ready
       requiredChecksPassed: required.every((c) => c.status === 'passed') && (required.length > 0 || policy.validation.requireCi),
@@ -548,7 +600,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       const { url, already = false } = await github.upsertComment(repo, task.number, { marker: REVIEW_MARKER, oldMarkers: OLD_REVIEW_MARKERS, body, unlessAnswered: head });
       store.write(() => {
         store.publications.done(taskId, 'comment', head, null);
-        store.event({ type: 'publication.comment', repoId: repo.id, taskId, message: already ? `Review feedback not posted on #${task.number}: this account already commented on ${short(head)}` : `Review feedback posted on #${task.number}`, data: { sha: head, url, already } });
+        store.event({ type: 'publication.comment', repoId: repo.id, taskId, message: already ? `Review feedback not posted on ${taskRef(task)}: this account already commented on ${short(head)}` : `Review feedback posted on ${taskRef(task)}`, data: { sha: head, url, already } });
       });
     } catch (error) {
       store.event({ type: 'publication.failed', level: 'warn', repoId: repo.id, taskId, message: `Could not post review feedback: ${errorText(error)}`, data: { operation: 'comment' } });
@@ -607,7 +659,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         const reasons = [...new Set((['push_branch', 'create_draft_pr'] as const).flatMap((operation) => checkPublication(publicationRequest(now, current, policy, operation, branchProtected)).reasons))];
         if (!reasons.length) return true;
         store.write(() => {
-          store.event({ type: 'publication.denied', level: 'warn', repoId: repo.id, taskId, message: `Publishing #${task.number} was denied by the gate`, data: { reasons, sha: head } });
+          store.event({ type: 'publication.denied', level: 'warn', repoId: repo.id, taskId, message: `Publishing ${taskRef(task)} was denied by the gate`, data: { reasons, sha: head } });
           store.transition(taskId, 'blocked', { reason: reasons.join(' '), data: { gate: 'denied', sha: head } });
         });
         return false;
@@ -631,8 +683,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         const review = reviewSummary(taskId, head);
         const vars = { issue: String(task.number), validation: validationSummary(local), review: review === null ? 'No review was required by the rules.' : publishable(review, 4000) };
         const created = await github.createDraftPr(repo, {
-          head: branch, base: repo.defaultBranch, title: renderTemplate(publishing.prTitle, { ...vars, summary: firstLine(task.title) }),
-          body: renderTemplate(publishing.prBodyTemplate, { ...vars, summary: publishable(task.plan ?? task.title, 6000) }),
+          head: branch, base: repo.defaultBranch, title: renderTemplate(templateFor(task, publishing.prTitle), { ...vars, summary: firstLine(task.title) }),
+          body: renderTemplate(templateFor(task, publishing.prBodyTemplate), { ...vars, summary: publishable(task.plan ?? task.title, 6000) }),
         });
         pr = { ...created, headSha: head };
       }
@@ -640,7 +692,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       store.write(() => {
         store.publications.done(taskId, 'create_draft_pr', head, opened);
         if (!stillValid()) return;
-        store.event({ type: existing ? 'publication.updated' : 'publication.created', repoId: repo.id, taskId, message: `${existing ? 'Updated' : 'Opened'} draft PR #${opened.number} for #${task.number} at ${short(head)}`, data: { prNumber: opened.number, url: opened.url, sha: head, branch } });
+        store.event({ type: existing ? 'publication.updated' : 'publication.created', repoId: repo.id, taskId, message: `${existing ? 'Updated' : 'Opened'} draft PR #${opened.number} for ${taskRef(task)} at ${short(head)}`, data: { prNumber: opened.number, url: opened.url, sha: head, branch } });
         store.transition(taskId, 'draft_pr', { reason: `Draft PR #${opened.number} is open`, patch: { prNumber: opened.number, prUrl: opened.url }, data: { sha: head } });
         if (ctx.policy(repo.id).validation.requireCi) store.transition(taskId, 'waiting_ci', { reason: `Waiting for CI on ${short(head)}` });
         else store.transition(taskId, 'ready_for_merge', { reason: 'The pull request is ready for a human to review and merge' });
@@ -684,7 +736,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         if (now.state !== 'reviewing' || now.headSha !== head || ctx.paused()) return;
         const { reasons } = checkPublication({ ...publicationRequest(now, repoOf(now), ctx.policy(repo.id), 'push_branch', branchProtected), branch: pr.headRef, theirBranch: target });
         if (reasons.length) {
-          store.event({ type: 'publication.denied', level: 'warn', repoId: repo.id, taskId, message: `Pushing the fix for #${task.number} was denied by the gate`, data: { reasons, sha: head } });
+          store.event({ type: 'publication.denied', level: 'warn', repoId: repo.id, taskId, message: `Pushing the fix for ${taskRef(task)} was denied by the gate`, data: { reasons, sha: head } });
           return giveUpFix(taskId, reasons.join(' '));
         }
         store.publications.begin(taskId, 'push_branch', head);
@@ -701,7 +753,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         // from here on the task's commit is the one on GitHub
         store.note.set('fix_base', taskId, null);
         if (ctx.policy(repo.id).publishing.postReviewComments) store.publications.begin(taskId, 'comment', head);
-        store.event({ type: 'publication.pushed', repoId: repo.id, taskId, message: `Pushed ${short(head)} to pull request #${task.number}, on top of ${short(onto)}`, data: { sha: head, onto, branch: pr.headRef } });
+        store.event({ type: 'publication.pushed', repoId: repo.id, taskId, message: `Pushed ${short(head)} to pull request ${taskRef(task)}, on top of ${short(onto)}`, data: { sha: head, onto, branch: pr.headRef } });
       });
       pushed = true;
     } catch (error) {
@@ -737,7 +789,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const task = store.mustTask(taskId);
     const { prNumber } = task;
     const repo = repoOf(task);
-    if (task.state !== 'ready_for_merge' || task.kind !== 'issue' || prNumber === null || ctx.paused() || rt.busy.has(taskId)) return;
+    if (task.state !== 'ready_for_merge' || !ownWork(task) || prNumber === null || ctx.paused() || rt.busy.has(taskId)) return;
     if (store.note.get('marked_ready', taskId) === String(prNumber)) return;
     if (!checkPublication(publicationRequest(task, repo, ctx.policy(repo.id), 'create_draft_pr', false)).allowed) return;
     const settled = (event: Pick<EventInput, 'type' | 'level' | 'message'>) =>
@@ -749,7 +801,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     rt.busy.add(taskId);
     try {
       await github.markReadyForReview(repo, prNumber);
-      settled({ type: 'publication.ready', message: `Marked pull request #${prNumber} for #${task.number} as ready for review` });
+      settled({ type: 'publication.ready', message: `Marked pull request #${prNumber} for ${taskRef(task)} as ready for review` });
     } catch (error) {
       const why = errorText(error);
       if (refusedByGitHub(error)) settled({ type: 'publication.denied', level: 'warn', message: `Pull request #${prNumber} could not be marked ready for review (${why}). Do it on GitHub.` });
@@ -768,7 +820,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   async function autoMerge(taskId: string): Promise<void> {
     const task = store.mustTask(taskId);
     const head = task.headSha;
-    const own = task.kind === 'issue';
+    const own = ownWork(task);
     const prNumber = own ? task.prNumber : task.number;
     const repo = repoOf(task);
     const policy = ctx.policy(repo.id);
@@ -794,7 +846,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
 
       await github.mergePullRequest(repo, prNumber, head);
       store.write(() => {
-        store.event({ type: 'publication.merged', repoId: repo.id, taskId, message: `Merged pull request #${prNumber}${own ? ` for #${task.number}` : ''} at ${short(head)}`, data: { prNumber, sha: head } });
+        store.event({ type: 'publication.merged', repoId: repo.id, taskId, message: `Merged pull request #${prNumber}${own ? ` for ${taskRef(task)}` : ''} at ${short(head)}`, data: { prNumber, sha: head } });
         // a crash before this line is repaired by reconciliation, which sees the pull request as merged
         if (store.task(taskId)?.state === 'ready_for_merge') store.transition(taskId, 'completed', { reason: `Pull request #${prNumber} was merged by CraftOps`, data: { sha: head } });
       });
@@ -806,6 +858,6 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     }
   }
 
-  const stages: Record<AgentRole, (stage: StageContext) => Promise<void>> = { triage, implement, validate, review };
+  const stages: Record<AgentRole, (stage: StageContext) => Promise<void>> = { triage, implement, validate, review, plan };
   return { stages, conclude, reviewDone, settleCi, postReviewComment, markReady, autoMerge };
 }

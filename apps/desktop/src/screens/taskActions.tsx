@@ -1,4 +1,4 @@
-import { DELETE_NOTE, PRIORITY_LABELS, type ActionResult, type Task, type TaskAction } from '@craftops/contracts';
+import { DELETE_NOTE, PRIORITY_LABELS, taskRef, type ActionResult, type Task, type TaskAction } from '@craftops/contracts';
 import { ChevronDown, Pause, Play, RotateCcw, Trash2, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useSession } from '../app/session';
@@ -47,7 +47,7 @@ export function useTaskActions(onDeleted?: (ids: string[]) => void) {
       else for (let i = 0; i < targets.length; i += BULK_LIMIT) results.push(...(await api.bulkAction(targets.slice(i, i + BULK_LIMIT).map((t) => t.id), action)));
       const summary = summarizeResults(action.action, results, targets);
       setOutcome(summary);
-      if (summary.ok) toast.success(targets.length === 1 ? `#${targets[0]!.number} ${summary.text.replace(/^1 /, '')}` : summary.text);
+      if (summary.ok) toast.success(targets.length === 1 ? `${taskRef(targets[0]!)} ${summary.text.replace(/^1 /, '')}` : summary.text);
       if (summary.failures.length) toast.error(`${summary.failures.length} failed`, summary.failures[0]);
       // a pane that shows a deleted task has nothing left to show
       if (action.action === 'delete') onDeleted?.(results.filter((result) => result.ok).map((result) => result.taskId));
@@ -75,7 +75,7 @@ export function useTaskActions(onDeleted?: (ids: string[]) => void) {
       <ConfirmDialog
         open={!!asking}
         onOpenChange={(open) => !open && setAsking(null)}
-        title={targets.length === 1 ? `${verb} task #${targets[0]!.number}?` : `${verb} ${targets.length} tasks?`}
+        title={targets.length === 1 ? `${verb} task ${taskRef(targets[0]!)}?` : `${verb} ${targets.length} tasks?`}
         description={asking ? CONFIRMED[asking.action] : ''}
         confirmLabel={targets.length === 1 ? `${verb} task` : `${verb} ${targets.length} tasks`}
         danger

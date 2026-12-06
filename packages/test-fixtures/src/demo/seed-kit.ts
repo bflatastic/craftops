@@ -153,7 +153,7 @@ export function createKit(now: number) {
     const code = init.code ?? { diff: null, changedFiles: [] };
     const artifact: DemoSeed['artifacts'][string] = { diff: isPr ? code.diff : null, changedFiles: isPr ? code.changedFiles : [], logTail: [] };
     const task: Task = {
-      id, repoId: repo.id, kind, number, title, url: work.item.url, author: init.author, contributorOwned: isPr, labels, state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null,
+      id, repoId: repo.id, kind, number, title, brief: null, url: work.item.url, author: init.author, contributorOwned: isPr, labels, state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null,
       priority: priorityOf(labels), complexity: init.complexity ?? null, scope: init.scope ?? [], dependsOn: init.dependsOn ?? [], plan: init.plan ?? null,
       baseRef: isPr ? repo.defaultBranch : null, baseSha: isPr ? baseShaOf(repo) : null, branch: init.pr?.headRef ?? null, headSha: head0, validatedSha: null, reviewedSha: null, reviewVerdict: null,
       prNumber: null, prUrl: null, revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: 1, createdAt: iso(init.at), updatedAt: iso(init.at), version: 1,

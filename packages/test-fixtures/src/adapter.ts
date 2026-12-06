@@ -1,5 +1,5 @@
 import { ZERO_USAGE } from '@craftops/contracts';
-import type { AgentAdapter, AgentRunRequest, AgentRunResult, FailureClass, ImplementOutput, Provider, ReviewOutput, TriageOutput, Usage } from '@craftops/contracts';
+import type { AgentAdapter, AgentRunRequest, AgentRunResult, FailureClass, ImplementOutput, Provider, ReviewOutput, PlanOutput, TriageOutput, Usage } from '@craftops/contracts';
 import type { FakeWorkspace } from './workspace';
 
 type Role = AgentRunRequest['role'];
@@ -35,18 +35,30 @@ export interface FakeAdapter extends AgentAdapter {
 
 /** The work item the core named in the prompt header ("Issue #12 in owner/name" / "Pull request #12 in owner/name"). */
 export const workItemRefOf = (req: Pick<AgentRunRequest, 'prompt'>): { number: number; repo: string } | null => {
-  const match = /^(?:Issue|Pull request) #(\d+) in (\S+)/m.exec(req.prompt);
+  const match = /^(?:Issue #|Pull request #|Feature )(\d+) in (\S+)/m.exec(req.prompt);
   return match ? { number: Number(match[1]), repo: match[2]! } : null;
 };
+/** true for a feature task, whose number is its own count and not a GitHub item's */
+export const isFeature = (req: Pick<AgentRunRequest, 'prompt'>): boolean => req.prompt.startsWith('Feature ');
 export const workItemNumberOf = (req: Pick<AgentRunRequest, 'prompt'>): number | null => workItemRefOf(req)?.number ?? null;
 
 /** true when the prompt carries operator messages this run has to answer (see the orchestrator's prompts) */
 export const operatorWrote = (req: Pick<AgentRunRequest, 'prompt'>): boolean => req.prompt.includes('[new] ');
 
-export const defaultOutput = (req: AgentRunRequest): TriageOutput | ImplementOutput | ReviewOutput => {
+export const defaultOutput = (req: AgentRunRequest): TriageOutput | ImplementOutput | ReviewOutput | PlanOutput => {
   const n = workItemNumberOf(req);
+  if (req.role === 'plan') {
+    return {
+      documents: ['ROADMAP.md'],
+      features: [
+        { title: 'Export the canvas as PNG', brief: 'Add an Export action that saves the current canvas as a PNG file. Done when the file opens in an image viewer.', source: 'ROADMAP.md' },
+        { title: 'Keyboard shortcuts for zoom', brief: 'Ctrl + and Ctrl - zoom the canvas in steps of 10%. Done when both work and are listed in the shortcuts help.', source: 'ROADMAP.md' },
+      ],
+      summary: 'Read ROADMAP.md. Two entries are still open; the rest is already in the code.',
+    };
+  }
   if (req.role === 'triage') {
-    return { eligible: true, ineligibleReason: null, classification: 'feature', complexity: 'small', scope: [n === null ? '*' : `src/issue-${n}/`], duplicateOf: null, dependsOn: [], summary: 'Small, self-contained change.' };
+    return { eligible: true, ineligibleReason: null, classification: 'feature', complexity: 'small', scope: [n === null ? '*' : `src/${isFeature(req) ? 'feature' : 'issue'}-${n}/`], duplicateOf: null, dependsOn: [], summary: 'Small, self-contained change.' };
   }
   if (req.role === 'implement') return { summary: 'Implement the requested change', plan: 'Edit the module and add a test.', commitType: 'feat', testsChanged: true, needsHuman: null, reply: operatorWrote(req) ? 'Understood. I made the change you asked for.' : null };
   return { verdict: 'approve', summary: 'The change does what the issue asks and is covered by tests.', findings: [] };

@@ -260,6 +260,7 @@ export type ServerMessage = z.infer<typeof ServerMessage>;
  *  GET    /repos                       → Repo[]
  *  PATCH  /repos/:id                   admin; RepoPatch → Repo
  *  POST   /repos/sync                  admin; re-read installation repositories → Repo[]
+ *  POST   /repos/:id/roadmap           operator; read the repository's roadmap documents and list features → ActionResult (taskId = the roadmap task)
  *  GET    /setup/health                → SetupHealth
  *  GET    /devices                     → Device[]
  *  POST   /devices/pairing-codes       admin; { role } → PairingCode
@@ -289,6 +290,7 @@ export const ROUTES = {
   repos: '/repos',
   repo: (id: string) => `/repos/${encodeURIComponent(id)}`,
   reposSync: '/repos/sync',
+  repoRoadmap: (id: string) => `/repos/${encodeURIComponent(id)}/roadmap`,
   setupHealth: '/setup/health',
   devices: '/devices',
   device: (id: string) => `/devices/${encodeURIComponent(id)}`,

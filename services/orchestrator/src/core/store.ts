@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { SQLInputValue, SQLOutputValue, StatementSync } from 'node:sqlite';
-import { RuleFiles, canTransition, isTerminal } from '@craftops/contracts';
+import { RuleFiles, canTransition, isTerminal, taskRef } from '@craftops/contracts';
 import type { ActivityEvent, Actor, Change, ChangedFile, ChatMessage, Check, EventQuery, Finding, PolicyVersion, Repo, RuleFile, Run, ScopeLock, Task, TaskState } from '@craftops/contracts';
 import { tx } from '../db';
 import type { Db } from '../db';
@@ -43,7 +43,7 @@ type Table<T extends object> = ReturnType<typeof table<T>>;
 const T = {
   repos: table<Repo>('repos', { id: 'v', owner: 'v', name: 'v', defaultBranch: 'v', enabled: 'bool', mode: 'v', autoStart: 'bool', priority: 'v', policyOverride: 'v', health: 'v', healthDetail: 'v', lastSyncedAt: 'v' }),
   tasks: table<Task>('tasks', {
-    id: 'v', repoId: 'v', kind: 'v', number: 'v', title: 'v', url: 'v', author: 'v', contributorOwned: 'bool', labels: 'json', state: 'v', stateReason: 'v', pausedFrom: 'v', startedAt: 'v',
+    id: 'v', repoId: 'v', kind: 'v', number: 'v', title: 'v', brief: 'v', url: 'v', author: 'v', contributorOwned: 'bool', labels: 'json', state: 'v', stateReason: 'v', pausedFrom: 'v', startedAt: 'v',
     priority: 'v', complexity: 'v', scope: 'json', dependsOn: 'json', plan: 'v', baseRef: 'v', baseSha: 'v', branch: 'v', headSha: 'v', validatedSha: 'v', reviewedSha: 'v',
     reviewVerdict: 'v', prNumber: 'v', prUrl: 'v', revision: 'v', attempts: 'v', usage: 'json', policyVersion: 'v', createdAt: 'v', updatedAt: 'v', version: 'v',
   }),
@@ -242,7 +242,7 @@ export function createStore(db: Db, now: () => number) {
       if (releasesLocks(to)) sql('DELETE FROM locks WHERE task_id = ?').run(id);
       addEvent({
         type: 'task.transition', level: to === 'failed' ? 'error' : to === 'blocked' ? 'warn' : 'info', repoId: next.repoId, taskId: id, runId: input.runId ?? null, actor: input.actor ?? SYSTEM,
-        message: `#${next.number} ${current.state} → ${to}${reason ? `: ${reason}` : ''}`, data: { from: current.state, to, reason, ...input.data },
+        message: `${taskRef(next)} ${current.state} → ${to}${reason ? `: ${reason}` : ''}`, data: { from: current.state, to, reason, ...input.data },
       });
       return next;
     });

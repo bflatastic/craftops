@@ -1,14 +1,16 @@
-import { AI_ROLES, PRIORITY_LABELS, WORK_LABELS, type AgentRole, type Run, type Task } from '@craftops/contracts';
+import { accepted } from '@craftops/api-client';
+import { AI_ROLES, isTerminal, KIND_LABELS, PRIORITY_LABELS, repoSlug, taskRef, WORK_LABELS, type AgentRole, type Repo, type Run, type Task } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
-import { CircleDashed, Pause, Play } from 'lucide-react';
+import { CircleDashed, ListPlus, Pause, Play } from 'lucide-react';
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { Link } from 'wouter';
 import { taskPath } from '../app/router';
+import { useSession } from '../app/session';
 import { SnapshotGate } from '../app/Shell';
-import { useGate, useRecentEvents, useRepoMap, useRepoNames, useRepos, useRuns, useServer, useTasks, useUsageSummary } from '../app/store';
+import { useAction, useGate, useRecentEvents, useRepoMap, useRepoNames, useRepos, useRuns, useServer, useTasks, useUsageSummary } from '../app/store';
 import { TaskLabel } from '../app/TaskLabel';
 import { eventMessage, groupOf, NEEDS_YOU, needsYou, NOT_STARTED, pickableTasks, toggleSelection, upcomingTasks } from '../lib/tasks';
-import { Button, Checkbox, cn, Elapsed, EmptyState, Meter, Money, Mono, Page, RelativeTime, Row, Rows, Section, StateIcon, StatusBadge, useMediaQuery } from '../ui';
+import { Button, Checkbox, cn, Elapsed, EmptyState, Menu, Meter, Money, Mono, Page, RelativeTime, Row, Rows, Section, StateIcon, StatusBadge, useMediaQuery } from '../ui';
 import { SetupProblems } from './Checklist';
 import { RepoList } from './Repositories';
 import { useTaskActions } from './taskActions';
@@ -43,10 +45,11 @@ const PickRow = memo(function PickRow({ task, checked, busy, gate, onToggle, onS
   const repo = useRepoNames().get(task.repoId);
   return (
     <Row>
-      <Checkbox hideLabel label={`Select #${task.number}`} checked={checked} onChange={() => onToggle(task.id)} />
-      <span className="w-16 shrink-0 text-muted">{task.kind === 'pr_review' ? 'PR review' : 'Issue'}</span>
+      <Checkbox hideLabel label={`Select ${taskRef(task)}`} checked={checked} onChange={() => onToggle(task.id)} />
+      <span className="w-16 shrink-0 text-muted">{KIND_LABELS[task.kind]}</span>
       <Link href={taskPath(task.id)} className={TASK_LINK}>
-        <span className="shrink-0 text-muted">#{task.number}</span>
+        {/* the column before it already says Feature */}
+        {task.kind !== 'feature' && <span className="shrink-0 text-muted">{taskRef(task)}</span>}
         <span className="truncate" title={task.title}>
           {task.title}
         </span>
@@ -56,13 +59,28 @@ const PickRow = memo(function PickRow({ task, checked, busy, gate, onToggle, onS
       <span className="w-14 shrink-0 text-right text-muted">{PRIORITY_LABELS[task.priority]}</span>
       <Button icon={<Play size={14} aria-hidden />} disabled={busy} disabledReason={gate} onClick={() => onStart(task)}>
         {/* the number is part of the accessible name, so the buttons differ */}
-        Start<span className="sr-only"> #{task.number}</span>
+        Start<span className="sr-only"> {taskRef(task)}</span>
       </Button>
     </Row>
   );
 });
 
-/** What was found and waits for a go-ahead, in the repositories where the user picks the work. */
+/** Asks for a repository's planning documents to be read. What they still ask for comes back as features in the pick list. */
+function FindFeatures({ repos }: { repos: readonly Repo[] }) {
+  const { api } = useSession().client;
+  const gate = useGate();
+  const action = useAction();
+  const find = (repo: Repo) => void action.run(repo.id, async () => accepted(await api.readRoadmap(repo.id)), `Reading the roadmap documents of ${repoSlug(repo)}`);
+  const one = repos.length === 1 ? repos[0]! : null;
+  const button = (
+    <Button icon={<ListPlus size={14} aria-hidden />} pending={!!action.pending} disabledReason={gate} {...(one && { onClick: () => find(one) })}>
+      Find features
+    </Button>
+  );
+  return one ? button : <Menu align="end" trigger={button} items={repos.map((repo) => ({ id: repo.id, label: repoSlug(repo), onSelect: () => find(repo) }))} />;
+}
+
+/** What was found and waits for a go-ahead: issues and pull requests where the user picks the work, features everywhere. */
 function PickWork({ tasks }: { tasks: readonly Task[] }) {
   const repos = useRepoMap();
   const paused = useServer()?.paused ?? false;
@@ -76,9 +94,11 @@ function PickWork({ tasks }: { tasks: readonly Task[] }) {
   request.current = actions.request;
   const start = useCallback((task: Task) => request.current([task], { action: 'start' }), []);
 
-  const picking = useMemo(() => [...repos.values()].filter((r) => r.enabled && !r.autoStart), [repos]);
-  // every enabled repository works by itself: there is nothing to pick
-  if (!picking.length && !waiting.length) return null;
+  const enabled = useMemo(() => [...repos.values()].filter((r) => r.enabled), [repos]);
+  const picking = enabled.filter((r) => !r.autoStart);
+  // the last reading of a roadmap: which documents it used, or that it is still going
+  const roadmap = useMemo(() => tasks.reduce<Task | null>((last, t) => (t.kind === 'roadmap' && (!last || t.createdAt > last.createdAt) ? t : last), null), [tasks]);
+  const roadmapNote = !roadmap ? null : roadmap.state === 'closed' ? roadmap.stateReason : isTerminal(roadmap.state) ? null : 'Reading the documents…';
   const shown = waiting.slice(0, PICK_SHOWN);
   // a task that was started meanwhile has left the list, and the selection with it
   const chosen = shown.filter((t) => selected.has(t.id));
@@ -89,6 +109,7 @@ function PickWork({ tasks }: { tasks: readonly Task[] }) {
       aside={
         <>
           {waiting.length > PICK_SHOWN && <Link href={`/tasks?status=${NOT_STARTED}`} className={LINK}>{`All ${waiting.length}`}</Link>}
+          <FindFeatures repos={enabled} />
           {chosen.length > 0 && (
             <Button variant="primary" icon={<Play size={14} aria-hidden />} pending={actions.pending === 'start'} disabledReason={gate} onClick={() => actions.request(chosen, { action: 'start' })}>
               Start {chosen.length} selected
@@ -106,15 +127,35 @@ function PickWork({ tasks }: { tasks: readonly Task[] }) {
           </Rows>
           <p className="pt-1.5 text-sm text-muted">
             {paused ? 'Automation is paused: what you start begins when you resume. ' : 'Nothing here runs or costs anything until you start it. '}
-            To have a repository take on everything by itself, set its work to {WORK_LABELS.automatic} in{' '}
-            <Link href="/repositories" className={LINK}>
-              Repositories
-            </Link>
-            .
+            {picking.length > 0 && (
+              <>
+                To have a repository take on every issue and pull request by itself, set its work to {WORK_LABELS.automatic} in{' '}
+                <Link href="/repositories" className={LINK}>
+                  Repositories
+                </Link>
+                .
+              </>
+            )}
           </p>
         </>
       ) : (
-        <EmptyState title={looking ? `Looking for open issues and pull requests in ${looking.owner}/${looking.name}…` : 'Nothing is waiting to be started. New issues and pull requests in your repositories show up here.'} />
+        <EmptyState
+          title={
+            looking
+              ? `Looking for open issues and pull requests in ${repoSlug(looking)}…`
+              : picking.length
+                ? 'Nothing is waiting to be started. New issues and pull requests show up here, and Find features lists what a repository’s roadmap documents still ask for.'
+                : 'Issues and pull requests start by themselves in your repositories. Find features lists what a repository’s roadmap documents still ask for, and you pick which to build.'
+          }
+        />
+      )}
+      {roadmap && roadmapNote && (
+        <p className="pt-1.5 text-sm text-muted">
+          <Link href={taskPath(roadmap.id)} className={LINK}>
+            Roadmap of {repos.get(roadmap.repoId) ? repoSlug(repos.get(roadmap.repoId)!) : 'a repository'}
+          </Link>
+          : {roadmapNote}
+        </p>
       )}
     </Section>
   );
@@ -224,7 +265,7 @@ const AttentionRow = memo(function AttentionRow({ task }: { task: Task }) {
       <StatusBadge state={task.state} />
       <span className="flex min-w-0 items-center gap-3">
         <Link href={taskPath(task.id)} className={TASK_LINK}>
-          <span className="shrink-0 text-muted">#{task.number}</span>
+          <span className="shrink-0 text-muted">{taskRef(task)}</span>
           <span className="truncate" title={task.title}>
             {task.title}
           </span>
@@ -339,7 +380,7 @@ const UpcomingRow = memo(function UpcomingRow({ task, position }: { task: Task; 
       <span className="w-5 shrink-0 text-right text-muted">{position}</span>
       <StateIcon state={task.state} />
       <Link href={taskPath(task.id)} className={TASK_LINK}>
-        <span className="shrink-0 text-muted">#{task.number}</span>
+        <span className="shrink-0 text-muted">{taskRef(task)}</span>
         <span className="truncate" title={task.title}>
           {task.title}
         </span>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { automaticNote, awaitsStart, enableNote, resumeSummary } from './task';
+import { automaticNote, awaitsStart, enableNote, resumeSummary, taskRef } from './task';
 
 const PICK = ' Nothing else starts until you start it.';
 const AUTOMATIC = ' In the 1 repository set to Automatic, the agents keep taking on every eligible issue and pull request, and spend budget, until you pause.';
@@ -15,6 +15,16 @@ describe('awaitsStart', () => {
     expect(awaitsStart({ state: 'discovered', startedAt: started }, pick)).toBe(false);
     expect(awaitsStart({ state: 'discovered', startedAt: null }, automatic)).toBe(false);
     expect(awaitsStart({ state: 'discovered', startedAt: null }, undefined)).toBe(false);
+  });
+
+  it('holds a feature everywhere: one reading lists many, and each is a pull request', () => {
+    expect(awaitsStart({ kind: 'feature', state: 'discovered', startedAt: null }, automatic)).toBe(true);
+    expect(awaitsStart({ kind: 'feature', state: 'discovered', startedAt: started }, automatic)).toBe(false);
+    expect(awaitsStart({ kind: 'roadmap', state: 'discovered', startedAt: null }, automatic)).toBe(false);
+  });
+
+  it('names a task by GitHub’s number, or by its own count where GitHub has none', () => {
+    expect([taskRef({ kind: 'issue', number: 7 }), taskRef({ kind: 'pr_review', number: 8 }), taskRef({ kind: 'feature', number: 2 }), taskRef({ kind: 'roadmap', number: 1 })]).toEqual(['#7', '#8', 'Feature 2', 'Roadmap 1']);
   });
 
   it('leaves finished work alone, and work that is resumed or retried instead', () => {
@@ -55,6 +65,8 @@ describe('what the apps say before a repository may do more', () => {
       { state: 'discovered', repoId: 'a', startedAt: null },
       { state: 'queued', repoId: 'a', startedAt: started },
       { state: 'discovered', repoId: 'b', startedAt: null },
+      // a feature goes on waiting to be picked
+      { kind: 'feature', state: 'discovered', repoId: 'a', startedAt: null },
     ] as const;
     expect(automaticNote(pick, tasks)).toContain('starting with the 1 task waiting now');
     expect(automaticNote(pick, [])).not.toContain('starting with');

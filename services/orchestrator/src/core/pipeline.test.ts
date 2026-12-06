@@ -100,7 +100,7 @@ describe('issue → draft PR pipeline', () => {
     const h = harness();
     const repo = await h.enable();
     // a new server starts with the shipped directives, scoped the same way
-    expect(h.core.policy(null).ruleFiles.map((file) => [file.name, file.appliesTo])).toEqual([['Issues', 'issue'], ['Bug fixes', 'issue'], ['Pull request reviews', 'pr_review']]);
+    expect(h.core.policy(null).ruleFiles.map((file) => [file.name, file.appliesTo])).toEqual([['Issues', 'issue'], ['Bug fixes', 'issue'], ['Pull request reviews', 'pr_review'], ['Features', 'feature']]);
     h.core.updatePolicy({ repoId: null, yaml: h.core.policy(null).yaml, ruleFiles: [{ name: 'Everywhere', text: 'No default exports.' }] }, USER);
     h.core.updatePolicy(
       {

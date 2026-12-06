@@ -39,8 +39,9 @@ const slug = (text: string) =>
     .slice(0, 40)
     .replace(/-$/, '');
 
-export const branchNameFor = (task: Pick<Task, 'number' | 'title'>, policy: Policy): string =>
-  [`${policy.branches.botPrefix}issue-${task.number}`, slug(task.title)].filter(Boolean).join('-');
+/** Features and roadmap readings count for themselves, so their branches say what they are: `feature-3` is not issue 3. */
+export const branchNameFor = (task: Pick<Task, 'number' | 'title'> & { kind?: string }, policy: Policy): string =>
+  [`${policy.branches.botPrefix}${task.kind === 'feature' || task.kind === 'roadmap' ? task.kind : 'issue'}-${task.number}`, slug(task.title)].filter(Boolean).join('-');
 
 // GitHub label names and logins are case-insensitive
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ZERO_USAGE, canTransition, isActive, isTerminal } from '@craftops/contracts';
 import type { Repo, Task, WorkItem } from '@craftops/contracts';
+import { ownWork, taskRef } from '@craftops/contracts';
 import { branchNameFor, checkEligibility, isBotBranch, priorityFor } from '@craftops/policy';
 import { errorText } from './engine';
 import type { Ctx, Engine } from './engine';
@@ -59,7 +60,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
     const round = previous ? `-r${store.tasksOfItem(repo.id, kind, item.number) + 1}` : '';
     const task = store.insertTask({
       id: previous ? `${previous.id.replace(/-r\d+$/, '')}${round}` : randomUUID(),
-      repoId: repo.id, kind, number: item.number, title: item.title, url: item.url, author: item.author,
+      repoId: repo.id, kind, number: item.number, title: item.title, brief: null, url: item.url, author: item.author,
       contributorOwned: item.pr !== null && !isOwn(repo, item), labels: item.labels, state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null,
       priority: priorityFor(item.labels, policy), complexity: null, scope: [], dependsOn: [], plan: null, baseRef: item.pr?.baseRef ?? null, baseSha: item.pr?.baseSha ?? null,
       // new work on a reopened issue gets its own branch (and pull request): the earlier one may be merged, or still checked out
@@ -155,7 +156,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
     store.note.set('foreign_head', task.id, sha);
     store.backoffs.clear('task', task.id);
     store.updateTask(task.id, { headSha: sha, attempts: 0 });
-    store.event({ type: 'task.foreign_commit', level: 'warn', repoId: task.repoId, taskId: task.id, actor: GITHUB, message: `#${task.number}: ${reason}`, data: { previousSha: task.headSha, sha } });
+    store.event({ type: 'task.foreign_commit', level: 'warn', repoId: task.repoId, taskId: task.id, actor: GITHUB, message: `${taskRef(task)}: ${reason}`, data: { previousSha: task.headSha, sha } });
     requeue(task.id, reason, { previousSha: task.headSha, sha });
   }
 
@@ -217,7 +218,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
       store.batch(() =>
         store.write(() => {
           const tasks = store.tasksIn(repo.id);
-          const ownPr = new Map(tasks.filter((t) => t.kind === 'issue' && t.prNumber !== null).map((t) => [t.prNumber!, t]));
+          const ownPr = new Map(tasks.filter((t) => ownWork(t) && t.prNumber !== null).map((t) => [t.prNumber!, t]));
           const find = (kind: Task['kind'], number: number) => tasks.find((t) => t.kind === kind && t.number === number);
           const current = (task: Task | undefined) => (task ? store.mustTask(task.id) : undefined);
           const covering = new Map<number, WorkItem>();

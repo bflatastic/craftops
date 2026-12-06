@@ -1,5 +1,5 @@
 import { accepted } from '@craftops/api-client';
-import { DELETE_NOTE, isActive, type Task, type TaskAction } from '@craftops/contracts';
+import { DELETE_NOTE, isActive, taskRef, type Task, type TaskAction } from '@craftops/contracts';
 import * as Haptics from 'expo-haptics';
 import * as Linking from 'expo-linking';
 import { Alert } from 'react-native';
@@ -47,12 +47,12 @@ export async function confirmed(call: () => Promise<unknown>, done?: string): Pr
 }
 
 /** Asks before the actions that throw work away. Resolves false when the person backed out. */
-export async function confirmTaskAction(task: Pick<Task, 'number' | 'state'>, action: TaskAction): Promise<boolean> {
-  if (action.action === 'cancel') return confirm(`Cancel #${task.number}?`, 'The task stops and is marked cancelled. A cancelled task cannot be restarted.', 'Cancel task', 'Keep task', true);
+export async function confirmTaskAction(task: Pick<Task, 'kind' | 'number' | 'state'>, action: TaskAction): Promise<boolean> {
+  if (action.action === 'cancel') return confirm(`Cancel ${taskRef(task)}?`, 'The task stops and is marked cancelled. A cancelled task cannot be restarted.', 'Cancel task', 'Keep task', true);
   if (action.action === 'delete')
-    return confirm(`Delete #${task.number}?`, DELETE_NOTE, 'Delete task', 'Keep task', true);
+    return confirm(`Delete ${taskRef(task)}?`, DELETE_NOTE, 'Delete task', 'Keep task', true);
   // pausing mid-run discards that run
-  if (action.action === 'pause' && isActive(task.state)) return confirm(`Pause #${task.number}?`, 'The running agent is stopped. The task goes back to the queue when you resume it.', 'Pause', 'Keep running');
+  if (action.action === 'pause' && isActive(task.state)) return confirm(`Pause ${taskRef(task)}?`, 'The running agent is stopped. The task goes back to the queue when you resume it.', 'Pause', 'Keep running');
   return true;
 }
 

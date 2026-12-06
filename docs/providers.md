@@ -50,6 +50,8 @@ models:
   when you set the server up, and update them here when the provider retires one.
 - `model: default` means "do not name a model": the provider CLI picks its own default. This works for both
   providers. Note that the default can change when the SDK packages are updated.
+- Reading a repository's planning documents for features (the `plan` role) uses the `implement` entry: it is the same kind of
+  thinking, reading the code and cutting work up.
 - `reasoningEffort` is optional: `low`, `medium` or `high`. It maps to the Claude SDK's `effort` and to Codex's
   `modelReasoningEffort`. Leave it out to use the model's default.
 - Turn, time and cost limits for a run come from `budgets` (`perRunTurns`, `perRunMinutes`, `perTaskUsd`).

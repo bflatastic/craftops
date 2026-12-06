@@ -1,8 +1,8 @@
-import { ATTENTION_STATES, awaitsStart, canTransition, isActive, isTerminal, TASK_STATES, type ActionResult, type AgentRole, type Repo, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
+import { ATTENTION_STATES, awaitsStart, canTransition, isActive, isTerminal, TASK_STATES, TaskKind, taskRef, type ActionResult, type AgentRole, type Repo, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META, type StateMeta } from '@craftops/design-tokens';
 import { wordMatcher } from './fuzzy';
 
-export const ROLE_LABEL: Record<AgentRole, string> = { triage: 'Triage', implement: 'Implement', review: 'Review', validate: 'Validate' };
+export const ROLE_LABEL: Record<AgentRole, string> = { triage: 'Triage', implement: 'Implement', review: 'Review', validate: 'Validate', plan: 'Roadmap' };
 
 /* ───────────── view (filter + sort + layout), mirrored in the URL hash and localStorage ───────────── */
 
@@ -48,7 +48,7 @@ export function parseView(search: string): TaskView {
     q: p.get('q') ?? '',
     repo: p.get('repo') ?? '',
     status: status === NEEDS_YOU || status === NOT_STARTED || (TASK_STATES as readonly string[]).includes(status) || STATE_GROUPS.some((g) => `g:${g.id}` === status) ? status : '',
-    kind: oneOf(p.get('kind'), ['', 'issue', 'pr_review'], ''),
+    kind: oneOf(p.get('kind'), ['', ...TaskKind.options], ''),
     priority: oneOf(p.get('priority'), ['', '0', '1', '2', '3'], ''),
     blocker: p.get('blocker') === '1',
     done: p.get('done') === '1',
@@ -80,7 +80,7 @@ export const waitsForStart = (task: Task, repos: RepoLookup) => {
 /** The badge label for a state id that arrives as data (events); an id this build does not know is shown as sent. */
 export { eventMessage, stateLabel } from '@craftops/design-tokens';
 /** A task row untruncated — number, title and cause — for the line under a list. A pull request row passes its PR number. */
-export const fullText = (task: Task, number = task.number) => `#${number} ${task.title}${task.stateReason ? ` — ${task.stateReason}` : ''}`;
+export const fullText = (task: Task, ref = taskRef(task)) => `${ref} ${task.title}${task.stateReason ? ` — ${task.stateReason}` : ''}`;
 /** Something other than a free slot is holding the task back. */
 export const hasBlocker = (task: Task) => groupOf(task.state) === 'waiting' || groupOf(task.state) === 'attention';
 
@@ -95,7 +95,7 @@ export function filterTasks(tasks: readonly Task[], view: TaskView, repoNames: R
     if (view.kind && t.kind !== view.kind) return false;
     if (view.priority && t.priority !== Number(view.priority)) return false;
     if (view.blocker && !hasBlocker(t)) return false;
-    return matches(`${t.title} #${t.number} ${repoNames.get(t.repoId) ?? ''}`);
+    return matches(`${t.title} ${taskRef(t)} ${repoNames.get(t.repoId) ?? ''}`);
   });
 }
 
@@ -164,7 +164,7 @@ export function summarizeResults(action: TaskActionName, results: readonly Actio
     .filter((r) => !r.ok)
     .map((r) => {
       const task = tasks.find((t) => t.id === r.taskId);
-      return `${task ? `#${task.number}` : r.taskId}: ${r.error ?? 'rejected'}`;
+      return `${task ? `${taskRef(task)}` : r.taskId}: ${r.error ?? 'rejected'}`;
     });
   const ok = results.length - failures.length;
   return { ok, failures, text: `${ok} ${ACTION_DONE[action]}${failures.length ? `, ${failures.length} failed` : ''}` };
