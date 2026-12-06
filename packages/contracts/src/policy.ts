@@ -117,6 +117,15 @@ export const Policy = z.object({
       review: RoleModel.default({ provider: 'codex', model: 'default', reasoningEffort: 'medium' }),
       reviewComplex: RoleModel.default({ provider: 'codex', model: 'default', reasoningEffort: 'high' }),
       allowComplexEscalation: z.boolean().default(false).describe('Allow escalating a hard task to the complex implementation model, within the task budget.'),
+      secondary: z
+        .object({
+          provider: z
+            .enum(['none', 'claude', 'codex', 'mock'])
+            .default('none')
+            .describe('Where the work of every role goes while its own provider is out: the subscription’s quota is used up, or it is rate limited. "none" = the work waits. It goes back to the usual provider by itself once that answers again. The secondary has to be signed in on the server too.'),
+          model: z.string().default('default').describe('The model used on the secondary provider. "default" is the one the provider’s own app is set to.'),
+        })
+        .prefault({}),
     })
     .prefault({}),
   publishing: z
@@ -161,6 +170,16 @@ export const Policy = z.object({
         .default(false)
         .describe(
           'Let agents see the screen and use the mouse and keyboard of the computer the server runs on, so they can open the software they work on and check it themselves (a server on Windows, Claude runs). One task at a time: a glowing border around the screen shows that an agent has control. Press Esc or push the mouse into the top-left corner to take control back; that pauses the task. Browsers can only be looked at, and terminals, editors and this app cannot be typed into. What an agent opens runs on this computer as you, so leave this off for repositories that take pull requests from strangers.',
+        ),
+    })
+    .prefault({}),
+  storage: z
+    .object({
+      locations: z
+        .array(z.string().regex(/^([A-Za-z]:[\\/]|\/)/, 'Give the whole path of the folder, for example D:\\CraftOps'))
+        .default([])
+        .describe(
+          'More folders for the working copies of tasks, one per line, on other drives of the computer the server runs on (for example D:\\CraftOps). A new working copy goes where the most space is free, and one on a drive that is nearly full moves there before its next run, unless it holds work that is not committed yet. Empty = everything stays in the server’s own data folder. Only the global rules are read for this.',
         ),
     })
     .prefault({}),

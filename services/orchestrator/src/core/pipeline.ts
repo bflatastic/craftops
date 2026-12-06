@@ -157,7 +157,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const branch = task.branch ?? branchNameFor(task, policy);
     const ws = await workspace.prepare({
       taskId: task.id, repo: { owner: repo.owner, name: repo.name }, cloneUrl: access.url, authHeader: access.authHeader,
-      baseRef: baseRefOf(task, repo), branch, ...(inspecting(task) && task.headSha ? { checkoutSha: task.headSha } : {}),
+      baseRef: baseRefOf(task, repo), branch, ...(inspecting(task) && task.headSha ? { checkoutSha: task.headSha } : {}), locations: ctx.policy(null).storage.locations,
     });
     return { ...ws, branch, access };
   }

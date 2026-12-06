@@ -391,6 +391,22 @@ describe('budgets and rate limits', () => {
     await h.core.stop();
   });
 
+  it('goes on with the secondary at once when a subscription runs out', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy('models:\n  secondary:\n    provider: codex\n');
+    h.claude.script.implement = [{ fail: { failureClass: 'quota' } }, {}];
+    const number = h.issue('Keep going');
+    await h.settle();
+
+    // no waiting and no attempt spent: the run Claude refused was done by Codex
+    expect(h.task(number)).toMatchObject({ state: 'waiting_ci', attempts: 0 });
+    expect(h.claude.calls.filter((c) => c.role === 'implement')).toHaveLength(1);
+    expect(h.codex.calls.filter((c) => c.role === 'implement')).toHaveLength(1);
+    expect(h.core.events({ type: 'task.transition', limit: 50 }).map((e) => e.data.reason)).not.toContain('Rate limit window has passed');
+    await h.core.stop();
+  });
+
   it('retries a failing provider with growing backoff and gives up after the attempt budget: no retry storm', async () => {
     const h = harness();
     await h.enable();

@@ -320,7 +320,7 @@ export function createCore(opts: CoreOptions): Core {
     const repos = store.repos();
     const enabled = repos.filter((r) => r.enabled);
     const models = policy(null).models;
-    const needed = new Set<string>([models.triage, models.implement, models.review].map((m) => m.provider));
+    const needed = new Set<string>([models.triage, models.implement, models.review, models.secondary].map((m) => m.provider));
     const item = (id: SetupItem['id'], label: string, status: SetupItem['status'], detail: string, action: string | null = null): SetupItem => ({ id, label, status, detail, action: status === 'ok' ? null : action });
 
     const githubItem = await github.botLogin().then(

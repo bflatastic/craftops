@@ -13,6 +13,8 @@ export interface WorkspaceManagerOptions {
   botPrefix: string;
   botIdentity?: { name: string; email: string };
   container?: ContainerConfig | null;
+  /** free space of the drive a folder is on, in bytes; the file system is asked unless a test says otherwise */
+  freeBytes?: (dir: string) => Promise<number>;
 }
 
 const TAIL_CHARS = 4000;
@@ -46,6 +48,9 @@ interface Auth {
   header: string | null;
 }
 
+/** A worktree stays on its drive while this much is free there; below it, it moves to a location with at least twice the room. */
+const ROOMY_BYTES = 50 * 1024 ** 3;
+
 /** maxRetries covers EBUSY/EPERM/ENOTEMPTY, which Windows reports while a handle is still closing */
 const RM = { recursive: true, force: true, maxRetries: 8, retryDelay: 250 } as const;
 
@@ -63,13 +68,34 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   const root = resolve(opts.rootDir);
   const hooksDir = join(root, 'no-hooks');
   const emptyFile = join(root, 'empty');
-  const worktree = (taskId: string) => join(root, 'worktrees', taskId);
+  const home = join(root, 'worktrees');
+  const freeBytes = opts.freeBytes ?? ((dir: string) => statfs(dir).then((disk) => disk.bavail * disk.bsize));
+  /** where a worktree is unless its record says otherwise */
+  const worktree = (taskId: string) => join(home, taskId);
   const stateFile = (taskId: string) => join(root, 'state', `${taskId}.json`);
   /** Deletes a task's checkout and what was recorded about it; git forgets the worktree at its next prune. */
   const discard = async (taskId: string) => {
-    await rm(worktree(taskId), RM);
+    for (const path of new Set([worktree(taskId), (await load(taskId))?.path ?? worktree(taskId)])) await rm(path, RM);
     await rm(stateFile(taskId), { force: true });
   };
+  /** The folders worktrees may be in, each with its free space: the service's own first, then the ones the rules add. One that cannot be made or read counts as full. */
+  const places = (locations: readonly string[] = []) =>
+    Promise.all(
+      [home, ...locations.map((dir) => join(resolve(dir), 'worktrees'))].map(async (dir) => ({
+        dir,
+        free: await mkdir(dir, { recursive: true }).then(() => freeBytes(dir)).catch(() => null),
+      })),
+    );
+  /** Where a task's worktree belongs: where it is while that drive has room, otherwise where the most space is free (the first of equals). */
+  async function placeFor(taskId: string, current: string | null, locations: readonly string[] | undefined): Promise<string> {
+    if (!locations?.length) return current ?? worktree(taskId);
+    const all = await places(locations);
+    const best = all.reduce((a, b) => ((b.free ?? -1) > (a.free ?? -1) ? b : a));
+    if (current === null) return join(best.dir, taskId);
+    // one in a folder the rules no longer name stays where it is
+    const here = all.find((place) => place.dir === dirname(current));
+    return here && (here.free ?? 0) < ROOMY_BYTES && (best.free ?? 0) >= (here.free ?? 0) * 2 && best !== here ? join(best.dir, taskId) : current;
+  }
   /** true when both name the same directory, however each of them is spelled */
   const sameDir = async (a: string, b: string) => (await realpath(a).catch(() => a)) === (await realpath(b).catch(() => b));
   const identity = opts.botIdentity ?? { name: 'Automation', email: 'automation@noreply.invalid' };
@@ -106,6 +132,15 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   }
   const succeeds = async (target: Tree | string, args: string[]) => (await gitRaw(target, args)).code === 0;
   const head = async (tree: Tree) => (await git(tree, ['rev-parse', 'HEAD'])).trim();
+  /**
+   * Making the checkout again loses nothing: it is on `branch` (null: at a commit that is checked out by force anyway), and holds
+   * no change, staged or not, no untracked file git does not ignore and no merge in progress.
+   */
+  const movable = async (tree: Tree, branch: string | null) =>
+    (branch === null || (await git(tree, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim() === branch) &&
+    !existsSync(join(tree.gitDir, 'MERGE_HEAD')) &&
+    (await succeeds(tree, ['diff', '--cached', '--quiet'])) &&
+    (await git(tree, ['ls-files', '-z', '--modified', '--deleted', '--others', '--exclude-standard'])) === '';
 
   /** one git writer per bare repository at a time (fetch and worktree bookkeeping share ref locks) */
   const tails = new Map<string, Promise<unknown>>();
@@ -124,8 +159,8 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   async function load(taskId: string): Promise<Tree | null> {
     const text = await readFile(stateFile(taskId), 'utf8').catch(() => null);
     if (text === null) return null;
-    const { gitDir, dotGit } = JSON.parse(text) as Pick<Tree, 'gitDir' | 'dotGit'>;
-    return { path: worktree(taskId), gitDir, bare: dirname(dirname(gitDir)), dotGit };
+    const { gitDir, dotGit, path } = JSON.parse(text) as Pick<Tree, 'gitDir' | 'dotGit'> & { path?: string };
+    return { path: path ?? worktree(taskId), gitDir, bare: dirname(dirname(gitDir)), dotGit };
   }
   /** Stops the task when the checkout's `.git` entry or the mirror's configuration is not what the service wrote. */
   async function verify(tree: Tree): Promise<void> {
@@ -134,9 +169,8 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   }
   /** The recorded worktree for `path`, verified. */
   async function open(path: string): Promise<Tree> {
-    const taskId = basename(resolve(path));
-    const tree = resolve(path) === worktree(taskId) ? await load(taskId) : null;
-    if (!tree) throw named('InvalidInputError', `Not a prepared worktree: ${JSON.stringify(path)}`);
+    const tree = await load(basename(resolve(path)));
+    if (tree?.path !== resolve(path)) throw named('InvalidInputError', `Not a prepared worktree: ${JSON.stringify(path)}`);
     await verify(tree);
     return tree;
   }
@@ -178,7 +212,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   }
 
   return {
-    async prepare({ taskId, repo, cloneUrl, authHeader, baseRef, branch, checkoutSha }) {
+    async prepare({ taskId, repo, cloneUrl, authHeader, baseRef, branch, checkoutSha, locations }) {
       assertSegment('task id', taskId);
       assertSegment('repository owner', repo.owner);
       assertSegment('repository name', repo.name);
@@ -188,7 +222,6 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
       if (checkoutSha !== undefined) assertSha(checkoutSha);
 
       const bare = join(root, 'repos', `${repo.owner}__${repo.name}.git`);
-      const path = worktree(taskId);
       // git names the admin directory after the worktree folder
       const gitDir = join(bare, 'worktrees', taskId);
       const base = `refs/remotes/origin/${baseRef}`;
@@ -210,8 +243,15 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
         }
 
         let tree = await load(taskId);
-        if (tree?.gitDir === gitDir && existsSync(path) && existsSync(join(gitDir, 'HEAD'))) {
-          await verify(tree);
+        if (!(tree?.gitDir === gitDir && existsSync(tree.path) && existsSync(join(gitDir, 'HEAD')))) tree = null;
+        if (tree) await verify(tree);
+        let path = await placeFor(taskId, tree?.path ?? null, locations);
+        // it moves by being made again from its branch or commit, so only one whose work is all committed moves; its build output is gone with the old folder
+        if (tree && path !== tree.path && (await movable(tree, checkoutSha ? null : branch))) {
+          await rm(tree.path, RM);
+          tree = null;
+        } else if (tree) path = tree.path;
+        if (tree) {
           // inspection worktrees follow the PR head; bot branches are left exactly as the task left them
           if (checkoutSha && (await head(tree)) !== checkoutSha) await git(tree, ['checkout', '--quiet', '--force', '--detach', checkoutSha]);
         } else {
@@ -221,7 +261,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
           await rm(gitDir, RM);
           // a branch belongs to one task: a checkout of ours that still holds it was left by a task that is gone, and git would refuse
           const holder = checkoutSha ? undefined : /^worktree (.+)$/m.exec((await git(bare, ['worktree', 'list', '--porcelain'])).split(/\r?\n\r?\n/).find((entry) => entry.split(/\r?\n/).includes(`branch refs/heads/${branch}`)) ?? '')?.[1];
-          if (holder && (await sameDir(holder, worktree(basename(holder))))) {
+          if (holder && (await sameDir(holder, (await load(basename(holder)))?.path ?? worktree(basename(holder))))) {
             await discard(basename(holder));
             await git(bare, ['worktree', 'prune']);
           }
@@ -235,7 +275,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
           if (!existsSync(join(gitDir, 'HEAD'))) throw named('GitError', `git did not create the expected admin directory for task ${taskId}`);
           // recorded now, while the checkout is still exactly what git wrote
           tree = { path, gitDir, bare, dotGit: await readFile(join(path, '.git'), 'utf8') };
-          await writeFile(stateFile(taskId), JSON.stringify({ gitDir, dotGit: tree.dotGit }));
+          await writeFile(stateFile(taskId), JSON.stringify({ gitDir, dotGit: tree.dotGit, path }));
         }
         return { path, baseSha: (await git(tree, ['merge-base', 'HEAD', base])).trim(), headSha: await head(tree) };
       });
@@ -376,12 +416,13 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
 
     capabilities,
 
-    freeDiskBytes: () => statfs(root).then((disk) => disk.bavail * disk.bsize, () => null),
+    freeDiskBytes: async (locations) => (await places(locations)).reduce<number | null>((most, place) => (place.free !== null && place.free > (most ?? -1) ? place.free : most), null),
 
     async reclaim(taskId) {
       assertSegment('task id', taskId);
       // -X: only what git ignores. Untracked work that is not ignored stays, and so does everything committed.
-      if (await load(taskId)) await git(await open(worktree(taskId)), ['clean', '-ffdqX']);
+      const tree = await load(taskId);
+      if (tree) await git(await open(tree.path), ['clean', '-ffdqX']);
     },
   };
 }
