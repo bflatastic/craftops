@@ -243,8 +243,9 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
 
   /** A person decided that this commit does not wait for its checks (`skipCi`). */
   const ciSkipped = (taskId: string, sha: string | null) => sha !== null && store.note.get('ci_skipped', taskId) === sha;
-  /** the CI checks of a commit that decide and failed */
-  const failedCi = (taskId: string, sha: string) => deciding(store.checksOf(taskId).filter((c) => c.sha === sha && c.source === 'ci')).filter((c) => c.status === 'failed');
+  /** the CI checks of a commit that decide */
+  const decidingCi = (taskId: string, sha: string) => deciding(store.checksOf(taskId).filter((c) => c.sha === sha && c.source === 'ci'));
+  const failedCi = (taskId: string, sha: string) => decidingCi(taskId, sha).filter((c) => c.status === 'failed');
   /** Those of them that hold the commit back: none where CI is not required, or a person skipped it for this commit. */
   const failingCi = (task: Task, sha: string) => (ctx.policy(task.repoId).validation.requireCi && !ciSkipped(task.id, sha) ? failedCi(task.id, sha) : []);
   const readyReason = (task: Task, how: string) => `${how} — ready for a ${task.kind === 'pr_review' ? 'maintainer' : 'human to review and merge'}`;
@@ -290,7 +291,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       // the bot fixes its own commit; a commit someone else owns waits for them
       if (failed && !others) return rt.revise(task, problem, `CI still failing after ${plural(task.revision, 'revision')}: ${verdict.detail}`, next);
       // a failure `resolveFailedCi` already acted on and is not fixing: said so, because nothing more happens here
-      const reason = failed ? `${problem} — ${store.note.get('ci_failed', taskId) === sha ? 'not fixed by CraftOps, ' : ''}waiting for a new commit` : problem;
+      const reason = failed ? `${problem} — ${store.note.get('ci_failed', taskId)?.startsWith(sha) ? 'not fixed by CraftOps, ' : ''}waiting for a new commit` : problem;
       // same commit, same review: only the CI evidence is gone, so nothing is re-implemented or re-reviewed
       if (task.state === 'ready_for_merge') return void store.transition(taskId, 'waiting_ci', { ...next, reason });
       // a commit CraftOps pushed onto someone's pull request is its own to fix too, while the rules and the fixes last
@@ -1018,8 +1019,9 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
    * CI failed on a pull request whose commit the review approved: nobody is left to say so, and the task would wait for
    * a commit that may never come. It is fixed here when the rules allow it (`mayFix`): the implementer gets the failed
    * checks with the end of their logs, and its commit is validated, reviewed and pushed like any other fix. Otherwise the
-   * comment on the pull request is written again and names the checks. Each commit is acted on once; when its checks stop
-   * failing (someone ran them again) the comment is written once more, without them.
+   * comment on the pull request is written again and names the checks. Nothing happens while a check is still running:
+   * it may fail too, and the fixer and the comment get all of them at once. Each set of failed checks of a commit is
+   * acted on once; when they stop failing (someone ran them again) the comment is written once more, without them.
    */
   async function resolveFailedCi(taskId: string): Promise<void> {
     const task = store.mustTask(taskId);
@@ -1027,7 +1029,10 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     if (task.kind !== 'pr_review' || head === null || !waitingAt(task, head) || task.reviewedSha !== head || ctx.paused() || rt.busy.has(taskId)) return;
     const names = failingCi(task, head).map((check) => check.name);
     const failed = task.state === 'waiting_ci' && names.length > 0;
-    if (failed === (store.note.get('ci_failed', taskId) === head)) return;
+    if (failed && decidingCi(taskId, head).some((check) => check.status === 'pending')) return;
+    const acted = failed ? `${head} ${names.join(', ')}` : null;
+    const noted = store.note.get('ci_failed', taskId);
+    if ((noted?.startsWith(head) ? noted : null) === acted) return;
     const repo = repoOf(task);
     const policy = ctx.policy(repo.id);
     const pr = failed ? (await github.getWorkItem(repo, task.number))?.pr : null;
@@ -1039,7 +1044,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     store.write(() => {
       const now = store.task(taskId);
       if (!now || !waitingAt(now, head) || now.reviewedSha !== head) return;
-      store.note.set('ci_failed', taskId, failed ? head : null);
+      store.note.set('ci_failed', taskId, acted);
       if (fix) {
         store.note.set('fix_up_to_date', taskId, null);
         return rt.revise(now, `CI failed on ${short(head)}: ${names.join(', ')} — fixing it`, 'The fixes for this pull request are used up', { actor: GITHUB, data: { sha: head } });

@@ -734,13 +734,28 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     const comments = () => h.github.publications().filter((c) => c.method === 'upsertComment').length;
     expect(comments()).toBe(1);
 
+    // one check failed while another still runs: that one may fail too, so nothing is said yet
+    h.github.setChecks(REPO, theirs, [{ name: 'ci/lint', status: 'failed' }, { name: 'ci/test', status: 'pending' }]);
+    h.clock.advance(1000);
+    await h.settle();
+    expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'waiting_ci', stateReason: `CI failed on ${theirs.slice(0, 7)}: ci/lint — waiting for a new commit` });
+    expect(comments()).toBe(1);
+
+    h.github.setChecks(REPO, theirs, [{ name: 'ci/lint', status: 'failed' }, { name: 'ci/test', status: 'failed' }]);
+    h.clock.advance(1000);
+    await h.settle();
+    await h.settle();
+    expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'waiting_ci', headSha: theirs, revision: 0, stateReason: `CI failed on ${theirs.slice(0, 7)}: ci/lint, ci/test — not fixed by CraftOps, waiting for a new commit` });
+    expect(lastComment(h)).toContain('**CI:** these checks failed on this commit: `ci/lint`, `ci/test`. Could you take a look?');
+    expect(comments()).toBe(2);
+
+    // one of them passed on a second run: the comment names what is left
     h.github.setChecks(REPO, theirs, [{ name: 'ci/lint', status: 'failed' }, { name: 'ci/test' }]);
     h.clock.advance(1000);
     await h.settle();
     await h.settle();
-    expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'waiting_ci', headSha: theirs, revision: 0, stateReason: `CI failed on ${theirs.slice(0, 7)}: ci/lint — not fixed by CraftOps, waiting for a new commit` });
     expect(lastComment(h)).toContain('**CI:** this check failed on this commit: `ci/lint`. Could you take a look?');
-    expect(comments()).toBe(2);
+    expect(comments()).toBe(3);
     expect(h.claude.calls).toEqual([]);
     expect(h.workspace.pushes).toEqual([]);
 
@@ -750,7 +765,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     await h.settle();
     expect(h.task(pr.number, 'pr_review').state).toBe('ready_for_merge');
     expect(lastComment(h)).not.toContain('**CI:**');
-    expect(comments()).toBe(3);
+    expect(comments()).toBe(4);
     // one review did all of it
     expect(h.codex.calls).toHaveLength(1);
     await h.core.stop();
