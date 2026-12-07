@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -125,7 +126,7 @@ describe('model-written text before it is stored or published (M3)', () => {
     await h.enable();
     h.claude.script.implement = {
       output: {
-        summary: '--amend closes #999 with ghp_abcdefghijklmnopqrstuvwxyz012345\nsecond line', commitType: 'feat', testsChanged: true, needsHuman: null, reply: null,
+        summary: '--amend closes #999 with ghp_abcdefghijklmnopqrstuvwxyz012345\nsecond line', commitType: 'feat', testsChanged: true, askReporter: null, needsHuman: null, reply: null,
         plan: `Fixes #1234, resolves acme/other#77. Ping @acme/security. Keys: sk-ant-REDACTME1234567890abcd and ${key} <img src=x>`,
       },
     };
@@ -238,16 +239,42 @@ describe('retry of a task that never got through triage (M6)', () => {
   it('triages again when triage had refused the issue', async () => {
     const h = harness();
     await h.enable();
-    h.claude.script.triage = [{ output: { eligible: false, ineligibleReason: 'Too vague.', classification: 'question', complexity: 'small', scope: ['*'], duplicateOf: null, dependsOn: [], summary: 'Unclear.' } }, {}];
+    h.claude.script.triage = [{ output: { eligible: false, askReporter: null, ineligibleReason: 'Too vague.', classification: 'question', complexity: 'small', scope: ['*'], duplicateOf: null, dependsOn: [], summary: 'Unclear.' } }, {}];
     const number = h.issue('Make it better');
     await h.settle();
-    expect(h.task(number)).toMatchObject({ state: 'blocked', stateReason: 'Triage: Too vague.', scope: [] });
+    // turned down, so set aside: no decision of the user's is open, and nobody is told
+    expect(h.task(number)).toMatchObject({ state: 'set_aside', stateReason: 'Triage: Too vague.', scope: [] });
 
     h.core.taskAction(h.task(number).id, { action: 'retry' }, USER);
     await h.settle();
     expect(triageCalls(h)).toHaveLength(2);
     expect(h.task(number)).toMatchObject({ state: 'waiting_ci', scope: ['src/issue-1/'] });
     await h.core.stop();
+  });
+
+  it('moves what an earlier version left blocked after triage turned it down out of Blocked at the next start, and nothing else', async () => {
+    const dbPath = tempDb();
+    const first = harness({ dbPath });
+    await first.enable();
+    first.claude.script.triage = { output: { eligible: false, askReporter: null, ineligibleReason: 'Too vague.', classification: 'question', complexity: 'small', scope: ['*'], duplicateOf: null, dependsOn: [], summary: 'Unclear.' } };
+    first.claude.script.implement = { output: { summary: 's', plan: 'p', commitType: 'fix', testsChanged: false, askReporter: null, needsHuman: 'The issue contradicts itself.', reply: null } };
+    const vague = first.issue('Make it better');
+    await first.settle();
+    first.claude.script.triage = {};
+    const stuck = first.issue('Fix the thing');
+    await first.settle();
+    expect([first.task(vague).state, first.task(stuck).state]).toEqual(['set_aside', 'blocked']);
+    await first.core.stop();
+    // as the earlier version left it
+    const db = new DatabaseSync(dbPath);
+    db.prepare("UPDATE tasks SET state = 'blocked' WHERE state = 'set_aside'").run();
+    db.close();
+
+    const second = harness({ dbPath, world: first.world });
+    expect(second.task(vague)).toMatchObject({ state: 'set_aside', stateReason: 'Triage: Too vague.' });
+    expect(second.task(stuck).state).toBe('blocked');
+    expect(triageCalls(second)).toHaveLength(0);
+    await second.core.stop();
   });
 });
 
@@ -411,7 +438,7 @@ describe('waiting and limits (L1, L2, L7, L8)', () => {
   it('L8: a dependency whose pull request was merged before it was marked ready counts as done', async () => {
     const h = harness();
     await h.enable();
-    h.claude.script.triage = (req) => ({ output: { eligible: true, ineligibleReason: null, classification: 'feature', complexity: 'small', scope: [`src/issue-${workItemNumberOf(req)}/`], duplicateOf: null, dependsOn: workItemNumberOf(req) === 2 ? [1] : [], summary: 'Fine.' } });
+    h.claude.script.triage = (req) => ({ output: { eligible: true, askReporter: null, ineligibleReason: null, classification: 'feature', complexity: 'small', scope: [`src/issue-${workItemNumberOf(req)}/`], duplicateOf: null, dependsOn: workItemNumberOf(req) === 2 ? [1] : [], summary: 'Fine.' } });
     h.issue('Extract geometry module');
     h.issue('Lasso tool');
     await h.settle();

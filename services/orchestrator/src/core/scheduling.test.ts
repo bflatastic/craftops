@@ -294,7 +294,7 @@ describe('duplicates', () => {
     const held = gate();
     // the original names its duplicate as something to wait for; the duplicate is turned down as one
     h.claude.script.triage = (req) =>
-      workItemNumberOf(req) === 1 ? triage(req, { dependsOn: [2] }) : { until: held.promise, output: { ...defaultOutput(req), eligible: false, ineligibleReason: 'This is a duplicate of #1.', duplicateOf: 1 } };
+      workItemNumberOf(req) === 1 ? triage(req, { dependsOn: [2] }) : { until: held.promise, output: { ...defaultOutput(req), eligible: false, askReporter: null, ineligibleReason: 'This is a duplicate of #1.', duplicateOf: 1 } };
     h.issue('Korean input replaces text');
     h.issue('Hangul typing broken');
     await h.pump(10);
@@ -312,7 +312,7 @@ describe('duplicates', () => {
     await h.enable();
     const held = gate();
     // both are read at the same time, so each still sees the other as open
-    h.claude.script.triage = (req) => ({ until: held.promise, output: { ...defaultOutput(req), eligible: false, ineligibleReason: 'Already tracked.', duplicateOf: workItemNumberOf(req) === 1 ? 2 : 1 } });
+    h.claude.script.triage = (req) => ({ until: held.promise, output: { ...defaultOutput(req), eligible: false, askReporter: null, ineligibleReason: 'Already tracked.', duplicateOf: workItemNumberOf(req) === 1 ? 2 : 1 } });
     h.issue('Add video to files');
     h.issue('Video in files');
     await h.pump(10);
@@ -557,7 +557,7 @@ describe('operator controls', () => {
     expect(h.task(number)).toMatchObject({ state: 'paused', pausedFrom: 'implementing', attempts: 0 });
     expect(h.detail(number).runs[0]).toMatchObject({ role: 'implement', status: 'cancelled' });
     expect(act({ action: 'pause' })).toEqual({ taskId: id, ok: false, error: 'Task is already paused' });
-    expect(act({ action: 'retry' })).toEqual({ taskId: id, ok: false, error: 'Only failed or blocked tasks can be retried; this task is paused' });
+    expect(act({ action: 'retry' })).toEqual({ taskId: id, ok: false, error: 'Only a task that stopped can be retried; this task is paused' });
     h.clock.advance(GRACE);
     await h.settle();
     expect(h.task(number).state).toBe('paused');

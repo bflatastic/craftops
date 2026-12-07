@@ -281,6 +281,15 @@ describe('reads', () => {
     expect(await github.getPullRequestDiff(repo, 2)).toBe('diff --git a/x b/x\n');
   });
 
+  it('reads the comments of an issue without asking for reviews, which an issue does not have', async () => {
+    const { github, calls } = setup({ [`GET ${R}/issues/7/comments`]: { body: [{ user: { login: 'riley' }, created_at: '2026-12-03T00:00:00Z', body: 'Version 2.3.' }, { user: null, created_at: '2026-12-04T00:00:00Z', body: null }] } });
+    expect(await github.getIssueComments(repo, 7)).toEqual([
+      { kind: 'comment', author: 'riley', at: '2026-12-03T00:00:00Z', state: null, path: null, line: null, body: 'Version 2.3.' },
+      { kind: 'comment', author: '', at: '2026-12-04T00:00:00Z', state: null, path: null, line: null, body: '' },
+    ]);
+    expect(calls.filter((call) => call.route.includes('/pulls/'))).toEqual([]);
+  });
+
   it('reads what was said on a pull request, oldest first: comments, reviews and comments on lines', async () => {
     const { github } = setup({
       [`GET ${R}/issues/2/comments`]: { body: [{ user: { login: 'bob' }, created_at: '2026-12-03T00:00:00Z', body: 'Any news?' }] },

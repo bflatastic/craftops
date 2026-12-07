@@ -165,7 +165,7 @@ export const DEFAULT_RULE_FILES: RuleFile[] = [
 2. Fix the root cause with the smallest clean change. Do not patch over the symptom.
 3. Keep the test that failed before the fix.
 4. Run the repository's tests and linters, and check the behaviour around the fix for crashes and regressions. When the bug shows on screen and you have the screen tools, look at it there after the fix.
-5. When you cannot find the cause, do not guess at a fix: set "needsHuman" and say what you tried.
+5. When you cannot find the cause, do not guess at a fix: set "needsHuman" and say what you tried. When the report lacks what you would need to reproduce it (the steps, the version or platform, what was expected), also set "askReporter" with the questions for its reporter.
 6. In your summary say what caused the bug, what you changed and how you checked it.`,
   },
   {
@@ -214,16 +214,17 @@ When building a feature
 ];
 
 /** Counts up whenever the shipped rule files or WORKFLOW.md change, so a server takes each change once (`upgradeRuleFiles`, `upgradeWorkflowMd`). */
-export const RULE_FILES_VERSION = 8;
+export const RULE_FILES_VERSION = 9;
 /** The version that added a shipped file (1 when not named): a server from before it gets the file, unless it has one of that name. One it deleted later stays deleted. */
 const ADDED_IN: Record<string, number> = { Features: 2 };
-/** Wordings of earlier versions that a later one replaced, by fingerprint: "Issues" and "Bug fixes" of version 1, "Features" of version 2, "Issues" and "Features" of version 3. */
+/** Wordings of earlier versions that a later one replaced, by fingerprint: "Issues" and "Bug fixes" of version 1, "Features" of version 2, "Issues" and "Features" of version 3, "Bug fixes" of version 8. */
 const REWORDED_RULE_FILES: ReadonlySet<string> = new Set([
   'dcf186b012c709e59c3c42488094c95e0a5aa3e18bf07b0f7f1e03e1f0028b6d',
   '4c29e6af854631a5268e18141deaa62121ad01d4109d6ec2f85dd46775617c6e',
   'c4bc961572b3334d74788285aacc7b900e38b069b3d1b24f8f6664fc6473fa86',
   '1524da4cd2d174d516e4ec62f24c89e0483753bbdc09b33b8a13df64e874a1f2',
   '2cdf64eb793d9cb97eea195af2f9fd674978eed7f6abb0e7f165d1f239cdfcd2',
+  '0c58c7138a69e9ee6a65991c6d6ef497900a722fe404084fc5cc6ca1a5f7daba',
 ]);
 const fingerprint = (text: string): string => createHash('sha256').update(text).digest('hex');
 export const ruleFileFingerprint = (file: RuleFile): string => fingerprint(JSON.stringify([file.name, file.appliesTo, file.text]));
@@ -250,7 +251,7 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 ## Issues
 
 1. A maintainer adds a trusted label (by default \`agent\`) to an open issue.
-2. CraftOps triages it: how large it is, which files it is likely to touch, and what it depends on.
+2. CraftOps triages it: how large it is, which files it is likely to touch, and what it depends on. An issue that is no work for an agent as it stands (a discussion, a wish with no concrete change in it, a problem that lies somewhere else) is set aside: it asks for nobody's attention, and a retry has an agent try anyway.
 3. The task waits its turn. Work that depends on unfinished work waits and says why. Tasks that touch the same files work at the same time (concurrency.shareFiles); only shared files such as lockfiles (paths.coarseLock) are changed by one task at a time.
 4. An agent plans and implements the change in an isolated workspace, on a branch that CraftOps owns (\`agent/issue-<number>-<title>\`).
 5. The repository's build and tests run before any review.
@@ -258,6 +259,8 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 7. When validation and review both pass on the same commit, CraftOps opens a pull request, marks it ready for review, and waits for CI.
 8. When the pull request stops merging cleanly because its base branch moved on, the base branch is merged into it, the implementer resolves the conflicts, and the new commit is validated and reviewed again. Nothing is rebased or force-pushed, and it costs none of the revisions. A merge that GitHub refuses for a conflict starts the same at once. When the conflicts cannot be resolved, the pull request stays as it is and a person merges it.
 9. A human reviews and merges.
+
+An issue that cannot be worked on without something only its reporter knows (the steps to reproduce, the version, what they expected) is not guessed at. Where the rules allow it (publishing.askReporters), the reporter is asked in one comment on the issue, at most twice, and the work goes on when someone answers there. Otherwise the task waits for a person with the open questions.
 
 ## Features
 
@@ -288,14 +291,15 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 ## When it stops
 
 A task is parked with a plain reason when a budget is reached, its attempts run out, a dependency is cancelled, or an agent reports that the task needs a human.
+A task that waits for the reporter of its issue, or was set aside, is parked too, but asks nothing of you.
 `;
 
-/** WORKFLOW.md as versions 1, 3, 4, 5, 6 and 7 shipped it, by fingerprint. */
+/** WORKFLOW.md as versions 1, 3, 4, 5, 6, 7 and 8 shipped it, by fingerprint. */
 const WORKFLOW_MD_BEFORE: ReadonlySet<string> = new Set([
   '9033553ac32bd77e66e73b7f8ebfb3bfaa2eaa64f53c20477d2d66e4e9a8d8bd',
   '7dd577e46ba9551ce2ec6d042f541c86541a7448e7dfaa6b5ca589ae9f0ea9ff', '762abc75a20542c6eec7cee263b2874de2eb4688e1a7f6098e9492ac6714bcfb',
   '5e6a5501ab83583af0e8097e651aa02b44805aeb91fff5a003c7176f754d8505', 'bedc6eb14dfe880fb0a344e7b912160efe69661f8f6009dd4922eda78491283d',
-  '9c839a8421e7f487f4a1f1dd845d6874906064684f990514668a42dc4078bf12',
+  '9c839a8421e7f487f4a1f1dd845d6874906064684f990514668a42dc4078bf12', '0f0e583435be805f21ba20f7b8db79628ac12a2424468dc02e9f4953d945869a',
 ]);
 /** The current WORKFLOW.md for a server that never edited the one it started with; its own text otherwise. */
 export const upgradeWorkflowMd = (text: string, before: ReadonlySet<string> = WORKFLOW_MD_BEFORE): string => (before.has(fingerprint(text)) ? DEFAULT_WORKFLOW_MD : text);

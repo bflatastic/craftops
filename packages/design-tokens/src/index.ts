@@ -131,7 +131,7 @@ export const motion = { fast: 100, base: 160, slow: 240, easing: 'cubic-bezier(0
 
 export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger' | 'info';
 /** lucide icon names; status is always icon + label, never color alone */
-export type StateIcon = 'circle-dashed' | 'circle-dot' | 'circle' | 'loader' | 'flask-conical' | 'scan-eye' | 'pencil-line' | 'git-pull-request-draft' | 'clock' | 'git-pull-request-arrow' | 'message-square-warning' | 'circle-check' | 'link' | 'lock' | 'pause' | 'hourglass' | 'octagon-alert' | 'circle-x' | 'ban' | 'copy-minus' | 'archive';
+export type StateIcon = 'circle-dashed' | 'circle-dot' | 'circle' | 'loader' | 'flask-conical' | 'scan-eye' | 'pencil-line' | 'git-pull-request-draft' | 'clock' | 'git-pull-request-arrow' | 'message-square-warning' | 'circle-check' | 'link' | 'lock' | 'pause' | 'hourglass' | 'octagon-alert' | 'circle-x' | 'ban' | 'copy-minus' | 'archive' | 'message-circle-question' | 'circle-minus';
 
 export interface StateMeta {
   label: string;
@@ -140,7 +140,7 @@ export interface StateMeta {
   tone: Tone;
   icon: StateIcon;
   /** board column / filter group */
-  group: 'backlog' | 'active' | 'waiting' | 'review' | 'attention' | 'done';
+  group: 'backlog' | 'active' | 'waiting' | 'review' | 'attention' | 'aside' | 'done';
 }
 
 /** One presentation mapping for every client: label, tone, icon and grouping for each task state. */
@@ -163,6 +163,8 @@ export const STATE_META: Record<TaskState, StateMeta> = {
   paused: { label: 'Paused', description: 'Paused by you', tone: 'neutral', icon: 'pause', group: 'waiting' },
   rate_limited: { label: 'Rate limited', description: 'The provider asked us to slow down — will retry', tone: 'warning', icon: 'hourglass', group: 'waiting' },
   blocked: { label: 'Blocked', description: 'Needs a decision from you', tone: 'warning', icon: 'octagon-alert', group: 'attention' },
+  waiting_reporter: { label: 'Waiting for the reporter', description: 'The reporter was asked on the issue for what is missing — continues when someone answers there', tone: 'neutral', icon: 'message-circle-question', group: 'waiting' },
+  set_aside: { label: 'Set aside', description: 'Not work for an agent as it stands — retry it to have one try anyway', tone: 'neutral', icon: 'circle-minus', group: 'aside' },
   failed: { label: 'Failed', description: 'Ran out of retries — can be retried', tone: 'danger', icon: 'circle-x', group: 'attention' },
   cancelled: { label: 'Cancelled', description: 'Cancelled by you', tone: 'neutral', icon: 'ban', group: 'done' },
   superseded: { label: 'Superseded', description: 'Other work already covers this', tone: 'neutral', icon: 'copy-minus', group: 'done' },
@@ -200,8 +202,11 @@ export const STATE_GROUPS: Array<{ id: StateMeta['group']; label: string }> = [
   { id: 'review', label: 'In review' },
   { id: 'waiting', label: 'Waiting' },
   { id: 'backlog', label: 'Backlog' },
+  { id: 'aside', label: 'Set aside' },
   { id: 'done', label: 'Done' },
 ];
+/** A list of open work leaves these out until they are asked for: nothing more happens to them by itself, and nothing is asked of you. */
+export const isShelved = (state: TaskState) => STATE_META[state].group === 'aside' || STATE_META[state].group === 'done';
 
 const kebab = (s: string) => s.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 const colorVars = (c: ThemeColors) => Object.entries(c).map(([k, v]) => `  --co-${kebab(k)}: ${v};`);

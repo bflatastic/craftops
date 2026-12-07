@@ -6,6 +6,7 @@ import { branchNameFor, checkEligibility, isBotBranch, priorityFor } from '@craf
 import { errorText } from './engine';
 import type { Ctx, Engine } from './engine';
 import { cleanCi, mergedEarlyReason } from './pipeline';
+import { thankable } from './prompts';
 
 const GITHUB = { kind: 'github', id: 'github' } as const;
 const DEFAULT_RECONCILE_MS = 60_000;
@@ -22,7 +23,7 @@ const login = (name: string) => name.replace(/\[bot\]$/i, '').toLowerCase();
 const sameLabels = (a: string[], b: string[]) => a.length === b.length && a.every((label) => b.includes(label));
 
 /** Deterministic reconciliation with GitHub: no model is involved in anything here. */
-export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | 'settleCi' | 'markReady' | 'autoMerge' | 'checkConflict' | 'resolveFailedCi' | 'deleteMergedBranch'>) {
+export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | 'settleCi' | 'markReady' | 'autoMerge' | 'checkConflict' | 'resolveFailedCi' | 'deleteMergedBranch' | 'askReporter'>) {
   const { store } = ctx;
   const { github } = ctx.ports;
   let lastRun = -Infinity;
@@ -91,10 +92,11 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
     store.note.set('item_closed', task.id, '1');
     leave(task, 'closed', reason);
   };
-  /** Back to the queue after its commit changed. A paused or parked task keeps its state: a human resumes or retries it. */
+  /** Back to the queue after its commit changed. A paused or parked task keeps its state: a human resumes or retries it, or the reporter answers. */
+  const KEEPS_STATE: readonly Task['state'][] = ['paused', 'blocked', 'waiting_reporter', 'set_aside'];
   function requeue(taskId: string, reason: string, data: Record<string, unknown>): void {
     const task = store.mustTask(taskId);
-    if (task.state !== 'paused' && task.state !== 'blocked' && canTransition(task.state, 'queued')) store.transition(taskId, 'queued', { reason, actor: GITHUB, data });
+    if (!KEEPS_STATE.includes(task.state) && canTransition(task.state, 'queued')) store.transition(taskId, 'queued', { reason, actor: GITHUB, data });
   }
 
   /**
@@ -215,7 +217,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
     }
   }
 
-  /** The repositories whose waiting pull requests were all looked at for an answer since this process started. */
+  /** The repositories whose waiting pull requests and issues were all looked at for an answer since this process started. */
   const answersRead = new Set<string>();
   /**
    * An author who answers the review without pushing (the finding was dealt with already, or is wrong) gets the pull
@@ -224,9 +226,8 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
    * the author's own comments on the pull request count, written after the review; their replies in other threads do
    * not. An author who is this account is left out: its comments cannot be told from the review's.
    */
-  async function reviewAnswers(repo: Repo, items: WorkItem[]): Promise<void> {
+  async function reviewAnswers(repo: Repo, items: WorkItem[], all: boolean): Promise<void> {
     const listed = new Set(items.filter((item) => item.pr && item.state === 'open').map((item) => item.number));
-    const all = !answersRead.has(repo.id);
     for (const task of store.tasksIn(repo.id)) {
       if (task.kind !== 'pr_review' || task.state !== 'changes_requested' || task.author === bot || !(all || listed.has(task.number))) continue;
       const review = store.events({ taskId: task.id, type: 'review.recorded', limit: 1 })[0];
@@ -241,7 +242,30 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
         store.transition(task.id, 'queued', { actor: GITHUB, reason: `@${task.author} answered the review — reviewing it again`, patch: { reviewedSha: null, reviewVerdict: null }, data: { sha: task.headSha, answeredAt: answer.at } });
       });
     }
-    answersRead.add(repo.id);
+  }
+
+  /**
+   * An issue whose reporter was asked for what is missing goes back to work once someone answers there: the next run
+   * reads the issue's comments. Asked about like the review answers: the issues that changed on GitHub since the last
+   * pass, and all of them once after a start. Any person's comment written after the question counts, because the
+   * steps to reproduce often come from someone else who has the problem. This account's own comments and those of
+   * bots do not: they cannot be told from the question, and are no answer.
+   */
+  async function reporterAnswers(repo: Repo, items: WorkItem[], all: boolean): Promise<void> {
+    const listed = new Set(items.filter((item) => !item.pr && item.state === 'open').map((item) => item.number));
+    for (const task of store.tasksIn(repo.id)) {
+      if (task.kind !== 'issue' || task.state !== 'waiting_reporter' || !(all || listed.has(task.number))) continue;
+      // not posted yet: there is nothing to answer
+      const asked = store.events({ taskId: task.id, type: 'publication.question', limit: 1 })[0];
+      if (!asked) continue;
+      const answer = (await github.getIssueComments(repo, task.number)).findLast((entry) => thankable(entry.author, bot ?? '') !== null && Date.parse(entry.at) > Date.parse(asked.ts));
+      if (!answer) continue;
+      store.write(() => {
+        if (store.task(task.id)?.state !== 'waiting_reporter') return;
+        store.backoffs.clear('task', task.id);
+        store.transition(task.id, 'queued', { actor: GITHUB, reason: `@${answer.author} answered on the issue — continuing`, patch: { attempts: 0 }, data: { answeredAt: answer.at } });
+      });
+    }
   }
 
   /** How many tasks `learnOpened` asks GitHub about in one pass. */
@@ -304,7 +328,12 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
       );
       await checkCi(repo);
       for (const pending of store.publications.pending('delete_branch')) if (store.task(pending.taskId)?.repoId === repo.id) await engine.deleteMergedBranch(pending.taskId);
-      await reviewAnswers(repo, items);
+      // a question that could not be posted when its run ended (paused, or GitHub out of reach) is posted now
+      for (const pending of store.publications.pending('ask_reporter')) if (store.task(pending.taskId)?.repoId === repo.id) await engine.askReporter(pending.taskId);
+      const all = !answersRead.has(repo.id);
+      await reviewAnswers(repo, items, all);
+      await reporterAnswers(repo, items, all);
+      answersRead.add(repo.id);
       await learnOpened(repo);
       const latest = store.repo(repo.id);
       if (latest && (latest.health !== 'ok' || latest.lastSyncedAt !== syncedAt)) store.saveRepo({ ...latest, health: 'ok', healthDetail: null, lastSyncedAt: syncedAt });

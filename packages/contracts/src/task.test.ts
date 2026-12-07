@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { automaticNote, awaitsStart, enableNote, resumeSummary, taskRef } from './task';
+import { ATTENTION_STATES, TASK_STATES, automaticNote, awaitsStart, canRetry, canTransition, enableNote, isTerminal, resumeSummary, resumeTarget, taskRef } from './task';
 
 const PICK = ' Nothing else starts until you start it.';
 const AUTOMATIC = ' In the 1 repository set to Automatic, the agents keep taking on every eligible issue and pull request, and spend budget, until you pause.';
@@ -7,6 +7,28 @@ const pick = { id: 'a', enabled: true, autoStart: false };
 const automatic = { id: 'b', enabled: true, autoStart: true };
 const off = { id: 'off', enabled: false, autoStart: true };
 const started = '2026-01-01T00:00:00Z';
+
+describe('a task that waits for its reporter, or was set aside', () => {
+  const SHELVED = ['waiting_reporter', 'set_aside'] as const;
+  it('gets there from wherever an agent stops, and leaves only for the queue or an end', () => {
+    for (const state of SHELVED) {
+      for (const from of TASK_STATES.filter((s) => !isTerminal(s) && s !== state)) expect(canTransition(from, state), `${from} → ${state}`).toBe(true);
+      expect(canTransition(state, 'queued')).toBe(true);
+      for (const to of ['triaged', 'planning', 'implementing', 'draft_pr', 'ready_for_merge'] as const) expect(canTransition(state, to), `${state} → ${to}`).toBe(false);
+    }
+  });
+  it('can be retried, does not ask for attention, and is neither started nor continued by a resume', () => {
+    for (const state of SHELVED) {
+      expect(canRetry({ state })).toBe(true);
+      expect((ATTENTION_STATES as readonly string[]).includes(state)).toBe(false);
+      // pausing and resuming it is not a retry
+      expect(resumeTarget(state)).toBe(state);
+      expect(awaitsStart({ state, startedAt: null }, { autoStart: false })).toBe(false);
+      expect(resumeSummary([{ state, repoId: 'a', startedAt: '2026-01-01T00:00:00Z' }], [{ id: 'a', enabled: true, autoStart: false }])).toContain('No started task is waiting.');
+    }
+    expect(resumeTarget('blocked')).toBe('queued');
+  });
+});
 
 describe('awaitsStart', () => {
   it('holds a task nobody started, only where the user picks the work', () => {

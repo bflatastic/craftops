@@ -1,12 +1,12 @@
 import { ZERO_USAGE, canTransition, isTerminal, ownWork, taskRef } from '@craftops/contracts';
-import type { Actor, AgentRole, AgentRunRequest, AgentRunResult, Check, CiCheck, ImplementOutput, PlanOutput, Policy, PublicationRequest, Repo, RepoRef, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
+import type { Actor, AgentRole, AgentRunRequest, AgentRunResult, Check, CiCheck, DiscussionEntry, ImplementOutput, PlanOutput, Policy, PublicationRequest, Repo, RepoRef, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
 import { branchNameFor, checkPublication, contributorBranchRefusals, matchesAny, renderTemplate } from '@craftops/policy';
 import { heldAlone, scopesOverlap } from '@craftops/scheduler';
 import { RunFailure, errorText } from './engine';
 import type { Ctx, StageContext } from './engine';
 import { attachmentDir, attachmentPath } from './chat';
 import { randomUUID } from 'node:crypto';
-import { MAX_FEATURES, SYSTEM_PROMPT, commitSubject, implementPrompt, mustFix, planPrompt, publishable, reviewComment, reviewPrompt, thankable, triagePrompt, validationSummary, withoutIssue } from './prompts';
+import { MAX_FEATURES, SYSTEM_PROMPT, commitSubject, implementPrompt, mustFix, planPrompt, publishable, questionComment, reviewComment, reviewPrompt, thankable, triagePrompt, validationSummary, withoutIssue } from './prompts';
 import type { FixCommit, OperatorMessage, PullRequestContext } from './prompts';
 import type { EventInput, TaskPatch, TransitionInput } from './store';
 
@@ -30,6 +30,12 @@ type CheckInput = Omit<Check, 'id' | 'taskId' | 'sha' | 'source'>;
 type CiStatus = Pick<CiCheck, 'name' | 'status' | 'required'>;
 const GITHUB = { kind: 'github', id: 'github' } as const;
 const REVIEW_MARKER = 'review-summary';
+/** the hidden marker of the comment that asks an issue's reporter for what is missing */
+const QUESTION_MARKER = 'question-for-reporter';
+/** how often the reporter of one issue is asked: a third question would be nagging, so the task waits for you instead */
+const MAX_QUESTIONS = 2;
+/** How the reason of a task starts that triage turned down. Such a task is set aside, not blocked: no decision of yours is open. */
+export const TRIAGE_DECLINED = 'Triage: ';
 /** what the marker was before the service stopped naming itself on GitHub: such a comment is still updated in place */
 const OLD_REVIEW_MARKERS = ['craftops-review'];
 const short = (sha: string) => sha.slice(0, 7);
@@ -146,6 +152,27 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   const agentSays = (run: Run, text: string | null | undefined) => {
     if (text?.trim()) store.chat.add({ taskId: run.taskId, role: 'agent', agent: run.role, author: run.provider, text: text.trim(), attachments: [], status: 'delivered', runId: run.id });
   };
+
+  /** What was said on the issue a task works on, where the reporter's answer to a question is found. A feature and a pull request have none here. */
+  const commentsOf = (task: Task, repo: Repo): Promise<DiscussionEntry[]> => (task.kind === 'issue' ? github.getIssueComments(repo, task.number) : Promise.resolve([]));
+  const questionsAsked = (taskId: string) => Number(store.note.get('questions', taskId) ?? 0);
+  /**
+   * The question a run wants to put to the reporter of its issue, when it may be put: the rules allow it, a person
+   * other than this account reported the issue, and they were not asked `MAX_QUESTIONS` times already. Null otherwise.
+   */
+  async function questionFor(task: Task, repo: Repo, policy: Policy, question: string | null): Promise<string | null> {
+    if (!question?.trim() || questionsAsked(task.id) >= MAX_QUESTIONS || !checkPublication(publicationRequest(task, repo, policy, 'ask_reporter', false)).allowed) return null;
+    return thankable(task.author, await github.botLogin()) ? question.trim() : null;
+  }
+  /** Inside a run's final write: the task waits for the reporter of its issue, and the question is recorded to be posted (`askReporter`). `why`: what is missing, in a line. */
+  function waitForReporter(run: Run, question: string, why: string): void {
+    const task = store.mustTask(run.taskId);
+    agentSays(run, `Question for the reporter:\n\n${question}`);
+    store.note.set('question', task.id, question);
+    store.note.set('questions', task.id, String(questionsAsked(task.id) + 1));
+    store.publications.begin(task.id, 'ask_reporter', run.id);
+    store.transition(task.id, 'waiting_reporter', { runId: run.id, reason: `Asked @${task.author} on the issue — ${why}` });
+  }
 
   /** A commit CraftOps did not write (a contributor's PR, or someone's push to the bot branch): looked at, never executed on the host, never changed. */
   const inspecting = (task: Task) => task.kind === 'pr_review' || rt.foreignHead(task);
@@ -332,11 +359,12 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const policy = ctx.policy(repo.id);
     // features count for themselves, so a number only means something among tasks of the same kind
     const siblings = () => store.tasksIn(repo.id).filter((t) => t.kind === task.kind && t.number !== task.number);
-    const item = await itemOf(task, repo);
+    const [item, comments] = await Promise.all([itemOf(task, repo), commentsOf(task, repo)]);
     const { output, result } = await rt.agent(stage, 'triage', {
       cwd: null, readOnly: true, system: SYSTEM_PROMPT.triage(ctx.ruleFiles(repo.id, task.kind)), resumeSession: null,
-      prompt: triagePrompt(item, repo, siblings().filter((t) => canTransition(t.state, 'cancelled')), operatorMessages(task.id)),
+      prompt: triagePrompt(item, repo, siblings().filter((t) => canTransition(t.state, 'cancelled')), operatorMessages(task.id), comments),
     });
+    const question = output.eligible ? null : await questionFor(task, repo, policy, output.askReporter);
 
     rt.complete(run, {}, (current) => {
       const others = siblings();
@@ -360,7 +388,10 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       // turned down only as a duplicate of a task that is itself set aside for this one: it is taken on
       if (!output.eligible && !setAsideForThis) {
         agentSays(run, output.ineligibleReason ?? 'This is not something I can do by myself.');
-        return void store.transition(task.id, 'blocked', { runId: run.id, reason: `Triage: ${firstLine(output.ineligibleReason ?? '') || 'not suitable for automation'}` });
+        const why = firstLine(output.ineligibleReason ?? '');
+        // what only the reporter can supply is asked for; anything else is not work for an agent, and no decision of yours is open
+        if (question) return waitForReporter(run, question, why || 'more information is needed');
+        return void store.transition(task.id, 'set_aside', { runId: run.id, reason: `${TRIAGE_DECLINED}${why || 'not suitable for automation'}` });
       }
       // never create a cycle: two tasks waiting on each other would wait forever
       const dependsOn = others.filter((t) => output.dependsOn.includes(t.number) && !reaches(t, task.id)).map((t) => t.id);
@@ -369,6 +400,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       if (canTransition(current.state, 'triaged')) store.transition(task.id, 'triaged', { runId: run.id, reason: 'Triage complete', data: { classification: output.classification }, patch });
       else store.updateTask(task.id, { ...patch, stateReason: 'Triage complete' });
     }, result);
+    if (question) await askReporter(task.id);
   }
 
   /* ───── roadmap → features ───── */
@@ -480,19 +512,24 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       const withLogs = await Promise.all(failedChecks.map(async (check) => (logged.has(check) ? { ...check, outputTail: await github.getCheckLog(repo, check.url!).then((log) => log && rt.redact(log), () => null) } : check)));
       ({ output, result } = await rt.agent(stage, 'implement', {
         cwd: ws.path, readOnly: false, system: SYSTEM_PROMPT.implement(ctx.workflowMd(), ctx.ruleFiles(repo.id, task.kind), fixing),
-        prompt: implementPrompt({ item, repo, task, findings, failedChecks: withLogs, offLimits: policy.paths.restricted, operator: operatorMessages(task.id, run.id), merged: merged && { base: baseRefOf(task, repo), conflicts: merged.conflicts } }),
+        prompt: implementPrompt({ item, repo, task, findings, failedChecks: withLogs, offLimits: policy.paths.restricted, operator: operatorMessages(task.id, run.id), merged: merged && { base: baseRefOf(task, repo), conflicts: merged.conflicts }, comments: await commentsOf(task, repo) }),
         resumeSession: store.runsOf(task.id).find((r) => r.role === 'implement' && r.sessionRef)?.sessionRef ?? null, readDirs: readDirs(task.id),
       }));
       const question = output.needsHuman;
       if (question) {
         // a pull request that cannot be brought up to date here is merged by a person, like any other we do not merge
         const reason = outdated ? `Not merged by CraftOps: pull request #${task.prNumber} conflicts with ${baseRefOf(task, repo)} and could not be brought up to date (${firstLine(question)}). Merge it yourself.` : `The agent stopped and asks for a human: ${firstLine(question)}`;
-        return void rt.complete(run, {}, () => {
+        // what only the reporter of the issue can supply is asked of them; a pull request that exists already is yours to decide on
+        const ask = fixing || task.prNumber !== null ? null : await questionFor(task, repo, policy, output.askReporter);
+        rt.complete(run, {}, () => {
           say(question);
           // work that cannot go on by itself waits for a human; someone else's pull request goes back to its author
           if (fixing) giveUpFix(task.id, reason, { runId: run.id });
+          else if (ask) waitForReporter(run, ask, firstLine(question));
           else store.transition(task.id, 'blocked', { runId: run.id, reason });
         }, result);
+        if (ask) await askReporter(task.id);
+        return;
       }
       subject = renderTemplate(templateFor(task, policy.publishing.commitFormat), { type: output.commitType, summary: commitSubject(output.summary), issue: issueOf(task) });
       await workspace.commitAll(ws.path, subject);
@@ -711,6 +748,42 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       });
     } catch (error) {
       store.event({ type: 'publication.failed', level: 'warn', repoId: repo.id, taskId, message: `Could not post review feedback: ${errorText(error)}`, data: { operation: 'comment' } });
+    }
+  }
+
+  /**
+   * Posts the question a run left for the reporter of the task's issue, as one comment from this account. Driven by the
+   * recorded intent, so it can be repeated: a comment nobody answered yet is updated in place, never doubled. A question
+   * that may not be put after all leaves the task blocked, with the question in its chat.
+   */
+  async function askReporter(taskId: string): Promise<void> {
+    const task = store.task(taskId);
+    const intent = store.publications.pending('ask_reporter').find((pending) => pending.taskId === taskId);
+    // while automation is paused nothing is published: the intent stays recorded and is posted on resume
+    if (!task || !intent || ctx.paused()) return;
+    const drop = () => store.publications.drop(taskId, 'ask_reporter', intent.headSha);
+    const question = store.note.get('question', taskId);
+    // retried, closed or cancelled since: nobody waits for the answer any more
+    if (task.state !== 'waiting_reporter' || question === null) return void drop();
+    const repo = repoOf(task);
+    const refuse = (why: string, reasons: string[] = []) =>
+      store.write(() => {
+        drop();
+        store.event({ type: 'publication.denied', level: 'warn', repoId: repo.id, taskId, message: `The reporter of ${taskRef(task)} was not asked: ${why}`, data: { operation: 'ask_reporter', reasons } });
+        store.transition(taskId, 'blocked', { reason: `The reporter was not asked: ${why} The question is in the chat.` });
+      });
+    // gate on the state as it is now, immediately before the call
+    const gate = checkPublication(publicationRequest(task, repo, ctx.policy(repo.id), 'ask_reporter', false));
+    if (!gate.allowed) return void refuse(gate.reasons.join(' '), gate.reasons);
+    try {
+      const { url } = await github.upsertComment(repo, task.number, { marker: QUESTION_MARKER, body: questionComment(question, thankable(task.author, await github.botLogin())) });
+      store.write(() => {
+        store.publications.done(taskId, 'ask_reporter', intent.headSha, null);
+        store.event({ type: 'publication.question', repoId: repo.id, taskId, message: `Asked @${task.author} on ${taskRef(task)} for what is missing`, data: { url } });
+      });
+    } catch (error) {
+      // a refusal will not go away by itself; anything else is tried again at the next pass
+      if (refusedByGitHub(error)) refuse(`GitHub refused (${errorText(error)}).`);
     }
   }
 
@@ -1103,5 +1176,5 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   }
 
   const stages: Record<AgentRole, (stage: StageContext) => Promise<void>> = { triage, implement, validate, review, plan };
-  return { stages, conclude, reviewDone, settleCi, skipCi, postReviewComment, markReady, autoMerge, checkConflict, resolveFailedCi, deleteMergedBranch };
+  return { stages, conclude, reviewDone, settleCi, skipCi, postReviewComment, markReady, autoMerge, checkConflict, resolveFailedCi, deleteMergedBranch, askReporter };
 }

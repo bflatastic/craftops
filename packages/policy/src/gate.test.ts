@@ -218,6 +218,17 @@ describe('checkPublication: deleting the branch of a merged pull request', () =>
   });
 });
 
+describe('checkPublication: asking the reporter of an issue', () => {
+  const ask = (over: Partial<PublicationRequest> = {}) => request({ operation: 'ask_reporter', policy: Policy.parse({ publishing: { askReporters: true } }), branch: null, ...over });
+  it('allows it for an issue when the rule is on, whatever the state of its work', () => expect(checkPublication(ask())).toEqual({ allowed: true, reasons: [] }));
+  it('denies it when the rule is off, which it is unless someone turns it on', () => expectDenied(ask({ policy: Policy.parse({}) }), /publishing\.askReporters/));
+  it('denies it for a pull request: its author is told in the review', () => expectDenied(ask({ task: prReview() }), /Only an issue/));
+  it('denies it in a disabled or read-only repository', () => {
+    expectDenied(ask({ repo: repo({ enabled: false }) }), /disabled/);
+    expectDenied(ask({ repo: repo({ mode: 'read_only' }) }), /read-only/);
+  });
+});
+
 describe('checkPublication: fail closed', () => {
   it('denies every operation it does not know', () => {
     for (const operation of ['force_push', 'approve', undefined]) {

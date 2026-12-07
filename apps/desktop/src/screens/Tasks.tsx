@@ -158,7 +158,8 @@ function SavedViews({ current, onRestore }: { current: string; onRestore: (searc
   );
 }
 
-/** The filters that are not `done`: "Show done" is a view choice and survives Clear. */
+/** The filters that are not `done`: showing what is done or set aside is a view choice and survives Clear. */
+const SHOW_SHELVED = 'Show done and set aside';
 const clearFilters = (view: TaskView): TaskView => ({ ...DEFAULT_VIEW, view: view.view, done: view.done, sort: view.sort, dir: view.dir });
 
 function Toolbar({ view, search, setView, restore, shown, total, doneHidden }: { view: TaskView; search: string; setView: (patch: Partial<TaskView>) => void; restore: (search: string) => void; shown: number; total: number; doneHidden: number }) {
@@ -189,7 +190,7 @@ function Toolbar({ view, search, setView, restore, shown, total, doneHidden }: {
           </Popover>
         </div>
         {/* the count says how much finished work the list leaves out */}
-        <Checkbox label={doneHidden ? `Show done (${doneHidden})` : 'Show done'} checked={view.done} onChange={(done) => setView({ done })} />
+        <Checkbox label={doneHidden ? `${SHOW_SHELVED} (${doneHidden})` : SHOW_SHELVED} checked={view.done} onChange={(done) => setView({ done })} />
         {filtered && (
           <Button variant="ghost" icon={<X size={14} aria-hidden />} onClick={() => setView(clearFilters(view))}>
             Clear
@@ -349,8 +350,8 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
                 <EmptyState title="No tasks yet. Tasks appear when an enabled repository has eligible issues or pull requests." action={<Button onClick={() => navigate('/repositories')}>Go to Repositories</Button>} />
               ) : (
                 <EmptyState
-                  title={doneHidden ? `No open tasks match these filters. ${doneHidden} finished ${doneHidden === 1 ? 'task does' : 'tasks do'}.` : 'No tasks match these filters.'}
-                  action={doneHidden ? <Button onClick={() => setView({ done: true })}>Show done</Button> : <Button onClick={() => setView(clearFilters(view))}>Clear filters</Button>}
+                  title={doneHidden ? `No open tasks match these filters. ${doneHidden} that ${doneHidden === 1 ? 'is done or set aside does' : 'are done or set aside do'}.` : 'No tasks match these filters.'}
+                  action={doneHidden ? <Button onClick={() => setView({ done: true })}>{SHOW_SHELVED}</Button> : <Button onClick={() => setView(clearFilters(view))}>Clear filters</Button>}
                 />
               )
             ) : (

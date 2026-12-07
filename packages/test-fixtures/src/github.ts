@@ -144,6 +144,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
     getPullRequestDiff: async (repo, number) =>
       state(repo).diffs.get(number) ?? `diff --git a/src/pr-${number}.ts b/src/pr-${number}.ts\n--- a/src/pr-${number}.ts\n+++ b/src/pr-${number}.ts\n@@ -1 +1,2 @@\n export {};\n+// change at ${get(repo, number).pr?.headSha}\n`,
     getPullRequestDiscussion: async (repo, number) => structuredClone(state(repo).discussions.get(number) ?? []),
+    getIssueComments: async (repo, number) => structuredClone(state(repo).discussions.get(number) ?? []).filter((said) => said.kind === 'comment'),
     repliedBefore: async (_repo, login) => repliedTo.has(login),
     isBranchProtected: async (repo, branch) => branch === state(repo).defaultBranch || state(repo).protectedBranches.has(branch),
     gitAccess: async (repo) => ({ url: state(repo).gitUrl, authHeader: null }),

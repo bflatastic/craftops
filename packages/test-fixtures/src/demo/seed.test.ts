@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACTIVE_STATES, AI_ROLES, ActivityEvent, Check, DEFAULT_POLICY, Finding, Repo, Run, TASK_STATES, Task, ZERO_USAGE, addUsage, awaitsStart, canTransition, isActive, isTerminal } from '@craftops/contracts';
+import { ACTIVE_STATES, AI_ROLES, ActivityEvent, Check, DEFAULT_POLICY, Finding, Repo, Run, TASK_STATES, Task, ZERO_USAGE, addUsage, awaitsStart, canTransition, isActive, isParked, isTerminal } from '@craftops/contracts';
 import type { ChangedFile, TaskState } from '@craftops/contracts';
 import { buildDemoSeed } from './seed';
 import type { DemoWorkItem } from './types';
@@ -92,8 +92,8 @@ describe('buildDemoSeed', () => {
   it('shows every situation the board can be in', () => {
     const count = Object.fromEntries(TASK_STATES.map((s) => [s, inState(s).length]));
     expect(tasks.length).toBeGreaterThanOrEqual(22);
-    expect(tasks.length).toBeLessThanOrEqual(31);
-    expect(count).toMatchObject({ discovered: 4, implementing: 1, reviewing: 1, revising: 1, waiting_ci: 1, ready_for_merge: 3, changes_requested: 1, waiting_scope_lock: 1, waiting_dependency: 1, rate_limited: 1, blocked: 3, failed: 1, paused: 1, completed: 4, superseded: 1, closed: 1, cancelled: 1 });
+    expect(tasks.length).toBeLessThanOrEqual(32);
+    expect(count).toMatchObject({ discovered: 4, implementing: 1, reviewing: 1, revising: 1, waiting_ci: 1, ready_for_merge: 3, changes_requested: 1, waiting_scope_lock: 1, waiting_dependency: 1, rate_limited: 1, blocked: 2, waiting_reporter: 1, set_aside: 1, failed: 1, paused: 1, completed: 4, superseded: 1, closed: 1, cancelled: 1 });
     expect(new Set(inState('queued').map((t) => t.priority)).size).toBeGreaterThanOrEqual(3);
     // one repository works by itself; in the other the found work waits to be picked, issues and a pull request alike
     const waiting = tasks.filter((t) => awaitsStart(t, repos.find((r) => r.id === t.repoId)));
@@ -101,13 +101,15 @@ describe('buildDemoSeed', () => {
     expect(new Set(tasks.map((t) => t.kind))).toEqual(new Set(['issue', 'pr_review']));
 
     // waiting, blocked, failed and paused tasks always say why, in plain language
-    const needsReason: TaskState[] = ['queued', 'waiting_ci', 'waiting_scope_lock', 'waiting_dependency', 'rate_limited', 'blocked', 'failed', 'paused', 'changes_requested', 'ready_for_merge', 'revising'];
+    const needsReason: TaskState[] = ['queued', 'waiting_ci', 'waiting_scope_lock', 'waiting_dependency', 'rate_limited', 'blocked', 'waiting_reporter', 'set_aside', 'failed', 'paused', 'changes_requested', 'ready_for_merge', 'revising'];
     for (const t of tasks.filter((t) => needsReason.includes(t.state))) expect(t.stateReason, t.id).toMatch(/\w{3,} \w+/);
     expect(inState('blocked').map((t) => t.stateReason).sort()).toEqual([
       expect.stringMatching(/restricted path \.github\/workflows\/.+needs human review/),
       expect.stringMatching(/^Revision limit reached.+after 2 revisions/),
-      expect.stringMatching(/asks for a human/),
     ]);
+    // what only the reporter can answer waits for them, and what is no work for an agent is set aside: neither asks for the user
+    expect(inState('waiting_reporter')[0]!.stateReason).toMatch(/^Asked @mossfield on the issue/);
+    expect(inState('set_aside')[0]).toMatchObject({ stateReason: expect.stringMatching(/^Triage: /), scope: [] });
     expect(inState('blocked').find((t) => t.stateReason?.startsWith('Revision limit'))?.revision).toBe(2);
     expect(inState('failed')[0]).toMatchObject({ attempts: DEFAULT_POLICY.retries.maxAttempts, stateReason: expect.stringContaining('Gave up after 3 attempts') });
     expect(inState('paused')[0]).toMatchObject({ pausedFrom: 'queued' });
@@ -184,7 +186,7 @@ describe('buildDemoSeed', () => {
       expect(t.scope.length > 0, `${t.id}: scope`).toBe(path.includes('triaged'));
       expect(t.branch?.startsWith('agent/') ?? false, `${t.id}: branch`).toBe(path.includes('implementing'));
       // claimed at planning; released when the task leaves the pipeline (same rule as the store)
-      const claimed = path.reduce((held, state) => state === 'planning' || (held && !(isTerminal(state) || state === 'blocked' || state === 'failed')), false);
+      const claimed = path.reduce((held, state) => state === 'planning' || (held && !(isTerminal(state) || isParked(state))), false);
       expect(locks.filter((l) => l.taskId === t.id), t.id).toEqual(claimed ? [{ taskId: t.id, repoId: t.repoId, paths: t.scope }] : []);
     }
     expect(locks.length).toBeGreaterThanOrEqual(5);

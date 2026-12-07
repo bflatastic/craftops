@@ -44,7 +44,7 @@ export function usageReport(store: Store, policy: Policy, now: number, days: num
     .sql(
       `SELECT SUM(state IN ('ready_for_merge', 'completed')) AS reviewed, COUNT(*) AS settled, SUM(revision > 0) AS revised,
          SUM(CASE WHEN state IN ('ready_for_merge', 'completed') THEN json_extract(usage, '$.costUsd') ELSE 0 END) AS reviewedCost
-       FROM tasks WHERE updated_at >= ? AND state IN ('ready_for_merge', 'completed', 'changes_requested', 'blocked', 'failed')`,
+       FROM tasks WHERE updated_at >= ? AND state IN ('ready_for_merge', 'completed', 'changes_requested', 'blocked', 'set_aside', 'failed')`,
     )
     .get(since) as { reviewed: number | null; settled: number; revised: number | null; reviewedCost: number | null };
   const reviewed = outcomes.reviewed ?? 0;

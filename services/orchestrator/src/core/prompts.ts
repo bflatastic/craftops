@@ -25,6 +25,11 @@ const UNNAMED_RULE = 'Never name this service or its tooling in anything you wri
 
 const ANSWER_RULE = 'Finish with a single JSON object that matches the required output schema, and nothing else.';
 
+/** How an agent writes the comment that asks an issue's reporter for what is missing. */
+const ASK_FORMAT =
+  'It is the comment that asks them, as it will be posted on the issue: one or two plain, friendly sentences, then the specific questions as a numbered list, at most five, each answerable without reading the code. ' +
+  'Do not address them by name (the comment is addressed to them when it is posted), and do not ask what the issue or its comments already answer.';
+
 /** Written by an admin in Rules, so trusted and not delimited as data. `use` says what this role does with them. */
 function repoRules(files: RuleFile[], use: string): string[] {
   const written = files.filter((file) => file.text.trim());
@@ -44,6 +49,9 @@ export const SYSTEM_PROMPT = {
         'Only questions, discussions, requests with no concrete change in them, and anything touching credentials or deployment are not eligible: say why in one plain sentence.',
       'Estimate complexity, list the repository path prefixes the change will most likely touch (use ["*"] only for genuinely cross-cutting work), ' +
         'name a tracked issue it duplicates if there is one, and list tracked issues that must be finished first.',
+      '`askReporter` is for an issue that is not eligible only because it lacks something its reporter can supply: the steps that lead to the problem, the version or platform, what they expected, a log or a screenshot. ' +
+        ASK_FORMAT +
+        ' In every other case it is null: a discussion, a wish with no concrete change in it, or a problem that lies somewhere else is not solved by asking.',
       UNNAMED_RULE,
       DATA_RULE,
       ANSWER_RULE,
@@ -66,6 +74,9 @@ export const SYSTEM_PROMPT = {
       'The request may carry messages from the operator, the person who runs this service. Read files they attached with the Read tool, at the paths given. ' +
         'When there are new messages, `reply` is your answer to them, in plain language and a few sentences: what you did, or the answer to their question. A message that only asks something is answered without changing code. Without new messages `reply` is null.',
       'Set `needsHuman` only when you cannot responsibly continue: the request has no sensible reading at all, or doing it would need credentials, a deployment, deleting data or weakening a security control. Otherwise leave it null and finish the work.',
+      'When you stop on an issue because it lacks something only its reporter can supply (you could not reproduce the problem after really trying, or cannot tell which of several behaviours they mean), also set `askReporter`, after saying in `needsHuman` what you tried. ' +
+        ASK_FORMAT +
+        ' Otherwise it is null.',
       UNNAMED_RULE,
       DATA_RULE,
       ANSWER_RULE,
@@ -135,6 +146,9 @@ const header = (item: Pick<WorkItem, 'kind' | 'number'>, repo: Repo) => `${HEADE
 const describe = (item: WorkItem, repo: Repo) =>
   [header(item, repo), untrusted('TITLE', item.title), untrusted('BODY', item.body || '(empty)'), `Labels: ${item.labels.length ? untrusted('LABELS', item.labels.join(', ')) : 'none'}`].join('\n');
 
+/** What was said on an issue since it was opened: the answer to a question often holds what the body lacks. */
+const commentsSection = (comments: DiscussionEntry[]): string[] => (comments.length ? ['Comments on the issue, oldest first:', untrusted('COMMENTS', discussionText(comments))] : []);
+
 const checkLines = (checks: Check[]) =>
   checks.length ? checks.map((c) => `- ${c.name} [${c.source}${c.required ? ', required' : ''}]: ${c.status}`).join('\n') : '- no checks were recorded for this commit';
 
@@ -160,9 +174,10 @@ function operatorSection(messages: OperatorMessage[]): string[] {
   ];
 }
 
-export function triagePrompt(item: WorkItem, repo: Repo, tracked: Array<Pick<Task, 'number' | 'title'>>, operator: OperatorMessage[] = []): string {
+export function triagePrompt(item: WorkItem, repo: Repo, tracked: Array<Pick<Task, 'number' | 'title'>>, operator: OperatorMessage[] = [], comments: DiscussionEntry[] = []): string {
   return [
     describe(item, repo),
+    ...commentsSection(comments),
     ...operatorSection(operator),
     'Other tracked issues in this repository (candidates for `duplicateOf` and `dependsOn`):',
     untrusted('TRACKED ISSUES', tracked.map((t) => `#${t.number} ${t.title}`).join('\n') || '(none)'),
@@ -196,9 +211,9 @@ export const withoutIssue = (template: string): string =>
  * `merged`: the base branch was merged into the checkout because the pull request conflicted with it, and these files were left with conflict markers.
  * `offLimits`: the restricted paths of the rules, which a fix on someone's pull request may not change even where the pull request itself does.
  */
-export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task; findings: Finding[]; failedChecks: Check[]; operator?: OperatorMessage[]; merged?: { base: string; conflicts: string[] } | null; offLimits?: string[] }): string {
-  const { item, repo, task, findings, failedChecks, operator = [], merged = null, offLimits = [] } = input;
-  const parts = [describe(item, repo), 'Scope reserved for this task:', untrusted('SCOPE', task.scope.join('\n') || '(not set)')];
+export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task; findings: Finding[]; failedChecks: Check[]; operator?: OperatorMessage[]; merged?: { base: string; conflicts: string[] } | null; offLimits?: string[]; comments?: DiscussionEntry[] }): string {
+  const { item, repo, task, findings, failedChecks, operator = [], merged = null, offLimits = [], comments = [] } = input;
+  const parts = [describe(item, repo), ...commentsSection(comments), 'Scope reserved for this task:', untrusted('SCOPE', task.scope.join('\n') || '(not set)')];
   if (task.plan) parts.push('Triage notes:', untrusted('TRIAGE', task.plan));
   parts.push(...operatorSection(operator));
   const also = operator.some((m) => m.fresh) ? ', do what the new operator messages ask,' : '';
@@ -323,6 +338,8 @@ const neutral = (text: string, max: number): string =>
   (text.length > max ? `${text.slice(0, max)}…` : text).replace(CLOSING_KEYWORD, '').replace(/(^|[^\w`])@(?=\w)/g, '$1@‍');
 /** Model-written text on its way into a GitHub comment or PR body: also no HTML, so it cannot forge the hidden marker of the review comment. */
 export const publishable = (text: string, max: number): string => neutral(text, max).replaceAll('<', '&lt;');
+/** The comment that asks an issue's reporter for what is missing: model-written, so made publishable. `reporter` (see `thankable`) is the one name that notifies. */
+export const questionComment = (text: string, reporter: string | null): string => `${reporter ? `@${reporter} ` : ''}${publishable(text.trim(), 3000)}`;
 /** Model-written commit subject: one line, which git cannot read as an option. */
 export const commitSubject = (text: string): string => {
   const line = (text.split(/\r?\n/, 1)[0] ?? '').replace(/^[\s-]+/, '');

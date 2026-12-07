@@ -154,6 +154,12 @@ export const Policy = z.object({
           'Fix someone else’s pull request itself: what its review says must change, and a CI check that fails on a commit the review approved. The fix is reviewed like any change, then pushed as new commits on top of theirs, never as a force push. Only works with validation.runContributorCode set to "host", because building and checking the fix runs the pull request’s code on this computer. Off = the author is told what to change, and which check failed. A pull request the review approved that only conflicts with its base branch is brought up to date either way, the same way and under the same condition. So is a pull request you opened yourself, when CraftOps is signed in to GitHub as you: it is fixed either way, because there is no other author to ask.',
         ),
       postReviewComments: z.boolean().default(false).describe('Post review feedback on contributor PRs as a single comment. Off = feedback stays in CraftOps.'),
+      askReporters: z
+        .boolean()
+        .default(false)
+        .describe(
+          'When an issue cannot be worked on without something only its reporter knows (steps to reproduce, the version, what they expected), ask them in one comment on the issue, at most twice per issue. The task waits for the reporter and continues when someone answers there. Off = such a task is blocked, or set aside, with the open questions.',
+        ),
       firstContactNote: z.string().default('').describe('A line added to the posted review of a pull request whose author you have never replied to before, for example an invitation to your community chat. Empty = nothing is added.'),
     })
     .prefault({}),

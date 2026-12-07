@@ -3,7 +3,7 @@ import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { backup as sqliteBackup } from 'node:sqlite';
-import { RuleFile, ZERO_USAGE, awaitsStart, canRetry, canTransition, chatFilesProblem, isTerminal, ownWork, repoSlug, resumeTarget, ruleFilesProblem, taskRef } from '@craftops/contracts';
+import { PARKED_STATES, RuleFile, ZERO_USAGE, awaitsStart, canRetry, canTransition, chatFilesProblem, isTerminal, ownWork, repoSlug, resumeTarget, ruleFilesProblem, taskRef } from '@craftops/contracts';
 import type { ActionResult, Actor, Change, Policy, PolicyDocument, PolicyIssue, PolicyUpdate, Repo, SendMessageBody, ServerStatus, SetupItem, Task, TaskAction, TaskState } from '@craftops/contracts';
 import { DEFAULT_POLICY_YAML, DEFAULT_RULE_FILES, DEFAULT_WORKFLOW_MD, RULE_FILES_VERSION, resolvePolicy, upgradeRuleFiles, upgradeWorkflowMd } from '@craftops/policy';
 import { heldAlone, scopesOverlap } from '@craftops/scheduler';
@@ -12,7 +12,7 @@ import type { DemoSeed } from '@craftops/test-fixtures';
 import { migrate, openDb } from '../db';
 import { attachmentDir, attachmentPath } from './chat';
 import { createEngine, errorText } from './engine';
-import { mergedEarly } from './pipeline';
+import { TRIAGE_DECLINED, mergedEarly } from './pipeline';
 import type { Ctx } from './engine';
 import { MIGRATIONS } from './migrations';
 import { INELIGIBLE, createReconciler } from './reconcile';
@@ -41,7 +41,7 @@ const SNAPSHOT_EVENTS = 100;
 const TIMELINE_EVENTS = 500;
 const words = (state: string) => state.replaceAll('_', ' ');
 /** States in which a task rests, or works without its implementer: a new operator message sends it back to the implementer. */
-const CHAT_RESTARTS: readonly TaskState[] = ['validating', 'reviewing', 'waiting_ci', 'ready_for_merge', 'blocked', 'failed'];
+const CHAT_RESTARTS: readonly TaskState[] = ['validating', 'reviewing', 'waiting_ci', 'ready_for_merge', ...PARKED_STATES];
 
 export function createCore(opts: CoreOptions): Core {
   const now = opts.now ?? Date.now;
@@ -157,6 +157,10 @@ export function createCore(opts: CoreOptions): Core {
       }
       store.meta.set(OWN_PRS_RELEASED, '1');
     }
+    // From before issues that are no work for an agent had a state of their own: what triage turned down leaves Blocked.
+    for (const task of store.tasks()) {
+      if (task.state === 'blocked' && task.stateReason?.startsWith(TRIAGE_DECLINED)) store.transition(task.id, 'set_aside', { reason: task.stateReason });
+    }
     if (store.meta.get('paused') === null) store.meta.set('paused', opts.startPaused ? '1' : '0');
   });
   if (opts.mode === 'demo' && !store.repos().length && !store.taskCount()) loadDemoSeed(opts.ports.demoSeed ?? buildDemoSeed(now()));
@@ -217,7 +221,7 @@ export function createCore(opts: CoreOptions): Core {
         store.transition(task.id, 'cancelled', { actor, reason: `Cancelled by ${actor.id}` });
         return null;
       case 'retry':
-        if (!canRetry(task)) return `Only failed or blocked tasks can be retried; this task is ${words(task.state)}`;
+        if (!canRetry(task)) return `Only a task that stopped can be retried; this task is ${words(task.state)}`;
         // parked by reconciliation, which also releases it: a retry must not put ineligible work back in the queue
         if (task.stateReason?.startsWith(INELIGIBLE)) return `${task.stateReason}. It continues by itself once that changes.`;
         // a fresh attempt budget and no leftover backoff, or the scheduler would park it again at once.

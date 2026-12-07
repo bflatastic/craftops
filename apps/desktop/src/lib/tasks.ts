@@ -1,5 +1,5 @@
 import { ATTENTION_STATES, awaitsStart, canRetry, canTransition, isActive, isTerminal, openedAtOf, TASK_STATES, TaskKind, taskRef, type ActionResult, type AgentRole, type Repo, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
-import { STATE_GROUPS, STATE_META, type StateMeta } from '@craftops/design-tokens';
+import { isShelved, STATE_GROUPS, STATE_META, type StateMeta } from '@craftops/design-tokens';
 import { wordMatcher } from './fuzzy';
 
 export const ROLE_LABEL: Record<AgentRole, string> = { triage: 'Triage', implement: 'Implement', review: 'Review', validate: 'Validate', plan: 'Roadmap' };
@@ -90,8 +90,8 @@ export function filterTasks(tasks: readonly Task[], view: TaskView, repoNames: R
   return tasks.filter((t) => {
     if (view.repo && t.repoId !== view.repo) return false;
     if (view.status === NEEDS_YOU ? !needsYou(t) : view.status === NOT_STARTED ? !waitsForStart(t, repos) : group ? groupOf(t.state) !== group : view.status && t.state !== view.status) return false;
-    // finished work is listed on request only: the toggle, or a status filter that names it
-    if (!view.done && !view.status && groupOf(t.state) === 'done') return false;
+    // finished work, and what was set aside, is listed on request only: the toggle, or a status filter that names it
+    if (!view.done && !view.status && isShelved(t.state)) return false;
     if (view.kind && t.kind !== view.kind) return false;
     if (view.priority && t.priority !== Number(view.priority)) return false;
     if (view.blocker && !hasBlocker(t)) return false;
@@ -122,7 +122,8 @@ export function sortTasks(tasks: readonly Task[], sort: SortKey, dir: TaskView['
 /** Work that is lined up to run, in the order the scheduler considers it: priority, then age. What still waits to be started is not lined up. */
 export const upcomingTasks = (tasks: readonly Task[], repos: RepoLookup = NO_REPOS) =>
   sortTasks(
-    tasks.filter((t) => (groupOf(t.state) === 'backlog' || (groupOf(t.state) === 'waiting' && t.state !== 'paused')) && !waitsForStart(t, repos)),
+    // a task that waits for its reporter is not lined up either: nobody knows when the answer comes
+    tasks.filter((t) => (groupOf(t.state) === 'backlog' || (groupOf(t.state) === 'waiting' && t.state !== 'paused' && t.state !== 'waiting_reporter')) && !waitsForStart(t, repos)),
     'priority',
     'asc',
   );

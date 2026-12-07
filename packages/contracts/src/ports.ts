@@ -97,6 +97,8 @@ export interface GitHubPort {
   getPullRequestDiff(repo: RepoRef, number: number): Promise<string>;
   /** everything said on a pull request so far, oldest first */
   getPullRequestDiscussion(repo: RepoRef, number: number): Promise<DiscussionEntry[]>;
+  /** the comments on an issue, oldest first */
+  getIssueComments(repo: RepoRef, number: number): Promise<DiscussionEntry[]>;
   /** true when the account already commented on another issue or pull request of this owner that involves `login`; `except` is the pull request being answered now */
   repliedBefore(repo: RepoRef, login: string, except: number): Promise<boolean>;
   isBranchProtected(repo: RepoRef, branch: string): Promise<boolean>;
@@ -132,6 +134,8 @@ export interface GitHubPort {
 export const TriageOutput = z.object({
   eligible: z.boolean(),
   ineligibleReason: z.string().nullable(),
+  /** set with `ineligibleReason` when only the reporter can supply what is missing: the comment that asks them, as it is posted on the issue */
+  askReporter: z.string().nullable(),
   classification: z.enum(['bug', 'feature', 'chore', 'docs', 'question', 'other']),
   complexity: z.enum(['small', 'medium', 'large']),
   /** path prefixes the change is likely to touch; ["*"] for cross-cutting work */
@@ -149,6 +153,8 @@ export const ImplementOutput = z.object({
   testsChanged: z.boolean(),
   /** set when the agent stopped because the task is ambiguous, out of scope or unsafe; the task is parked */
   needsHuman: z.string().nullable(),
+  /** set with `needsHuman` when only the issue's reporter can supply what is missing: the comment that asks them, as it is posted on the issue */
+  askReporter: z.string().nullable(),
   /** the answer to new operator messages, shown in the task's chat; null when there were none */
   reply: z.string().nullable(),
 });
@@ -370,7 +376,7 @@ export type PolicyParseResult = { ok: true; policy: Policy } | { ok: false; issu
 export interface PublicationRequest {
   repo: Repo;
   policy: Policy;
-  operation: 'push_branch' | 'create_draft_pr' | 'comment' | 'merge' | 'delete_branch';
+  operation: 'push_branch' | 'create_draft_pr' | 'comment' | 'merge' | 'delete_branch' | 'ask_reporter';
   branch: string | null;
   base: string | null;
   /** true when GitHub reports the target branch as protected */

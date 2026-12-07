@@ -9,6 +9,7 @@ import {
   CircleCheck,
   CircleDashed,
   CircleDot,
+  CircleMinus,
   CircleX,
   Clock,
   CopyMinus,
@@ -20,6 +21,7 @@ import {
   Loader,
   Lock,
   type LucideIcon,
+  MessageCircleQuestion,
   MessageSquareWarning,
   OctagonAlert,
   Pause,
@@ -198,6 +200,8 @@ const STATE_ICONS: Record<StateIconName, LucideIcon> = {
   ban: Ban,
   'copy-minus': CopyMinus,
   archive: Archive,
+  'message-circle-question': MessageCircleQuestion,
+  'circle-minus': CircleMinus,
 };
 
 export const StateIcon = memo(function StateIcon({ state, size = 14 }: { state: TaskState; size?: number }) {
