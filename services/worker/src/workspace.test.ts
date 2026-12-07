@@ -308,6 +308,11 @@ describe('workspace manager', { timeout: 90_000 }, () => {
     expect(sh(ws.path, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('HEAD');
     expect((await manager.diff(ws.path, ws.baseSha)).files).toEqual([{ path: 'pr.txt', status: 'added', additions: 1, deletions: 0 }]);
     expect(await prepare('pr-7', { checkoutSha: second })).toMatchObject({ path: ws.path, baseSha: initSha, headSha: second });
+    // measured from their commit, a commit made on top shows only what it changed itself
+    writeFileSync(join(ws.path, 'fix.txt'), 'ours\n');
+    await manager.commitAll(ws.path, 'fix: ours');
+    expect((await manager.diff(ws.path, second)).files.map((file) => file.path)).toEqual(['fix.txt']);
+    expect((await manager.diff(ws.path, ws.baseSha)).files.map((file) => file.path).sort()).toEqual(['fix.txt', 'pr.txt']);
   });
 
   it('never stores the auth header and accepts file:// URLs', async () => {

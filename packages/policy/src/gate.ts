@@ -77,6 +77,12 @@ export function checkPublication(req: PublicationRequest): GateResult {
       need(reviewed, STALE_REVIEW);
       need(task.reviewVerdict === 'approve', 'The review has not approved this change.');
     }
+  } else if (operation === 'delete_branch') {
+    // only ever asked for the branch of a pull request GitHub shows as merged
+    need(policy.publishing.deleteMergedBranches, 'Deleting merged branches is turned off in the rules (publishing.deleteMergedBranches).');
+    need(branch !== null, 'There is no branch to delete.');
+    need(branch === null || (!isProtectedBranch(branch, repo, policy) && req.branchProtected === false), `Branch "${branch}" is ${branch === repo.defaultBranch ? 'the default branch' : 'protected'}: CraftOps never deletes a protected branch.`);
+    need(req.theirBranch?.fork !== true, 'The branch lives in a fork, which is its owner’s to delete.');
   } else {
     reasons.push(`"${String(operation)}" is not something CraftOps publishes.`);
   }

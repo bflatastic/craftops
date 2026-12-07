@@ -401,6 +401,32 @@ describe('publication', () => {
     expect(changing[1]!.body).toEqual({ sha: SHA, merge_method: 'merge', commit_title: 'Merge pull request #9 from ada/fix-rulers' });
   });
 
+  it('deletes a branch only while it is at the given commit and no open pull request needs it', async () => {
+    // octokit sends the slash of a ref encoded
+    const REF = `${R}/git/ref/heads%2Ffix-rulers`;
+    const DELETE = `DELETE ${R}/git/refs/heads%2Ffix-rulers`;
+    const at = (sha: string): Routes => ({ [`GET ${REF}`]: { body: { ref: 'refs/heads/fix-rulers', object: { sha } } }, [DELETE]: { body: {} } });
+    const pulls = (open: (url: URL) => boolean): Routes => ({ [`GET ${R}/pulls`]: ({ url }) => ({ body: open(url) ? [{ number: 12 }] : [] }) });
+
+    const clean = setup({ ...at(SHA), ...pulls(() => false) });
+    expect(await clean.github.deleteBranch(repo, 'fix-rulers', SHA)).toBe(true);
+    expect(clean.count(DELETE)).toBe(1);
+    // both ways an open pull request can need it were asked about
+    expect(clean.calls.filter((call) => call.route === `GET ${R}/pulls`).map((call) => [call.url.searchParams.get('state'), call.url.searchParams.get('base'), call.url.searchParams.get('head')])).toEqual([['open', 'fix-rulers', null], ['open', null, 'acme:fix-rulers']]);
+
+    const cases: Array<[string, Routes]> = [
+      ['someone pushed to it since', { ...at('f'.repeat(40)), ...pulls(() => false) }],
+      ['it is gone already', pulls(() => false)],
+      ['an open pull request builds on it', { ...at(SHA), ...pulls((url) => url.searchParams.get('base') === 'fix-rulers') }],
+      ['an open pull request comes from it', { ...at(SHA), ...pulls((url) => url.searchParams.get('head') === 'acme:fix-rulers') }],
+    ];
+    for (const [why, routes] of cases) {
+      const { github, count } = setup(routes);
+      expect(await github.deleteBranch(repo, 'fix-rulers', SHA), why).toBe(false);
+      expect(count(DELETE), why).toBe(0);
+    }
+  });
+
   it('takes a draft out of draft, and leaves a pull request that is already ready alone', async () => {
     for (const draft of [true, false]) {
       const { github, calls } = setup({

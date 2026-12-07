@@ -342,6 +342,22 @@ function createPort(identity: Identity): GitHubPort {
       return { number: data.number, url: data.html_url };
     },
 
+    async deleteBranch(repo, branch, sha) {
+      const { gh, at } = await on(repo);
+      const ref = `heads/${branch}`;
+      const tip = await gh.rest.git.getRef({ ...at, ref }).then((response) => response.data.object.sha, onStatus({ 404: null }));
+      // gone already, or someone pushed to it since: those commits are in no pull request
+      if (tip !== sha) return false;
+      // deleting the base of an open pull request would close it, and an open one from this branch still needs it
+      const [onto, from] = await Promise.all([
+        gh.rest.pulls.list({ ...at, state: 'open', base: branch, per_page: 1 }),
+        gh.rest.pulls.list({ ...at, state: 'open', head: `${at.owner}:${branch}`, per_page: 1 }),
+      ]);
+      if (onto.data.length || from.data.length) return false;
+      await gh.rest.git.deleteRef({ ...at, ref, ...SEND_ONCE });
+      return true;
+    },
+
     async upsertComment(repo, number, input) {
       const { gh, at } = await on(repo);
       const tag = `<!-- ${input.marker} -->`;

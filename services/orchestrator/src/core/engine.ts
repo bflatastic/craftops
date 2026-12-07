@@ -598,6 +598,7 @@ export function createEngine(ctx: Ctx) {
     autoMerge: pipeline.autoMerge,
     checkConflict: pipeline.checkConflict,
     resolveFailedCi: pipeline.resolveFailedCi,
+    deleteMergedBranch: pipeline.deleteMergedBranch,
     /** Posts review comments whose intent was recorded before the process ended. */
     replay(): void {
       for (const pending of store.publications.pending('comment')) track(pipeline.postReviewComment(pending.taskId));

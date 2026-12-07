@@ -75,7 +75,7 @@ export const Policy = z.object({
     .prefault({}),
   paths: z
     .object({
-      restricted: z.array(z.string()).default(['.github/', '**/*.pem', '**/.env*', 'infra/secrets/']).describe('A change touching these paths is parked for a human instead of published.'),
+      restricted: z.array(z.string()).default(['.github/', '**/*.pem', '**/.env*', 'infra/secrets/']).describe('A change touching these paths is parked for a human instead of published. A pull request that changes one itself can still be fixed by commits that change none, and is never merged by CraftOps.'),
       coarseLock: z.array(z.string()).default(['package.json', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'Cargo.lock', '**/migrations/']).describe('Shared files only one task may change at a time, also where tasks otherwise work on the same files side by side (concurrency.shareFiles).'),
     })
     .prefault({}),
@@ -143,6 +143,10 @@ export const Policy = z.object({
         .describe(
           'Merge a pull request it reviewed (someone else’s) by itself once the review approved that exact commit and, where CI is required, its checks passed. Off = a maintainer merges. Where CI is not required the review alone decides, so leave this off for repositories that take pull requests from strangers. A change to a restricted path is always left to a human.',
         ),
+      deleteMergedBranches: z
+        .boolean()
+        .default(true)
+        .describe('Delete the branch of a pull request once it is merged: CraftOps’s own branch after any merge, someone else’s only when CraftOps merged the pull request itself. Never a branch in a fork, a protected branch, one that got new commits since, or one an open pull request still builds on. Off = branches stay.'),
       fixReviewedPrs: z
         .boolean()
         .default(false)

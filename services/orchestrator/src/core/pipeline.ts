@@ -188,15 +188,15 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
 
   /**
    * Whether CraftOps fixes this pull request itself instead of asking its author: the rules allow it, its branch may be
-   * written to, the change touches no restricted path (`files`: every path it touches), and the fixes are not used up.
+   * written to, and the fixes are not used up. What the pull request itself changes does not decide: see `fixPaths`.
    * `upToDate`: the review approved it and only a conflict with its base branch is to be resolved, which needs no switch in the rules.
    * Neither does a pull request opened by the person CraftOps acts as: there is no other author to ask.
    */
-  async function mayFix(task: Task, repo: Repo, policy: Policy, pr: PullHead, files: string[], upToDate: boolean): Promise<boolean> {
+  async function mayFix(task: Task, repo: Repo, policy: Policy, pr: PullHead, upToDate: boolean): Promise<boolean> {
     // bringing a pull request up to date costs none of the fixes, and has its own limit
     if (!repo.enabled || repo.mode !== 'draft_pr' || (upToDate ? upToDateRounds(task.id) >= MAX_UP_TO_DATE : task.revision >= policy.review.maxRevisions) || store.note.get('fix_gave_up', task.id) === (fixBase(task.id) ?? task.headSha)) return false;
-    // a fix needs something to vouch for it before it is pushed or merged, and may touch no restricted path
-    if ((!policy.validation.requireCi && !policy.validation.commands.length) || files.some((file) => matchesAny(file, policy.paths.restricted))) return false;
+    // a fix needs something to vouch for it before it is pushed or merged
+    if (!policy.validation.requireCi && !policy.validation.commands.length) return false;
     // GitHub is asked about the branch only when nothing else already says no
     return contributorBranchRefusals({ repo, policy, task, branch: pr.headRef, branchProtected: false, theirBranch: theirBranch(pr), upToDate }).length === 0 && !(await github.isBranchProtected(headRepoOf(repo, pr), pr.headRef));
   }
@@ -220,6 +220,14 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   }
 
   type Workspace = Awaited<ReturnType<typeof openWorkspace>>;
+
+  /**
+   * The paths a fix on someone's pull request answers for. What the pull request changes is its author's: one that
+   * touches a restricted path can still be fixed, as long as our commits (everything since `theirs`, the commit of
+   * theirs they sit on) touch none. A base branch merged in counts as ours. CraftOps never merges such a pull request.
+   */
+  const fixPaths = async (ws: Workspace, policy: Policy, whole: string[], theirs: string): Promise<string[]> =>
+    whole.some((path) => matchesAny(path, policy.paths.restricted)) ? (await workspace.diff(ws.path, theirs)).files.map((file) => file.path) : whole;
 
   /**
    * Evidence must describe the commit, not the directory. Anything lying uncommitted in the worktree (left by a stopped
@@ -472,7 +480,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       const withLogs = await Promise.all(failedChecks.map(async (check) => (logged.has(check) ? { ...check, outputTail: await github.getCheckLog(repo, check.url!).then((log) => log && rt.redact(log), () => null) } : check)));
       ({ output, result } = await rt.agent(stage, 'implement', {
         cwd: ws.path, readOnly: false, system: SYSTEM_PROMPT.implement(ctx.workflowMd(), ctx.ruleFiles(repo.id, task.kind), fixing),
-        prompt: implementPrompt({ item, repo, task, findings, failedChecks: withLogs, operator: operatorMessages(task.id, run.id), merged: merged && { base: baseRefOf(task, repo), conflicts: merged.conflicts } }),
+        prompt: implementPrompt({ item, repo, task, findings, failedChecks: withLogs, offLimits: policy.paths.restricted, operator: operatorMessages(task.id, run.id), merged: merged && { base: baseRefOf(task, repo), conflicts: merged.conflicts } }),
         resumeSession: store.runsOf(task.id).find((r) => r.role === 'implement' && r.sessionRef)?.sessionRef ?? null, readDirs: readDirs(task.id),
       }));
       const question = output.needsHuman;
@@ -492,6 +500,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const head = await workspace.headSha(ws.path);
     const diff = await workspace.diff(ws.path, baseSha);
     const answer = output?.reply ?? output?.summary;
+    const paths = diff.files.map((f) => f.path);
+    const restricted = (fixing && task.headSha !== null ? await fixPaths(ws, policy, paths, fixBase(task.id) ?? task.headSha) : paths).filter((p) => matchesAny(p, policy.paths.restricted));
     // a question was answered and nothing was open to fix: the commit and its evidence stand, and the task goes on from them
     const onlyAnswered = asked > 0 && run.stage !== 'revising' && !failedChecks.length && !findings.length;
     if (!diff.files.length || (needsAgent && head === ws.headSha && !onlyAnswered)) {
@@ -506,7 +516,6 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     rt.complete(run, { sha: head }, (current) => {
       say(answer);
       store.setArtifact(task.id, { diff: rt.redact(diff.patch), changedFiles: diff.files });
-      const paths = diff.files.map((f) => f.path);
       // the plan describes the commit: an answer that changed nothing leaves it as it is
       const patch: TaskPatch = { headSha: head, baseSha, ...(output && head !== task.headSha && { plan: `${output.summary}\n\n${output.plan}`.trim() }) };
       if (fixing) {
@@ -514,8 +523,9 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         if (fixBase(task.id) === null) store.note.set('fix_base', task.id, task.headSha);
         store.note.set('fix_commits', task.id, JSON.stringify([...fixCommits(task.id), { sha: head, subject: subject.split('\n', 1)[0]! } satisfies FixCommit]));
       }
-      const restricted = paths.filter((p) => matchesAny(p, policy.paths.restricted));
       if (restricted.length) {
+        // someone else's pull request goes back to its author, like any fix that cannot go on
+        if (fixing) return giveUpFix(task.id, `The fix would change restricted path ${restricted.join(', ')}`, { runId: run.id });
         return void store.transition(task.id, 'blocked', { runId: run.id, patch, reason: `Change touches restricted path ${restricted.join(', ')} — needs human review` });
       }
       // a pull request review reserves no files, and neither does a fix on it
@@ -617,7 +627,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const verdict = output.verdict === 'approve' && output.findings.some((f) => f.severity === 'blocking') ? 'request_changes' : output.verdict;
     // someone else's pull request that has to change, or conflicts with its base, is fixed here when the rules allow it
     const fixable = pr !== undefined && item.pr !== null && ((verdict === 'request_changes' && output.findings.some(mustFix)) || (verdict === 'approve' && pr.conflictsWith !== null));
-    const fix = fixable && (await mayFix(task, repo, policy, item.pr!, pathsIn(diff), verdict === 'approve'));
+    const fix = fixable && (await mayFix(task, repo, policy, item.pr!, verdict === 'approve'));
     const applied = rt.complete(run, { sha: head }, (fresh) => {
       const findings = store.setFindings(task.id, run.id, head, output.findings);
       agentSays(run, `${VERDICT_WORDS[verdict]} ${output.summary}`);
@@ -828,10 +838,11 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         const ws = await openWorkspace(task, repo, policy);
         if (ws.headSha !== head) throw new Error('The workspace is not at the reviewed commit');
         const access = pr.isFork ? await github.gitAccess(headRepo) : ws.access;
+        const changedFiles = await fixPaths(ws, policy, store.artifact(taskId).changedFiles.map((f) => f.path), onto);
         // gate on the state as it is now, immediately before the call
         const now = store.mustTask(taskId);
         if (now.state !== 'reviewing' || now.headSha !== head || ctx.paused()) return;
-        const { reasons } = checkPublication({ ...publicationRequest(now, repoOf(now), ctx.policy(repo.id), 'push_branch', branchProtected), branch: pr.headRef, theirBranch: target, upToDate: onlyUpToDate(taskId) });
+        const { reasons } = checkPublication({ ...publicationRequest(now, repoOf(now), ctx.policy(repo.id), 'push_branch', branchProtected), changedFiles, branch: pr.headRef, theirBranch: target, upToDate: onlyUpToDate(taskId) });
         if (reasons.length) {
           store.event({ type: 'publication.denied', level: 'warn', repoId: repo.id, taskId, message: `Pushing the fix for ${taskRef(task)} was denied by the gate`, data: { reasons, sha: head } });
           return giveUpFix(taskId, reasons.join(' '));
@@ -947,13 +958,50 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         store.event({ type: 'publication.merged', repoId: repo.id, taskId, message: `Merged pull request #${prNumber}${own ? ` for ${taskRef(task)}` : ''} at ${short(head)}`, data: { prNumber, sha: head } });
         // a crash before this line is repaired by reconciliation, which sees the pull request as merged
         if (store.task(taskId)?.state === 'ready_for_merge') store.transition(taskId, 'completed', { reason: `Pull request #${prNumber} was merged by CraftOps`, data: { sha: head } });
+        if (policy.publishing.deleteMergedBranches) store.publications.begin(taskId, 'delete_branch', head);
       });
+      await deleteMergedBranch(taskId);
     } catch (error) {
       // a conflict with the base branch is ours to resolve; what cannot be resolved, or was refused for anything else, is the person's
       if (!refusedByGitHub(error)) failedForNow(`merge:${taskId}:${head}`, { repoId: repo.id, taskId, message: `Merging pull request #${prNumber} failed, it is tried again: ${errorText(error)}`, data: { prNumber, sha: head } });
       else if (!(await resolveConflict(taskId, head).catch(() => false))) leaveToHuman(`GitHub refused (${errorText(error)}).`, { github: 'refused' });
     } finally {
       rt.busy.delete(taskId);
+    }
+  }
+
+  /**
+   * Deletes the branch of a merged pull request when the rules ask for it (`publishing.deleteMergedBranches`): the
+   * bot's own branch after any merge, someone else's only when CraftOps merged the pull request itself. Driven by the
+   * recorded intent, so it can be repeated. GitHub is asked first whether the pull request really is merged, the gate
+   * decides, and the branch goes only while it is still at the merged commit and no open pull request needs it.
+   */
+  async function deleteMergedBranch(taskId: string): Promise<void> {
+    const task = store.task(taskId);
+    const head = task?.headSha ?? null;
+    if (!task || head === null || ctx.paused() || store.publications.get(taskId, 'delete_branch', head)?.status !== 'pending') return;
+    const repo = repoOf(task);
+    const prNumber = ownWork(task) ? task.prNumber : task.number;
+    const settle = (event: Pick<EventInput, 'type' | 'message'> & Partial<EventInput>) =>
+      store.write(() => {
+        store.publications.done(taskId, 'delete_branch', head, null);
+        store.event({ repoId: repo.id, taskId, ...event, data: { ...event.data, prNumber } });
+      });
+    try {
+      const item = prNumber === null ? null : await github.getWorkItem(repo, prNumber);
+      const pr = item?.pr;
+      if (!item?.merged || !pr) return void store.publications.drop(taskId, 'delete_branch', head);
+      // a fork's branch is not asked about: the gate refuses it for being in a fork
+      const branchProtected = !pr.isFork && (await github.isBranchProtected(repo, pr.headRef));
+      const { reasons } = checkPublication({ ...publicationRequest(task, repo, ctx.policy(repo.id), 'delete_branch', branchProtected), branch: pr.headRef, theirBranch: theirBranch(pr) });
+      if (reasons.length) return settle({ type: 'publication.denied', level: 'warn', message: `Branch ${pr.headRef} of pull request #${prNumber} was not deleted: ${reasons.join(' ')}`, data: { operation: 'delete_branch', reasons } });
+      const deleted = await github.deleteBranch(repo, pr.headRef, pr.headSha);
+      settle(deleted
+        ? { type: 'publication.branch_deleted', message: `Deleted branch ${pr.headRef} of merged pull request #${prNumber}`, data: { branch: pr.headRef, sha: pr.headSha } }
+        : { type: 'publication.branch_kept', message: `Branch ${pr.headRef} of pull request #${prNumber} was left: it is gone already, got new commits, or an open pull request needs it`, data: { branch: pr.headRef } });
+    } catch (error) {
+      // a refusal will not go away by itself; anything else is tried again at the next pass
+      if (refusedByGitHub(error)) settle({ type: 'publication.denied', level: 'warn', message: `The branch of pull request #${prNumber} was not deleted: GitHub refused (${errorText(error)}).`, data: { operation: 'delete_branch' } });
     }
   }
 
@@ -1038,9 +1086,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const pr = failed ? (await github.getWorkItem(repo, task.number))?.pr : null;
     // a new commit is on its way in: that one is reviewed, and its own checks decide
     if (failed && pr?.headSha !== head) return;
-    // a diff GitHub will not hand out (too large) cannot be checked for restricted paths, so it is not fixed
-    const files = pr ? await github.getPullRequestDiff(repo, task.number).then(pathsIn, () => null) : null;
-    const fix = !!pr && files !== null && (await mayFix(task, repo, policy, pr, files, false));
+    const fix = !!pr && (await mayFix(task, repo, policy, pr, false));
     store.write(() => {
       const now = store.task(taskId);
       if (!now || !waitingAt(now, head) || now.reviewedSha !== head) return;
@@ -1057,5 +1103,5 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   }
 
   const stages: Record<AgentRole, (stage: StageContext) => Promise<void>> = { triage, implement, validate, review, plan };
-  return { stages, conclude, reviewDone, settleCi, skipCi, postReviewComment, markReady, autoMerge, checkConflict, resolveFailedCi };
+  return { stages, conclude, reviewDone, settleCi, skipCi, postReviewComment, markReady, autoMerge, checkConflict, resolveFailedCi, deleteMergedBranch };
 }

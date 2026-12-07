@@ -192,14 +192,20 @@ export const withoutIssue = (template: string): string =>
     .replace(/^[^{}\n]*\{issue\}[^{}\n]*(\n+|$)/gm, '')
     .replace(/#?\{issue\}/g, '');
 
-/** `merged`: the base branch was merged into the checkout because the pull request conflicted with it, and these files were left with conflict markers. */
-export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task; findings: Finding[]; failedChecks: Check[]; operator?: OperatorMessage[]; merged?: { base: string; conflicts: string[] } | null }): string {
-  const { item, repo, task, findings, failedChecks, operator = [], merged = null } = input;
+/**
+ * `merged`: the base branch was merged into the checkout because the pull request conflicted with it, and these files were left with conflict markers.
+ * `offLimits`: the restricted paths of the rules, which a fix on someone's pull request may not change even where the pull request itself does.
+ */
+export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task; findings: Finding[]; failedChecks: Check[]; operator?: OperatorMessage[]; merged?: { base: string; conflicts: string[] } | null; offLimits?: string[] }): string {
+  const { item, repo, task, findings, failedChecks, operator = [], merged = null, offLimits = [] } = input;
   const parts = [describe(item, repo), 'Scope reserved for this task:', untrusted('SCOPE', task.scope.join('\n') || '(not set)')];
   if (task.plan) parts.push('Triage notes:', untrusted('TRIAGE', task.plan));
   parts.push(...operatorSection(operator));
   const also = operator.some((m) => m.fresh) ? ', do what the new operator messages ask,' : '';
-  if (item.kind === 'pull_request') parts.push(`The workspace is a checkout of this pull request's branch, with its author's commits. Fix the problems below${also} and nothing else.`);
+  if (item.kind === 'pull_request') {
+    parts.push(`The workspace is a checkout of this pull request's branch, with its author's commits. Fix the problems below${also} and nothing else.`);
+    if (offLimits.length) parts.push(`Do not change any file that matches one of these paths, even where the pull request itself does: ${offLimits.join(', ')}. They are for a person to change. When a problem can only be fixed there, do not work around it: set "needsHuman" and say in one line which file needs what.`);
+  }
   else if (findings.length || failedChecks.length || merged) parts.push(`This is a revision. Your earlier change is in the workspace. Fix the problems below${also} and nothing else.`);
   if (merged?.conflicts.length) {
     parts.push(

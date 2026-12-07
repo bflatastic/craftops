@@ -114,6 +114,11 @@ export interface GitHubPort {
    */
   mergePullRequest(repo: RepoRef, number: number, sha: string): Promise<void>;
   /**
+   * Deletes a branch of this repository whose pull request was merged, only while it still points at `sha` (the merged
+   * commit) and no open pull request builds on it or comes from it. False when it was left alone, or is gone already.
+   */
+  deleteBranch(repo: RepoRef, branch: string, sha: string): Promise<boolean>;
+  /**
    * Creates the comment carrying `marker` (a hidden HTML comment) or updates the latest one, so retries never duplicate.
    * Once a person (not a bot) has commented below it, it stays as it is and the text becomes a new comment below theirs.
    * `unlessAnswered` (a commit of the pull request): when the marked comment does not exist yet and the account already commented after that commit
@@ -365,7 +370,7 @@ export type PolicyParseResult = { ok: true; policy: Policy } | { ok: false; issu
 export interface PublicationRequest {
   repo: Repo;
   policy: Policy;
-  operation: 'push_branch' | 'create_draft_pr' | 'comment' | 'merge';
+  operation: 'push_branch' | 'create_draft_pr' | 'comment' | 'merge' | 'delete_branch';
   branch: string | null;
   base: string | null;
   /** true when GitHub reports the target branch as protected */
