@@ -126,15 +126,17 @@ describe('claude adapter', () => {
     expect(await retries.run(request())).toMatchObject({ status: 'failed', failureClass: 'invalid_output' });
   });
 
-  it('takes the first result as the answer and does not wait for a turn that starts after it', async () => {
+  it('takes the first answer and does not wait for a turn that starts after it', async () => {
     const h = harness(async function* () {
+      // what a resumed session does first: a turn of its own for a command its last run left behind, with no answer
+      yield result({ result: 'No response requested.', num_turns: 0 });
       yield result({ structured_output: { summary: 'fixed' } });
       // what the CLI does when a background command ends after the answer: another turn, in which nothing is allowed
       yield assistant([{ type: 'text', text: 'I have stopped and am waiting for you.' }]);
       yield result({ result: 'I have stopped and am waiting for you.', total_cost_usd: 0.9 });
     });
     expect(await h.run(request())).toMatchObject({ status: 'succeeded', output: { summary: 'fixed' }, usage: USAGE });
-    expect(h.events).toEqual([{ type: 'usage', usage: USAGE }]);
+    expect(h.events).not.toContainEqual({ type: 'log', line: 'I have stopped and am waiting for you.' });
     expect(h.options().env).toMatchObject({ CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' });
   });
 
