@@ -159,6 +159,12 @@ describe('issue → draft PR pipeline', () => {
     expect(implement[2]!.prompt).toContain('Problem 2');
     expect(implement[2]!.prompt).not.toContain('Problem 1');
     expect(h.codex.calls.map((c) => c.role)).toEqual(['review', 'review', 'review']);
+    // the first review starts from nothing; the next ones are shown what was asked for and judge its fix
+    expect(h.codex.calls[0]!.prompt).not.toContain('Findings of the earlier review');
+    expect(h.codex.calls[1]!.prompt).toMatch(/Findings of the earlier review, which this commit is meant to resolve:[\s\S]*Problem 1/);
+    expect(h.codex.calls[2]!.prompt).toMatch(/Findings of the earlier review[\s\S]*Problem 2/);
+    expect(h.codex.calls[2]!.prompt).not.toContain('Problem 1');
+    expect(h.codex.calls[0]!.system).toContain('you are reviewing their fix');
     expect(h.claude.calls.some((c) => c.role === 'review')).toBe(false);
     // each review is bound to the commit it looked at; older findings are closed by the next review
     expect(new Set(findings.map((f) => f.sha)).size).toBe(3);

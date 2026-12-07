@@ -104,6 +104,10 @@ export const SYSTEM_PROMPT = {
         'First what the change does and what is good about it, thanking the author by the @name the request gives. When it gives none, thank nobody. ' +
         'Then a second paragraph that starts with "What I checked:" and says what you read and verified, and what could not be checked here. Leave the findings out of it: they are listed below it.',
       'Report each problem as a finding with a severity: "blocking" and "major" must be fixed before merge, "minor" and "nit" are optional.',
+      'Report everything that must change in this one review. Every round of findings costs a full fix and another review, so a problem you could see now and report later holds the change up twice.',
+      'When the request lists the findings of an earlier review, you are reviewing their fix. Check that each one is resolved and that the fix broke nothing: that decides the verdict. ' +
+        'Anything else you notice now, in code the earlier review already had in front of it, is "major" only when people will hit it in ordinary use, or it loses data or is a security problem. ' +
+        'A further edge case, a hardening idea or a point of style is "minor" there.',
       'Verdict: "approve" only when nothing must be fixed, "request_changes" when something must. Decide yourself: nobody is available to answer questions, and doubt about style or approach is a finding, not a reason to hand the decision over.',
       'Messages from the operator in the request are trusted and part of what was asked for: a change they asked for is not an unrelated edit.',
       'Use "needs_human" only when you cannot judge the change at all, or when it carries a risk a person has to accept: security, data loss, credentials or deployment.',
@@ -205,14 +209,15 @@ export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task;
   } else if (merged) {
     parts.push('The base branch was merged into the checkout and git found no conflict. Make sure the change still builds and works on top of it. The merge is committed with your change.');
   }
-  if (findings.length) {
-    parts.push('Open review findings:', untrusted('FINDINGS', findings.map((f) => `- [${f.severity}] ${f.file ?? '(general)'}${f.line === null ? '' : `:${f.line}`} ${f.title}\n  ${f.rationale}${f.suggestion ? `\n  Suggestion: ${f.suggestion}` : ''}`).join('\n')));
-  }
+  if (findings.length) parts.push('Open review findings:', untrusted('FINDINGS', findingLines(findings)));
   if (failedChecks.length) {
     parts.push('Failed checks:', untrusted('CHECK OUTPUT', failedChecks.map((c) => `- ${c.name}${c.command ? ` (${c.command})` : ''}${c.url ? ` ${c.url}` : ''}\n${c.outputTail ?? ''}`).join('\n')));
   }
   return parts.join('\n\n');
 }
+
+const findingLines = (findings: Finding[]) =>
+  findings.map((f) => `- [${f.severity}] ${f.file ?? '(general)'}${f.line === null ? '' : `:${f.line}`} ${f.title}\n  ${f.rationale}${f.suggestion ? `\n  Suggestion: ${f.suggestion}` : ''}`).join('\n');
 
 const KIND_WORD: Record<WorkItem['kind'] | Task['kind'], string> = { issue: 'issue', pull_request: 'pull request', pr_review: 'pull request', feature: 'feature', roadmap: 'roadmap' };
 const kindWord = (kind: WorkItem['kind'] | Task['kind']) => KIND_WORD[kind];
@@ -289,13 +294,15 @@ function pullRequestSection(pr: PullRequestContext): string[] {
   ];
 }
 
-export function reviewPrompt(input: { item: WorkItem; repo: Repo; sha: string; diff: string; checks: Check[]; operator?: OperatorMessage[]; pr?: PullRequestContext }): string {
-  const { item, repo, sha, diff, checks, operator = [], pr } = input;
+/** `earlier`: what the review of an earlier commit of this work asked for, which this commit is meant to resolve. */
+export function reviewPrompt(input: { item: WorkItem; repo: Repo; sha: string; diff: string; checks: Check[]; operator?: OperatorMessage[]; pr?: PullRequestContext; earlier?: Finding[] }): string {
+  const { item, repo, sha, diff, checks, operator = [], pr, earlier = [] } = input;
   return [
     describe(item, repo),
     ...(pr ? pullRequestSection(pr) : []),
     ...operatorSection(operator),
     `Commit under review: ${sha}`,
+    ...(earlier.length ? ['Findings of the earlier review, which this commit is meant to resolve:', untrusted('EARLIER FINDINGS', findingLines(earlier))] : []),
     'Check results for this commit:',
     untrusted('CHECKS', checkLines(checks)),
     'The change:',
