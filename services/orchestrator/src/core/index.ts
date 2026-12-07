@@ -225,6 +225,8 @@ export function createCore(opts: CoreOptions): Core {
         store.backoffs.clear('task', task.id);
         store.transition(task.id, 'queued', { actor, reason: `Retry requested by ${actor.id}`, patch: { attempts: 0, ...started } });
         return null;
+      case 'skip_ci':
+        return engine.skipCi(task, actor);
       case 'delete':
         // a worker that was stopped still reports back until it exits, and must find its task
         if (engine.isBusy(task.id) || engine.hasWorker(task.id)) return 'An agent is working on this task or was just stopped. Cancel it, wait a moment, then delete it.';

@@ -132,8 +132,8 @@ export const pickableTasks = (tasks: readonly Task[], repos: RepoLookup) => sort
 /* ───────────── actions ───────────── */
 
 export type TaskActionName = TaskAction['action'];
-export const ACTION_LABEL: Record<TaskActionName, string> = { start: 'Start', pause: 'Pause', resume: 'Resume', cancel: 'Cancel', retry: 'Retry', reprioritize: 'Set priority', delete: 'Delete' };
-export const ACTION_DONE: Record<TaskActionName, string> = { start: 'started', pause: 'paused', resume: 'resumed', cancel: 'cancelled', retry: 'queued for retry', reprioritize: 'reprioritized', delete: 'deleted' };
+export const ACTION_LABEL: Record<TaskActionName, string> = { start: 'Start', pause: 'Pause', resume: 'Resume', cancel: 'Cancel', retry: 'Retry', skip_ci: 'Skip CI', reprioritize: 'Set priority', delete: 'Delete' };
+export const ACTION_DONE: Record<TaskActionName, string> = { start: 'started', pause: 'paused', resume: 'resumed', cancel: 'cancelled', retry: 'queued for retry', skip_ci: 'set to skip CI', reprioritize: 'reprioritized', delete: 'deleted' };
 
 /** Mirrors the state machine in contracts; the server remains the authority and answers per task. */
 export function isLegal(task: Task, action: TaskActionName, repos: RepoLookup = NO_REPOS): boolean {
@@ -148,6 +148,8 @@ export function isLegal(task: Task, action: TaskActionName, repos: RepoLookup = 
       return canTransition(task.state, 'cancelled');
     case 'retry':
       return task.state === 'failed' || task.state === 'blocked';
+    case 'skip_ci':
+      return task.state === 'waiting_ci';
     case 'reprioritize':
       return !isTerminal(task.state);
     case 'delete':

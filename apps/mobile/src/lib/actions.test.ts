@@ -27,6 +27,11 @@ describe('legalActions', () => {
     expect(legalActions('queued')).not.toContain('retry');
   });
 
+  it('offers to skip CI only while a task waits for it', () => {
+    expect(legalActions('waiting_ci', 'operator')).toEqual(['skip_ci', 'pause', 'reprioritize', 'cancel']);
+    for (const state of TASK_STATES) expect(legalActions(state).includes('skip_ci'), state).toBe(state === 'waiting_ci');
+  });
+
   it('never offers an action the state machine forbids', () => {
     const target = { pause: 'paused', cancel: 'cancelled', retry: 'queued' } as const;
     for (const state of TASK_STATES) {
