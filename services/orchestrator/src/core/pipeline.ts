@@ -1,5 +1,5 @@
 import { ZERO_USAGE, canTransition, isTerminal, ownWork, taskRef } from '@craftops/contracts';
-import type { AgentRole, AgentRunRequest, AgentRunResult, Check, CiCheck, ImplementOutput, PlanOutput, Policy, PublicationRequest, Repo, RepoRef, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
+import type { Actor, AgentRole, AgentRunRequest, AgentRunResult, Check, CiCheck, ImplementOutput, PlanOutput, Policy, PublicationRequest, Repo, RepoRef, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
 import { branchNameFor, checkPublication, contributorBranchRefusals, matchesAny, renderTemplate } from '@craftops/policy';
 import { heldAlone, scopesOverlap } from '@craftops/scheduler';
 import { RunFailure, errorText } from './engine';
@@ -239,6 +239,22 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
 
   /* ───── CI ───── */
 
+  /** A person decided that this commit does not wait for its checks (`skipCi`). */
+  const ciSkipped = (taskId: string, sha: string | null) => sha !== null && store.note.get('ci_skipped', taskId) === sha;
+  const readyReason = (task: Task, how: string) => `${how} — ready for a ${task.kind === 'pr_review' ? 'maintainer' : 'human to review and merge'}`;
+
+  /**
+   * Stops waiting for CI on the commit a task is at, on a person's word: the task counts as ready, and the checks no
+   * longer hold back a merge the rules allow. Only that commit: a new one waits again. The error to show, or null.
+   */
+  function skipCi(task: Task, actor: Actor): string | null {
+    const sha = task.headSha;
+    if (task.state !== 'waiting_ci' || sha === null) return 'Only a task that waits for CI can skip it';
+    store.note.set('ci_skipped', task.id, sha);
+    store.transition(task.id, 'ready_for_merge', { actor, reason: readyReason(task, `CI skipped on ${short(sha)} by an operator`), data: { sha, ciSkipped: true } });
+    return null;
+  }
+
   /**
    * Records what CI says about `sha` and moves the task accordingly: after a review of a commit someone else owns, and
    * on every reconciliation for tasks that wait for CI or were already marked ready. Nothing stays "ready" on a commit
@@ -255,11 +271,11 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       const checks = unchanged ? known : store.setChecks(taskId, sha, 'ci', ci.map((c) => ciToCheck(c, store.iso())));
       const at = short(sha);
       const others = inspecting(task);
-      const verdict = requireCi ? ciVerdict(ci, at) : { status: 'passed' as const, detail: '' };
+      const verdict = requireCi && !ciSkipped(taskId, sha) ? ciVerdict(ci, at) : { status: 'passed' as const, detail: '' };
       const next: TransitionInput = { ...input, data: { ...input.data, sha, checkIds: checks.map((c) => c.id) } };
 
       if (verdict.status === 'passed') {
-        const reason = task.kind === 'pr_review' ? `Review ${requireCi ? 'and CI ' : ''}passed on ${at} — ready for a maintainer` : `CI passed on ${at} — ready for a human to review and merge`;
+        const reason = readyReason(task, task.kind === 'pr_review' ? `Review ${requireCi ? 'and CI ' : ''}passed on ${at}` : `CI passed on ${at}`);
         if (task.state !== 'ready_for_merge') store.transition(taskId, 'ready_for_merge', { ...next, reason });
         return;
       }
@@ -606,7 +622,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   /* ───── publication (control plane only, always through the gate) ───── */
 
   function publicationRequest(task: Task, repo: Repo, policy: Policy, operation: PublicationRequest['operation'], branchProtected: boolean): PublicationRequest {
-    const required = task.headSha === null ? [] : store.checksOf(task.id).filter((c) => c.sha === task.headSha && c.required);
+    const skipped = ciSkipped(task.id, task.headSha);
+    const required = task.headSha === null ? [] : store.checksOf(task.id).filter((c) => c.sha === task.headSha && c.required && !(skipped && c.source === 'ci'));
     return {
       repo, policy, operation, task, branchProtected, serverMode: ctx.opts.mode, branch: task.branch, base: ownWork(task) ? repo.defaultBranch : task.baseRef,
       changedFiles: store.artifact(task.id).changedFiles.map((f) => f.path),
@@ -965,5 +982,5 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   }
 
   const stages: Record<AgentRole, (stage: StageContext) => Promise<void>> = { triage, implement, validate, review, plan };
-  return { stages, conclude, reviewDone, settleCi, postReviewComment, markReady, autoMerge, checkConflict };
+  return { stages, conclude, reviewDone, settleCi, skipCi, postReviewComment, markReady, autoMerge, checkConflict };
 }

@@ -92,6 +92,9 @@ describe('legal actions', () => {
     expect(legalActions([done])).toEqual(['delete']);
     expect(isLegal(active, 'delete')).toBe(false);
     expect(isLegal(active, 'retry')).toBe(false);
+    // CI can be skipped only while a task waits for it
+    expect(legalActions([{ ...queued, state: 'waiting_ci' }])).toEqual(['pause', 'cancel', 'skip_ci', 'reprioritize', 'delete']);
+    expect(isLegal(queued, 'skip_ci')).toBe(false);
   });
   it('offers a bulk action when it is legal for at least one selected task and targets only those', () => {
     expect(legalActions([queued, paused, done])).toEqual(['pause', 'resume', 'cancel', 'reprioritize', 'delete']);

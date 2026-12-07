@@ -326,6 +326,46 @@ describe('merging by itself (publishing.autoMerge)', () => {
     expect(h.github.item(REPO, task.prNumber!).merged).toBe(false);
     await h.core.stop();
   });
+
+  it('stops waiting for CI on a person’s word, for that commit only, and then merges when the rules allow', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy(VALIDATION);
+    const number = h.issue('Add a zoom reset shortcut');
+    const community = h.pr('Fix ruler labels');
+    const theirFirst = community.pr!.headSha;
+    h.github.setChecks(REPO, theirFirst, [{ name: 'ci/test', status: 'failed' }]);
+    const theirs = () => h.task(community.number, 'pr_review');
+    await h.settle();
+    const { id, headSha, prNumber } = h.task(number);
+    h.github.setChecks(REPO, headSha!, [{ name: 'build', status: 'pending' }]);
+    await h.settle();
+    expect(h.task(number).state).toBe('waiting_ci');
+
+    expect(h.core.taskAction(id, { action: 'skip_ci' }, USER).ok).toBe(true);
+    const skipped = `CI skipped on ${headSha!.slice(0, 7)} by an operator — ready for a human to review and merge`;
+    expect(h.task(number)).toMatchObject({ state: 'ready_for_merge', stateReason: skipped });
+    // the check that never finished no longer takes "ready" back, and the rules still decide about merging
+    await h.settle();
+    expect(h.task(number)).toMatchObject({ state: 'ready_for_merge', stateReason: skipped });
+    expect(merges(h)).toEqual([]);
+    h.policy(AUTO_MERGE);
+    await h.settle();
+    expect(merges(h)).toEqual([[prNumber, headSha]]);
+    expect(h.task(number).state).toBe('completed');
+    // nothing to skip for a task that does not wait for CI
+    expect(h.core.taskAction(id, { action: 'skip_ci' }, USER)).toMatchObject({ ok: false, error: 'Only a task that waits for CI can skip it' });
+
+    // someone else's pull request: skipped for the commit it is at, and its next commit waits for CI again
+    expect(theirs().state).toBe('waiting_ci');
+    expect(h.core.taskAction(theirs().id, { action: 'skip_ci' }, USER).ok).toBe(true);
+    expect(theirs()).toMatchObject({ state: 'ready_for_merge', stateReason: `CI skipped on ${theirFirst.slice(0, 7)} by an operator — ready for a maintainer` });
+    h.github.movePrHead(REPO, community.number);
+    await h.settle();
+    expect(theirs()).toMatchObject({ state: 'waiting_ci', headSha: h.github.item(REPO, community.number).pr!.headSha });
+    expect(theirs().headSha).not.toBe(theirFirst);
+    await h.core.stop();
+  });
 });
 
 describe('merging a reviewed pull request by itself (publishing.autoMergeReviewedPrs)', () => {

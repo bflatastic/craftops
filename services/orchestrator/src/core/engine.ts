@@ -593,6 +593,7 @@ export function createEngine(ctx: Ctx) {
     /** a worker of this task has not exited yet: whatever it still reports must find its task */
     hasWorker,
     settleCi: pipeline.settleCi,
+    skipCi: pipeline.skipCi,
     markReady: pipeline.markReady,
     autoMerge: pipeline.autoMerge,
     checkConflict: pipeline.checkConflict,

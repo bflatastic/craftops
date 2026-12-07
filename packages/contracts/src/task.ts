@@ -344,6 +344,10 @@ export const REPO_LIMITS = 'It never pushes to protected branches and never forc
 export const DELETE_NOTE =
   'Deleting removes the runs, findings, chat and cost from this app. Nothing on GitHub is changed. An issue or pull request that is still open comes back as a new task when it next changes, or when its repository is enabled again.';
 
+/** Shown by both apps before CI is skipped for a task. */
+export const SKIP_CI_NOTE =
+  'CraftOps stops waiting for the checks on this commit and treats the pull request as ready. If the rules let CraftOps merge, it is merged without them. A new commit waits for CI again, and checks that GitHub itself requires still apply.';
+
 export const WORK_LABELS = { pick: 'You pick', automatic: 'Automatic' } as const;
 /** Why the scheduler leaves a task alone in a repository where the user picks the work. */
 export const HELD_REASON = 'Waiting for you to start it';

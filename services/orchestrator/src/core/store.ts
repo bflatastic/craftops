@@ -98,7 +98,7 @@ export interface TransitionInput {
  * conflict: the commit of a waiting pull request that GitHub said conflicts with its base branch; each commit is acted on once.
  * up_to_date_rounds: how often the task's pull request was brought up to date with its base branch; that costs no revision and has its own limit.
  */
-export type TaskNote = 'item_closed' | 'covered_by' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact' | 'fix_base' | 'fix_commits' | 'fix_gave_up' | 'fix_up_to_date' | 'conflict' | 'up_to_date_rounds';
+export type TaskNote = 'item_closed' | 'covered_by' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact' | 'fix_base' | 'fix_commits' | 'fix_gave_up' | 'fix_up_to_date' | 'conflict' | 'up_to_date_rounds' | 'ci_skipped';
 
 export type Store = ReturnType<typeof createStore>;
 

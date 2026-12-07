@@ -353,7 +353,7 @@ export default function TaskScreen() {
                 <Button
                   key={action}
                   style={styles.button}
-                  variant={action === 'cancel' || action === 'delete' ? 'danger' : action === 'pause' ? 'secondary' : 'primary'}
+                  variant={action === 'cancel' || action === 'delete' ? 'danger' : action === 'pause' || action === 'skip_ci' ? 'secondary' : 'primary'}
                   label={pending === action ? ACTION_PENDING[action] : ACTION_LABELS[action]}
                   pending={pending === action}
                   disabled={block !== null || pending !== null}
