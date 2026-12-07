@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_POLICY, noticeState } from '@craftops/contracts';
 import type { GitHubPort, ReviewOutput } from '@craftops/contracts';
@@ -636,6 +640,40 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     expect(h.task(pr.number, 'pr_review').state).toBe('ready_for_merge');
     expect(h.github.calls.some((c) => /merge/i.test(c.method))).toBe(false);
     await h.core.stop();
+  });
+
+  it('fixes a pull request opened by the person it acts as without that switch, and takes up the ones that waited for their author', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craftops-own-pr-'));
+    const dbPath = join(dir, 'craftops.db');
+    let time = Date.UTC(2026, 0, 15, 12);
+    const clock = { now: () => time, advance: (ms: number) => void (time += ms) };
+    const github = createFakeGitHub({ now: clock.now, repos: [{ owner: 'acme', name: 'app' }], botLogin: 'ada', personal: true });
+    const before = harness({ dbPath, world: { github, workspace: createFakeWorkspace(), clock } });
+    await before.enable();
+    // a pull request's code may not run here yet: the review can only ask, and nobody but that person could answer
+    before.codex.script.review = [asks];
+    const pr = before.pr('Hand-made fix', { author: 'ada', pr: { headRef: 'fix-rulers' } });
+    const mine = pr.pr!.headSha;
+    await before.settle();
+    expect(before.task(pr.number, 'pr_review')).toMatchObject({ state: 'changes_requested', contributorOwned: false, headSha: mine });
+    // fixing other people's pull requests stays off
+    before.policy(`${VALIDATION}  runContributorCode: host\n`);
+    await before.core.stop();
+
+    // as a server from before left its database
+    const old = new DatabaseSync(dbPath);
+    old.exec("DELETE FROM meta WHERE key = 'own_prs_released';");
+    old.close();
+    const h = harness({ dbPath, world: before.world });
+    expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'queued', reviewedSha: null, stateReason: 'Your own pull request is fixed by CraftOps now — reviewing it again' });
+    h.codex.script.review = [asks, approves];
+    h.claude.script.implement = fixer();
+    await h.settle();
+    const task = h.task(pr.number, 'pr_review');
+    expect(task).toMatchObject({ state: 'waiting_ci', revision: 1, reviewedSha: task.headSha, reviewVerdict: 'approve' });
+    expect(h.workspace.pushes).toEqual([expect.objectContaining({ branch: 'fix-rulers', sha: task.headSha, onto: mine })]);
+    await h.core.stop();
+    rmSync(dir, { recursive: true, force: true });
   });
 
   it('merges the base branch in when the pull request conflicts with it, also when the review approved', async () => {

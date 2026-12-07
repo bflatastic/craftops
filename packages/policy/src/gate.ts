@@ -12,12 +12,13 @@ import { isBotBranch, isProtectedBranch, matchesAny } from './rules';
 /**
  * Why nothing may be pushed to the branch of someone else's pull request, whatever the commits are. Empty when a fix may go there.
  * `upToDate`: the commits only resolve a conflict with the base branch on a pull request the review approved.
+ * A pull request the person CraftOps acts as opened themself (`task.contributorOwned` is false) is theirs to have fixed: it needs no switch.
  * The protected names of the rules are this repository's: a fork's branch may carry one, so there GitHub's own protection decides.
  */
-export function contributorBranchRefusals({ repo, policy, branch, branchProtected, theirBranch, upToDate }: Pick<PublicationRequest, 'repo' | 'policy' | 'branch' | 'branchProtected' | 'theirBranch' | 'upToDate'>): string[] {
+export function contributorBranchRefusals({ repo, policy, task, branch, branchProtected, theirBranch, upToDate }: Pick<PublicationRequest, 'repo' | 'policy' | 'task' | 'branch' | 'branchProtected' | 'theirBranch' | 'upToDate'>): string[] {
   const refusals: Array<[boolean, string]> = [
     // merging the base branch into an approved pull request changes nothing its author wrote: it needs no switch of its own
-    [policy.publishing.fixReviewedPrs || upToDate === true, 'Fixing other people’s pull requests is turned off in the rules (publishing.fixReviewedPrs).'],
+    [policy.publishing.fixReviewedPrs || upToDate === true || !task.contributorOwned, 'Fixing other people’s pull requests is turned off in the rules (publishing.fixReviewedPrs).'],
     [policy.validation.runContributorCode === 'host', 'A fix is built and checked by running the pull request’s code on this computer, which the rules do not allow (validation.runContributorCode is not "host").'],
     [theirBranch?.writable === true, 'The pull request’s branch cannot be written to: it lives in a fork that does not allow edits by maintainers, or CraftOps is not signed in as a person.'],
     [branch !== null, 'The pull request has no branch to push to.'],

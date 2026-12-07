@@ -214,7 +214,7 @@ When building a feature
 ];
 
 /** Counts up whenever the shipped rule files or WORKFLOW.md change, so a server takes each change once (`upgradeRuleFiles`, `upgradeWorkflowMd`). */
-export const RULE_FILES_VERSION = 5;
+export const RULE_FILES_VERSION = 6;
 /** The version that added a shipped file (1 when not named): a server from before it gets the file, unless it has one of that name. One it deleted later stays deleted. */
 const ADDED_IN: Record<string, number> = { Features: 2 };
 /** Wordings of earlier versions that a later one replaced, by fingerprint: "Issues" and "Bug fixes" of version 1, "Features" of version 2, "Issues" and "Features" of version 3. */
@@ -271,6 +271,7 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 - Contributor code is not executed unless the rules allow it (validation.runContributorCode).
 - Feedback stays in CraftOps unless posting review comments is switched on. Then it is a single comment, updated in place.
 - A pull request the review approved that conflicts with its base branch is brought up to date by CraftOps, when its branch can be written to and its code may run on this computer (validation.runContributorCode). Otherwise, or when it is too far behind to bring up to date safely, its author is asked to rebase it and it is left for a person to merge.
+- A pull request opened by the person CraftOps is signed in as does not wait for its author: CraftOps fixes what its review says must change, has the fix validated and reviewed, and pushes it as new commits on top of theirs. That needs the same condition (validation.runContributorCode) and is limited to the same number of revisions as its own work.
 
 ## What CraftOps will never do
 
@@ -287,9 +288,11 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 A task is parked with a plain reason when a budget is reached, its attempts run out, a dependency is cancelled, or an agent reports that the task needs a human.
 `;
 
-/** WORKFLOW.md as versions 1, 3 and 4 shipped it, by fingerprint. */
+/** WORKFLOW.md as versions 1, 3, 4 and 5 shipped it, by fingerprint. */
 const WORKFLOW_MD_BEFORE: ReadonlySet<string> = new Set([
   '9033553ac32bd77e66e73b7f8ebfb3bfaa2eaa64f53c20477d2d66e4e9a8d8bd',
-  '7dd577e46ba9551ce2ec6d042f541c86541a7448e7dfaa6b5ca589ae9f0ea9ff', '762abc75a20542c6eec7cee263b2874de2eb4688e1a7f6098e9492ac6714bcfb']);
+  '7dd577e46ba9551ce2ec6d042f541c86541a7448e7dfaa6b5ca589ae9f0ea9ff', '762abc75a20542c6eec7cee263b2874de2eb4688e1a7f6098e9492ac6714bcfb',
+  '5e6a5501ab83583af0e8097e651aa02b44805aeb91fff5a003c7176f754d8505',
+]);
 /** The current WORKFLOW.md for a server that never edited the one it started with; its own text otherwise. */
 export const upgradeWorkflowMd = (text: string, before: ReadonlySet<string> = WORKFLOW_MD_BEFORE): string => (before.has(fingerprint(text)) ? DEFAULT_WORKFLOW_MD : text);

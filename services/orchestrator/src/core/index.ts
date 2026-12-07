@@ -23,6 +23,7 @@ import { usageReport, usageSummary } from './usage';
 export type { Core, CoreOptions, ChangeBatch, Ports } from './types';
 
 const DIRECTIVES_ADDED = 'directives_added';
+const OWN_PRS_RELEASED = 'own_prs_released';
 
 export class PolicyError extends Error {
   constructor(readonly issues: PolicyIssue[]) {
@@ -146,6 +147,16 @@ export function createCore(opts: CoreOptions): Core {
     }
     // once per version: editing or deleting them afterwards is the admin's choice
     store.meta.set(DIRECTIVES_ADDED, String(RULE_FILES_VERSION));
+    // Once, for a server from before a person's own pull requests were fixed here: the ones that wait for their author,
+    // who is that person, are reviewed again, and that review hands them to the fixer.
+    if (store.meta.get(OWN_PRS_RELEASED) === null) {
+      for (const task of store.tasks()) {
+        if (task.kind !== 'pr_review' || task.contributorOwned || task.state !== 'changes_requested') continue;
+        if (task.headSha !== null) store.publications.drop(task.id, 'comment', task.headSha);
+        store.transition(task.id, 'queued', { reason: 'Your own pull request is fixed by CraftOps now — reviewing it again', patch: { reviewedSha: null, reviewVerdict: null } });
+      }
+      store.meta.set(OWN_PRS_RELEASED, '1');
+    }
     if (store.meta.get('paused') === null) store.meta.set('paused', opts.startPaused ? '1' : '0');
   });
   if (opts.mode === 'demo' && !store.repos().length && !store.taskCount()) loadDemoSeed(opts.ports.demoSeed ?? buildDemoSeed(now()));
