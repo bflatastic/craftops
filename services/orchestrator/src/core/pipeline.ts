@@ -188,6 +188,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
    * Whether CraftOps fixes this pull request itself instead of asking its author: the rules allow it, its branch may be
    * written to, the change touches no restricted path (`files`: every path it touches), and the fixes are not used up.
    * `upToDate`: the review approved it and only a conflict with its base branch is to be resolved, which needs no switch in the rules.
+   * Neither does a pull request opened by the person CraftOps acts as: there is no other author to ask.
    */
   async function mayFix(task: Task, repo: Repo, policy: Policy, pr: PullHead, files: string[], upToDate: boolean): Promise<boolean> {
     // bringing a pull request up to date costs none of the fixes, and has its own limit
@@ -195,7 +196,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     // a fix needs something to vouch for it before it is pushed or merged, and may touch no restricted path
     if ((!policy.validation.requireCi && !policy.validation.commands.length) || files.some((file) => matchesAny(file, policy.paths.restricted))) return false;
     // GitHub is asked about the branch only when nothing else already says no
-    return contributorBranchRefusals({ repo, policy, branch: pr.headRef, branchProtected: false, theirBranch: theirBranch(pr), upToDate }).length === 0 && !(await github.isBranchProtected(headRepoOf(repo, pr), pr.headRef));
+    return contributorBranchRefusals({ repo, policy, task, branch: pr.headRef, branchProtected: false, theirBranch: theirBranch(pr), upToDate }).length === 0 && !(await github.isBranchProtected(headRepoOf(repo, pr), pr.headRef));
   }
 
   /**
@@ -272,7 +273,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       // a commit CraftOps pushed onto someone's pull request is its own to fix too, while the rules and the fixes last
       const pushedByUs = store.publications.get(taskId, 'push_branch', sha)?.status === 'done' && store.note.get('fix_gave_up', taskId) !== sha && task.revision < policy.review.maxRevisions;
       // the branch took our push before: only the rules are asked again
-      if (failed && pushedByUs && !contributorBranchRefusals({ repo: repoOf(task), policy, branch: task.branch, branchProtected: false, theirBranch: { fork: true, writable: true }, upToDate: onlyUpToDate(taskId) }).length) {
+      if (failed && pushedByUs && !contributorBranchRefusals({ repo: repoOf(task), policy, task, branch: task.branch, branchProtected: false, theirBranch: { fork: true, writable: true }, upToDate: onlyUpToDate(taskId) }).length) {
         return rt.revise(task, `${problem} — fixing it`, 'The fixes for this pull request are used up', next);
       }
       if (task.state === 'reviewing') {

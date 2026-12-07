@@ -147,7 +147,7 @@ export const Policy = z.object({
         .boolean()
         .default(false)
         .describe(
-          'Fix someone else’s pull request itself: what its review says must change. The fix is reviewed like any change, then pushed as new commits on top of theirs, never as a force push. Only works with validation.runContributorCode set to "host", because building and checking the fix runs the pull request’s code on this computer. Off = the author is told what to change. A pull request the review approved that only conflicts with its base branch is brought up to date either way, the same way and under the same condition.',
+          'Fix someone else’s pull request itself: what its review says must change. The fix is reviewed like any change, then pushed as new commits on top of theirs, never as a force push. Only works with validation.runContributorCode set to "host", because building and checking the fix runs the pull request’s code on this computer. Off = the author is told what to change. A pull request the review approved that only conflicts with its base branch is brought up to date either way, the same way and under the same condition. So is a pull request you opened yourself, when CraftOps is signed in to GitHub as you: it is fixed either way, because there is no other author to ask.',
         ),
       postReviewComments: z.boolean().default(false).describe('Post review feedback on contributor PRs as a single comment. Off = feedback stays in CraftOps.'),
       firstContactNote: z.string().default('').describe('A line added to the posted review of a pull request whose author you have never replied to before, for example an invitation to your community chat. Empty = nothing is added.'),
