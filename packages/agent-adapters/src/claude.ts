@@ -125,7 +125,8 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
           ],
         },
         // the allowlist carries no key of its own, so `cli` can never be billed to a key that happens to be in the server's environment
-        env: cli ? claudeEnv(dir) : agentEnv({ ANTHROPIC_API_KEY: key }),
+        // No background commands: the run ends with its answer, so the agent could never read what one that ends later printed.
+        env: { ...(cli ? claudeEnv(dir) : agentEnv({ ANTHROPIC_API_KEY: key })), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' },
         // sessions are only resumed for workspace runs
         persistSession: req.cwd !== null,
       };
@@ -172,10 +173,10 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
           final = message;
           // on a subscription login the figure is what the API would have charged, not a bill
           run.usage(cli ? { ...usageOf(message), estimated: true } : usageOf(message));
-          if (message.subtype === 'error_max_budget_usd' || (message.is_error && run.state.usage.costUsd > req.limits.maxCostUsd)) {
-            run.stop('budget');
-            break;
-          }
+          if (message.subtype === 'error_max_budget_usd' || (message.is_error && run.state.usage.costUsd > req.limits.maxCostUsd)) run.stop('budget');
+          // The first result is the answer. The SDK closes its side after it, so a turn the CLI starts later (a background
+          // command ended) has every tool call refused and ends in prose that would replace a good answer.
+          break;
         }
       }
 

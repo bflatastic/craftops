@@ -126,6 +126,18 @@ describe('claude adapter', () => {
     expect(await retries.run(request())).toMatchObject({ status: 'failed', failureClass: 'invalid_output' });
   });
 
+  it('takes the first result as the answer and does not wait for a turn that starts after it', async () => {
+    const h = harness(async function* () {
+      yield result({ structured_output: { summary: 'fixed' } });
+      // what the CLI does when a background command ends after the answer: another turn, in which nothing is allowed
+      yield assistant([{ type: 'text', text: 'I have stopped and am waiting for you.' }]);
+      yield result({ result: 'I have stopped and am waiting for you.', total_cost_usd: 0.9 });
+    });
+    expect(await h.run(request())).toMatchObject({ status: 'succeeded', output: { summary: 'fixed' }, usage: USAGE });
+    expect(h.events).toEqual([{ type: 'usage', usage: USAGE }]);
+    expect(h.options().env).toMatchObject({ CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' });
+  });
+
   it('classifies a rate limit and carries the provider retry hint', async () => {
     const h = harness(async function* () {
       yield message({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 3, retry_delay_ms: 30_000, error_status: 429, error: 'rate_limit' });
@@ -334,7 +346,7 @@ describe('claude adapter', () => {
     expect(env).toMatchObject({ ANTHROPIC_API_KEY: KEY, PATH: process.env.PATH });
     for (const leaked of ['GITHUB_TOKEN', 'GH_TOKEN', 'OPENAI_API_KEY', 'CRAFTOPS_SESSION_SECRET']) expect(env).not.toHaveProperty(leaked);
     expect(JSON.stringify(env)).not.toMatch(/must_not_leak|sk-other-provider|hunter2/);
-    const allowed = ['PATH', 'HOME', 'USERPROFILE', 'TEMP', 'TMP', 'TMPDIR', 'SystemRoot', 'ComSpec', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'LANG', 'ANTHROPIC_API_KEY'];
+    const allowed = ['PATH', 'HOME', 'USERPROFILE', 'TEMP', 'TMP', 'TMPDIR', 'SystemRoot', 'ComSpec', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'LANG', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS'];
     expect(Object.keys(env).filter((k) => !allowed.includes(k))).toEqual([]);
   });
 
