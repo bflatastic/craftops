@@ -89,6 +89,7 @@ export interface TransitionInput {
 /**
  * item_closed: the tracked issue or PR was seen closed (so seeing it open again is a reopen).
  * covered_by: number of the maintainer PR this task was set aside for.
+ * duplicate_of: id of the task that triage set this one aside for as its duplicate.
  * foreign_head: a commit on the bot's branch that CraftOps did not make; it is inspected read-only, never built on.
  * chat_taken: id of the newest operator message the task was already sent back to the implementer for.
  * fix_base: someone else's pull request carries commits of ours that are not pushed yet; this is the commit on GitHub they sit on.
@@ -98,7 +99,7 @@ export interface TransitionInput {
  * conflict: the commit of a waiting pull request that GitHub said conflicts with its base branch; each commit is acted on once.
  * up_to_date_rounds: how often the task's pull request was brought up to date with its base branch; that costs no revision and has its own limit.
  */
-export type TaskNote = 'item_closed' | 'covered_by' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact' | 'fix_base' | 'fix_commits' | 'fix_gave_up' | 'fix_up_to_date' | 'conflict' | 'up_to_date_rounds' | 'ci_skipped';
+export type TaskNote = 'item_closed' | 'covered_by' | 'duplicate_of' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact' | 'fix_base' | 'fix_commits' | 'fix_gave_up' | 'fix_up_to_date' | 'conflict' | 'up_to_date_rounds' | 'ci_skipped';
 
 export type Store = ReturnType<typeof createStore>;
 

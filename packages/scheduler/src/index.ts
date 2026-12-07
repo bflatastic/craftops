@@ -124,9 +124,12 @@ export const planDispatch: PlanDispatch = (input) => {
     const open = unmet(t);
     const dead = open.filter((d) => DEAD_DEPENDENCY.includes(d.state));
     const ids = (list: Task[]) => list.map((d) => d.id);
-    return dead.length
-      ? move(t, 'blocked', `Dependency did not complete: ${dead.map((d) => `${label(d)} (${d.state})`).join(', ')}`, ids(dead))
-      : move(t, 'waiting_dependency', `Waiting for ${names(ids(open))} to complete`, ids(open));
+    if (dead.length) return move(t, 'blocked', `Dependency did not complete: ${dead.map((d) => `${label(d)} (${d.state})`).join(', ')}`, ids(dead));
+    // a blocked dependency does not finish by itself: the wait says whose move it is
+    const stuck = open.filter((d) => d.state === 'blocked').map(taskRef);
+    const reason = `Waiting for ${names(ids(open))} to complete${stuck.length ? ` — ${stuck.join(', ')} ${stuck.length > 1 ? 'are' : 'is'} blocked and ${stuck.length > 1 ? 'need' : 'needs'} you first` : ''}`;
+    // the reason follows what the dependencies do while the task waits
+    return t.state === 'waiting_dependency' ? explain(t, reason) : move(t, 'waiting_dependency', reason, ids(open));
   };
 
   const decide = (t: Task): SchedulerDecision | null => {

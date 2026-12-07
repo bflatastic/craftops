@@ -1,4 +1,4 @@
-import { ATTENTION_STATES, awaitsStart, canTransition, isActive, isTerminal, openedAtOf, TASK_STATES, TaskKind, taskRef, type ActionResult, type AgentRole, type Repo, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
+import { ATTENTION_STATES, awaitsStart, canRetry, canTransition, isActive, isTerminal, openedAtOf, TASK_STATES, TaskKind, taskRef, type ActionResult, type AgentRole, type Repo, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META, type StateMeta } from '@craftops/design-tokens';
 import { wordMatcher } from './fuzzy';
 
@@ -147,7 +147,7 @@ export function isLegal(task: Task, action: TaskActionName, repos: RepoLookup = 
     case 'cancel':
       return canTransition(task.state, 'cancelled');
     case 'retry':
-      return task.state === 'failed' || task.state === 'blocked';
+      return canRetry(task);
     case 'skip_ci':
       return task.state === 'waiting_ci';
     case 'reprioritize':

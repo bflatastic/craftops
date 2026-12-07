@@ -217,11 +217,21 @@ describe('planDispatch: dependencies', () => {
     const pending = task({ state: 'ready_for_merge' });
     const a = task({ state: 'waiting_dependency', dependsOn: [done.id] });
     const b = task({ state: 'waiting_dependency', dependsOn: ['deleted'] });
-    const c = task({ state: 'waiting_dependency', dependsOn: [done.id, pending.id] });
+    const c = task({ state: 'waiting_dependency', dependsOn: [done.id, pending.id], stateReason: `Waiting for #${pending.number} "${pending.title}" to complete` });
     const decisions = plan({ tasks: [done, pending, a, b, c] });
     expect(of(decisions, a)).toMatchObject({ type: 'move', to: 'queued' });
     expect(of(decisions, b)).toMatchObject({ type: 'move', to: 'queued' });
     expect(of(decisions, c)).toBeUndefined();
+  });
+
+  it('says so when what it waits for is blocked, also once it is already waiting', () => {
+    const dep = task({ state: 'blocked' });
+    const fresh = task({ state: 'triaged', dependsOn: [dep.id] });
+    const waiting = task({ state: 'waiting_dependency', dependsOn: [dep.id], stateReason: `Waiting for #${dep.number} "${dep.title}" to complete` });
+    const reason = `Waiting for #${dep.number} "${dep.title}" to complete — #${dep.number} is blocked and needs you first`;
+    const decisions = plan({ tasks: [dep, fresh, waiting] });
+    expect(of(decisions, fresh)).toEqual({ type: 'move', taskId: fresh.id, to: 'waiting_dependency', blockedByTaskIds: [dep.id], reason });
+    expect(of(decisions, waiting)).toEqual({ type: 'explain', taskId: waiting.id, reason });
   });
 
   it.each(['cancelled', 'closed', 'superseded', 'failed'] as const)('blocks when a dependency ended %s', (state) => {

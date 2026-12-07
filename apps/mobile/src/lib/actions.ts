@@ -1,4 +1,4 @@
-import { ROLE_RANK, isActive, isTerminal, type DeviceRole, type TaskAction, type TaskState } from '@craftops/contracts';
+import { ROLE_RANK, canRetry, isActive, isTerminal, type DeviceRole, type TaskAction, type TaskState } from '@craftops/contracts';
 
 export type ActionId = TaskAction['action'];
 
@@ -8,15 +8,15 @@ export const ACTION_PENDING: Record<ActionId, string> = { start: 'Starting…', 
 
 /**
  * Actions the task state machine allows from `state`, most useful first. `startable`: the task waits for the user's
- * go-ahead (see `waitsForStart`), which then comes first.
+ * go-ahead (see `waitsForStart`), which then comes first. `retryable`: see `canRetry`, which needs the task to tell
+ * the user's own pull request from someone else's.
  * Advisory only: the server decides, and answers ok=false with its reason for anything it refuses.
  */
-export function legalActions(state: TaskState, role: DeviceRole = 'admin', startable = false): ActionId[] {
+export function legalActions(state: TaskState, role: DeviceRole = 'admin', startable = false, retryable = canRetry({ state })): ActionId[] {
   // deleting is an admin's call, and an agent at work has to be stopped first: cancel, then delete
   const remove: ActionId[] = ROLE_RANK[role] >= ROLE_RANK.admin && !isActive(state) ? ['delete'] : [];
   if (isTerminal(state)) return remove;
-  // blocked and failed are the two states whose only way forward is back to the queue
-  const retry: ActionId[] = state === 'failed' || state === 'blocked' ? ['retry'] : [];
+  const retry: ActionId[] = retryable ? ['retry'] : [];
   const start: ActionId[] = startable ? ['start'] : [];
   const skip: ActionId[] = state === 'waiting_ci' ? ['skip_ci'] : [];
   return [...start, ...retry, ...skip, state === 'paused' ? 'resume' : 'pause', 'reprioritize', 'cancel', ...remove];
