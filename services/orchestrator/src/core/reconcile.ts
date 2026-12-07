@@ -22,7 +22,7 @@ const login = (name: string) => name.replace(/\[bot\]$/i, '').toLowerCase();
 const sameLabels = (a: string[], b: string[]) => a.length === b.length && a.every((label) => b.includes(label));
 
 /** Deterministic reconciliation with GitHub: no model is involved in anything here. */
-export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | 'settleCi' | 'markReady' | 'autoMerge' | 'checkConflict' | 'resolveFailedCi'>) {
+export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | 'settleCi' | 'markReady' | 'autoMerge' | 'checkConflict' | 'resolveFailedCi' | 'deleteMergedBranch'>) {
   const { store } = ctx;
   const { github } = ctx.ports;
   let lastRun = -Infinity;
@@ -79,8 +79,13 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
     store.transition(task.id, to, { reason, actor: GITHUB });
   };
   /** `completed` exists only here: the tracked pull request was observed as merged while it was ready for merge. */
-  const merged = (task: Task, prNumber: number) =>
-    task.state === 'ready_for_merge' ? leave(task, 'completed', `Pull request #${prNumber} was merged`) : leave(task, 'closed', mergedEarlyReason(prNumber));
+  const merged = (task: Task, prNumber: number) => {
+    const to = task.state === 'ready_for_merge' ? 'completed' : 'closed';
+    if (!canTransition(task.state, to)) return;
+    // CraftOps's own branch has served its purpose, whoever merged it (`deleteMergedBranch`); someone else's is theirs
+    if (ownWork(task) && task.headSha !== null && ctx.policy(task.repoId).publishing.deleteMergedBranches) store.publications.begin(task.id, 'delete_branch', task.headSha);
+    leave(task, to, to === 'completed' ? `Pull request #${prNumber} was merged` : mergedEarlyReason(prNumber));
+  };
   /** The tracked item itself was closed. Remembered, because only then is seeing it open again a reopen. */
   const itemClosed = (task: Task, reason: string) => {
     store.note.set('item_closed', task.id, '1');
@@ -298,6 +303,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
         }),
       );
       await checkCi(repo);
+      for (const pending of store.publications.pending('delete_branch')) if (store.task(pending.taskId)?.repoId === repo.id) await engine.deleteMergedBranch(pending.taskId);
       await reviewAnswers(repo, items);
       await learnOpened(repo);
       const latest = store.repo(repo.id);

@@ -45,6 +45,8 @@ export interface FakeGitHub extends GitHubPort {
   /** what `getCheckLog` answers for the check with this url */
   setCheckLog(url: string, log: string): void;
   protectBranch(repo: Target, branch: string): void;
+  /** the branches `deleteBranch` removed, in order */
+  deletedBranches(repo: Target): string[];
   /** wire to the workspace's push so PR heads and automatic CI follow pushed commits */
   recordPush(remoteUrl: string, branch: string, sha: string): void;
   /** every port call, in order */
@@ -65,13 +67,14 @@ interface RepoState {
   checks: Map<string, CiCheck[]>;
   protectedBranches: Set<string>;
   heads: Map<string, string>;
+  deletedBranches: string[];
   commitTimes: Map<string, string>;
   comments: Map<string, string>;
   /** per comment key: when the latest comment was created, and how many there are */
   posted: Map<string, { at: string; count: number }>;
 }
 
-const PUBLISHING: ReadonlyArray<keyof GitHubPort> = ['createDraftPr', 'markReadyForReview', 'upsertComment', 'mergePullRequest'];
+const PUBLISHING: ReadonlyArray<keyof GitHubPort> = ['createDraftPr', 'markReadyForReview', 'upsertComment', 'mergePullRequest', 'deleteBranch'];
 
 export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
   const now = seed.now ?? Date.now;
@@ -165,6 +168,15 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
       if (get(repo, number).pr?.headSha !== sha) throw Object.assign(new Error('Head branch was modified. Review and try the merge again.'), { status: 409 });
       api.merge(repo, number);
     },
+    async deleteBranch(repo, branch, sha) {
+      const r = state(repo);
+      const inUse = [...r.items.values()].some((i) => i.pr && i.state === 'open' && (i.pr.baseRef === branch || (i.pr.headRef === branch && !i.pr.isFork)));
+      // a branch nobody pushed here is where its pull request left it
+      if (r.deletedBranches.includes(branch) || (r.heads.get(branch) ?? sha) !== sha || inUse) return false;
+      r.heads.delete(branch);
+      r.deletedBranches.push(branch);
+      return true;
+    },
     async upsertComment(repo, number, input) {
       const item = get(repo, number);
       const r = state(repo);
@@ -251,6 +263,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
     setCheckLog(url: string, log: string) {
       checkLogs.set(url, log);
     },
+    deletedBranches: (repo: Target) => [...state(repo).deletedBranches],
     protectBranch(repo: Target, branch: string) {
       state(repo).protectedBranches.add(branch);
     },
@@ -269,7 +282,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
 
   for (const { defaultBranch = 'main', gitUrl, issues = [], prs = [], ...ref } of seed.repos) {
     const slug = repoSlug(ref);
-    repos.set(slug, { ref, defaultBranch, gitUrl: gitUrl ?? `https://github.invalid/${slug}.git`, items: new Map(), diffs: new Map(), discussions: new Map(), checks: new Map(), protectedBranches: new Set(), heads: new Map(), commitTimes: new Map(), comments: new Map(), posted: new Map() });
+    repos.set(slug, { ref, defaultBranch, gitUrl: gitUrl ?? `https://github.invalid/${slug}.git`, items: new Map(), diffs: new Map(), discussions: new Map(), checks: new Map(), deletedBranches: [], protectedBranches: new Set(), heads: new Map(), commitTimes: new Map(), comments: new Map(), posted: new Map() });
     for (const issue of issues) add(slug, 'issue', issue);
     for (const pr of prs) add(slug, 'pull_request', pr);
   }

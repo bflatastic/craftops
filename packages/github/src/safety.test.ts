@@ -26,7 +26,7 @@ const FORBIDDEN = [
 ];
 
 // the only calls in this package that change anything on GitHub
-const ALLOWED_WRITES = ['issues.createComment', 'issues.updateComment', 'pulls.create', 'pulls.merge'];
+const ALLOWED_WRITES = ['git.deleteRef', 'issues.createComment', 'issues.updateComment', 'pulls.create', 'pulls.merge'];
 
 it('scans the package sources', () => {
   expect(sources.sort()).toEqual(['app.ts', 'config.ts', 'index.ts', 'webhook.ts']);

@@ -78,9 +78,11 @@ describe('issue → draft PR pipeline', () => {
     await h.core.idle();
     // a finished task leaves no worktree behind
     expect(h.workspace.removed).toEqual([task.id]);
+    // and its branch is gone from GitHub, whoever merged
+    expect(h.github.deletedBranches(REPO)).toEqual([task.branch]);
 
     // merging by itself is off by default: the core never asked GitHub to merge, nor called anything beyond its narrow surface
-    const allowed: Array<keyof GitHubPort> = ['botLogin', 'listRepos', 'listWorkItems', 'getWorkItem', 'getChecks', 'getPullRequestDiff', 'getPullRequestDiscussion', 'repliedBefore', 'isBranchProtected', 'gitAccess', 'findOpenPrByHead', 'createDraftPr', 'markReadyForReview', 'upsertComment'];
+    const allowed: Array<keyof GitHubPort> = ['botLogin', 'listRepos', 'listWorkItems', 'getWorkItem', 'getChecks', 'getPullRequestDiff', 'getPullRequestDiscussion', 'repliedBefore', 'isBranchProtected', 'gitAccess', 'findOpenPrByHead', 'createDraftPr', 'markReadyForReview', 'upsertComment', 'deleteBranch'];
     expect([...new Set(h.github.calls.map((c) => c.method))].filter((m) => !allowed.includes(m))).toEqual([]);
     expect(h.github.calls.some((c) => /merge/i.test(c.method))).toBe(false);
     await h.core.stop();
@@ -312,7 +314,8 @@ describe('merging by itself (publishing.autoMerge)', () => {
     expect(merges(h)).toEqual([[prNumber, headSha]]);
     expect(h.github.item(REPO, prNumber!)).toMatchObject({ merged: true, state: 'closed' });
     expect(h.task(number)).toMatchObject({ state: 'completed', stateReason: `Pull request #${prNumber} was merged by CraftOps` });
-    expect(h.detail(number).timeline.map((e) => e.type)).toContain('publication.merged');
+    expect(h.detail(number).timeline.map((e) => e.type)).toEqual(expect.arrayContaining(['publication.merged', 'publication.branch_deleted']));
+    expect(h.github.deletedBranches(REPO)).toEqual([h.task(number).branch]);
     // the community pull request is ready too, and stays for a maintainer
     expect(h.task(community.number, 'pr_review').state).toBe('ready_for_merge');
     expect(h.github.item(REPO, community.number).merged).toBe(false);
@@ -403,10 +406,51 @@ describe('merging a reviewed pull request by itself (publishing.autoMergeReviewe
     expect(h.github.item(REPO, fix.number)).toMatchObject({ merged: true, state: 'closed' });
     expect(h.task(fix.number, 'pr_review')).toMatchObject({ state: 'completed', stateReason: `Pull request #${fix.number} was merged by CraftOps` });
     expect(h.detail(fix.number, 'pr_review').timeline.map((e) => e.type)).toContain('publication.merged');
+    // it merged this one itself, so its branch goes too
+    expect(h.github.deletedBranches(REPO)).toEqual([fix.pr!.headRef]);
     expect(h.task(workflow.number, 'pr_review')).toMatchObject({ state: 'ready_for_merge', stateReason: 'Not merged by CraftOps: Change touches restricted path ".github/workflows/ci.yml" — needs human review. Merge it yourself.' });
     expect(h.github.item(REPO, workflow.number).merged).toBe(false);
     // nothing was ever pushed to either branch
     expect(h.workspace.pushes).toEqual([]);
+    await h.core.stop();
+  });
+
+  it('leaves a branch alone that is not its to delete: merged by a person, in a fork, or still needed by an open pull request', async () => {
+    const h = harness();
+    await h.enable();
+    const byPerson = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
+    await h.settle();
+    h.github.merge(REPO, byPerson.number);
+    await h.settle();
+    expect(h.task(byPerson.number, 'pr_review').state).toBe('completed');
+
+    h.policy('publishing:\n  autoMergeReviewedPrs: true\n');
+    const fork = h.pr('From a fork', { pr: { headRef: 'patch-1', isFork: true, headRepo: 'mika/app' } });
+    const lower = h.pr('First half', { pr: { headRef: 'stack-1' } });
+    // a draft, so it stays open: it builds on the branch of the one above
+    h.github.addPr(REPO, { title: 'Second half', author: 'mika', draft: true, pr: { headRef: 'stack-2', baseRef: 'stack-1' } });
+    await h.settle();
+    await h.round();
+    for (const pr of [fork, lower]) expect(h.github.item(REPO, pr.number).merged).toBe(true);
+    expect(h.github.deletedBranches(REPO)).toEqual([]);
+    expect(h.detail(fork.number, 'pr_review').timeline.at(-1)!.message).toBe(`Branch patch-1 of pull request #${fork.number} was not deleted: The branch lives in a fork, which is its owner’s to delete.`);
+    expect(h.detail(lower.number, 'pr_review').timeline.map((e) => e.type)).toContain('publication.branch_kept');
+    // asked once, not at every pass
+    h.clock.advance(1000);
+    await h.settle();
+    expect(h.github.calls.filter((c) => c.method === 'deleteBranch')).toHaveLength(1);
+    await h.core.stop();
+  });
+
+  it('deletes no branch when the rule is off', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy('publishing:\n  autoMergeReviewedPrs: true\n  deleteMergedBranches: false\n');
+    const fix = h.pr('Fix ruler labels');
+    await h.settle();
+    await h.round();
+    expect(h.github.item(REPO, fix.number).merged).toBe(true);
+    expect(h.github.calls.some((c) => c.method === 'deleteBranch')).toBe(false);
     await h.core.stop();
   });
 
@@ -950,20 +994,64 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     const h = harness();
     await h.enable();
     h.policy(FIXING);
-    h.codex.script.review = [asks, approves, asks];
+    const held = gate();
+    h.codex.script.review = [asks, { ...approves, until: held.promise }, asks];
     h.claude.script.implement = fixer();
-    // the fix itself touches a restricted path: parked for a person, and never pushed when they let it continue
-    h.workspace.changes = () => ['.github/workflows/ci.yml'];
     const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
-    await h.settle();
-    const parked = h.task(pr.number, 'pr_review');
-    expect(parked).toMatchObject({ state: 'blocked', stateReason: expect.stringContaining('restricted path .github/workflows/ci.yml') });
-    expect(h.core.taskAction(parked.id, { action: 'retry' }, USER).ok).toBe(true);
+    await h.pump(12);
+    expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'reviewing', revision: 1 });
+    // what the fix changed becomes a restricted path while its review runs: the gate is the last line of defence
+    h.policy(`${FIXING}paths:\n  restricted: ["src/"]\n`);
+    held.open();
     await h.settle();
 
     expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'changes_requested', headSha: pr.pr!.headSha });
     expect(h.workspace.pushes).toEqual([]);
     expect(h.core.events({ type: 'publication.denied', limit: 5 }).map((e) => e.message)).toEqual([`Pushing the fix for #${pr.number} was denied by the gate`]);
+    await h.core.stop();
+  });
+
+  it('fixes a pull request that changes a restricted path itself, as long as its own commits change none', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy(FIXING);
+    h.codex.script.review = [asks, approves];
+    h.claude.script.implement = fixer();
+    const pr = h.pr('Run the workflows on pull requests again', { pr: { headRef: 'ci-triggers' } });
+    const theirs = pr.pr!.headSha;
+    h.github.setDiff(REPO, pr.number, 'diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -1 +1 @@\n-a\n+b\n');
+    await h.settle();
+
+    const task = h.task(pr.number, 'pr_review');
+    expect(task).toMatchObject({ state: 'waiting_ci', revision: 1, reviewVerdict: 'approve' });
+    expect(h.workspace.pushes).toEqual([expect.objectContaining({ branch: 'ci-triggers', sha: task.headSha, onto: theirs })]);
+    // the fixer was told what it may not change
+    expect(h.claude.calls[0]!.prompt).toContain('Do not change any file that matches one of these paths, even where the pull request itself does: .github/, **/*.pem, **/.env*, infra/secrets/.');
+    // and merging it stays with a person, whatever its checks say
+    h.policy(`${FIXING}  autoMergeReviewedPrs: true\n`);
+    h.github.setChecks(REPO, task.headSha!, [{ name: 'ci/test' }]);
+    h.clock.advance(1000);
+    await h.settle();
+    expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'ready_for_merge', stateReason: expect.stringContaining('Change touches restricted path ".github/workflows/ci.yml"') });
+    expect(h.github.item(REPO, pr.number).merged).toBe(false);
+    await h.core.stop();
+  });
+
+  it('gives a fix up that would change a restricted path itself, and never pushes it', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy(FIXING);
+    h.codex.script.review = [asks, asks];
+    h.claude.script.implement = fixer();
+    h.workspace.changes = () => ['.github/workflows/ci.yml'];
+    const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
+    await h.settle();
+
+    expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'changes_requested', headSha: pr.pr!.headSha });
+    expect(h.detail(pr.number, 'pr_review').timeline.some((e) => typeof e.data.reason === 'string' && e.data.reason.startsWith('The fix would change restricted path .github/workflows/ci.yml.'))).toBe(true);
+    expect(h.workspace.pushes).toEqual([]);
+    // told once, and not tried again for this commit
+    expect(h.claude.calls).toHaveLength(1);
     await h.core.stop();
   });
 

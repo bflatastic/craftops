@@ -199,6 +199,25 @@ describe('checkPublication: pushing a fix onto someone else’s pull request', (
   it('still opens no pull request for it', () => expectDenied(fix({ operation: 'create_draft_pr' }), /someone else opened/));
 });
 
+describe('checkPublication: deleting the branch of a merged pull request', () => {
+  const remove = (over: Partial<PublicationRequest> = {}) => request({ operation: 'delete_branch', theirBranch: { fork: false, writable: true }, ...over });
+  it('allows it for the bot’s own branch and for a branch of this repository', () => {
+    expect(checkPublication(remove())).toEqual({ allowed: true, reasons: [] });
+    expect(checkPublication(remove({ task: prReview(), branch: 'fix-zoom' }))).toEqual({ allowed: true, reasons: [] });
+  });
+  it('denies it when the rule is off', () => expectDenied(remove({ policy: Policy.parse({ publishing: { deleteMergedBranches: false } }) }), /publishing\.deleteMergedBranches/));
+  it('never deletes the default branch', () => expectDenied(remove({ branch: 'main' }), /the default branch/));
+  it('never deletes a branch the rules or GitHub protect', () => {
+    expectDenied(remove({ branch: 'release/1.0', policy: Policy.parse({ branches: { protected: ['release/*'] } }) }), /protected/);
+    expectDenied(remove({ branchProtected: true }), /protected/);
+  });
+  it('never deletes a branch in a fork', () => expectDenied(remove({ theirBranch: { fork: true, writable: true } }), /lives in a fork/));
+  it('denies it in a disabled or read-only repository', () => {
+    expectDenied(remove({ repo: repo({ enabled: false }) }), /disabled/);
+    expectDenied(remove({ repo: repo({ mode: 'read_only' }) }), /read-only/);
+  });
+});
+
 describe('checkPublication: fail closed', () => {
   it('denies every operation it does not know', () => {
     for (const operation of ['force_push', 'approve', undefined]) {
