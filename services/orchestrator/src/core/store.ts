@@ -97,9 +97,10 @@ export interface TransitionInput {
  * fix_gave_up: the commit of someone else's pull request that CraftOps stopped trying to fix; it is left to its author.
  * fix_up_to_date: set while our commits on someone else's pull request only bring it up to date with its base branch (the review approved it).
  * conflict: the commit of a waiting pull request that GitHub said conflicts with its base branch; each commit is acted on once.
+ * ci_failed: the commit of a reviewed pull request whose failed CI checks were acted on (a fix started, or the comment names them); each commit is acted on once.
  * up_to_date_rounds: how often the task's pull request was brought up to date with its base branch; that costs no revision and has its own limit.
  */
-export type TaskNote = 'item_closed' | 'covered_by' | 'duplicate_of' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact' | 'fix_base' | 'fix_commits' | 'fix_gave_up' | 'fix_up_to_date' | 'conflict' | 'up_to_date_rounds' | 'ci_skipped';
+export type TaskNote = 'item_closed' | 'covered_by' | 'duplicate_of' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact' | 'fix_base' | 'fix_commits' | 'fix_gave_up' | 'fix_up_to_date' | 'conflict' | 'up_to_date_rounds' | 'ci_skipped' | 'ci_failed';
 
 export type Store = ReturnType<typeof createStore>;
 

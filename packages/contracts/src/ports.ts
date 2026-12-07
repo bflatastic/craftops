@@ -92,6 +92,8 @@ export interface GitHubPort {
   listWorkItems(repo: RepoRef, since?: string): Promise<WorkItem[]>;
   getWorkItem(repo: RepoRef, number: number): Promise<WorkItem | null>;
   getChecks(repo: RepoRef, sha: string, baseRef?: string): Promise<CiCheck[]>;
+  /** The end of a failed check's log, up to its last error: what tells a fixer why it failed. `url` is the check's own (`CiCheck.url`). Null when there is no log to read: not a GitHub Actions job, or the log is gone. */
+  getCheckLog(repo: RepoRef, url: string): Promise<string | null>;
   getPullRequestDiff(repo: RepoRef, number: number): Promise<string>;
   /** everything said on a pull request so far, oldest first */
   getPullRequestDiscussion(repo: RepoRef, number: number): Promise<DiscussionEntry[]>;

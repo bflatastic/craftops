@@ -54,6 +54,8 @@ const localToCheck = (result: ValidationResult, finishedAt: string): CheckInput 
   name: result.name, required: result.required, status: result.status, command: result.command, durationMs: result.durationMs, outputTail: result.outputTail, url: null, finishedAt,
 });
 
+/** how many failed CI checks have the end of their log put in front of the fixer: a prompt has room for a few */
+const MAX_CHECK_LOGS = 3;
 /** The checks that decide: the required ones, or every reported check when the repository marks none as required. */
 const deciding = <C extends CiStatus>(ci: C[]): C[] => (ci.some((c) => c.required) ? ci.filter((c) => c.required) : ci);
 /**
@@ -241,6 +243,10 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
 
   /** A person decided that this commit does not wait for its checks (`skipCi`). */
   const ciSkipped = (taskId: string, sha: string | null) => sha !== null && store.note.get('ci_skipped', taskId) === sha;
+  /** the CI checks of a commit that decide and failed */
+  const failedCi = (taskId: string, sha: string) => deciding(store.checksOf(taskId).filter((c) => c.sha === sha && c.source === 'ci')).filter((c) => c.status === 'failed');
+  /** Those of them that hold the commit back: none where CI is not required, or a person skipped it for this commit. */
+  const failingCi = (task: Task, sha: string) => (ctx.policy(task.repoId).validation.requireCi && !ciSkipped(task.id, sha) ? failedCi(task.id, sha) : []);
   const readyReason = (task: Task, how: string) => `${how} — ready for a ${task.kind === 'pr_review' ? 'maintainer' : 'human to review and merge'}`;
 
   /**
@@ -283,7 +289,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       const problem = failed ? `CI failed on ${at}: ${verdict.detail}` : `Waiting for CI: ${verdict.detail}`;
       // the bot fixes its own commit; a commit someone else owns waits for them
       if (failed && !others) return rt.revise(task, problem, `CI still failing after ${plural(task.revision, 'revision')}: ${verdict.detail}`, next);
-      const reason = failed ? `${problem} — waiting for a new commit` : problem;
+      // a failure `resolveFailedCi` already acted on and is not fixing: said so, because nothing more happens here
+      const reason = failed ? `${problem} — ${store.note.get('ci_failed', taskId) === sha ? 'not fixed by CraftOps, ' : ''}waiting for a new commit` : problem;
       // same commit, same review: only the CI evidence is gone, so nothing is re-implemented or re-reviewed
       if (task.state === 'ready_for_merge') return void store.transition(taskId, 'waiting_ci', { ...next, reason });
       // a commit CraftOps pushed onto someone's pull request is its own to fix too, while the rules and the fixes last
@@ -422,8 +429,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const ws = await openWorkspace(task, repo, policy);
     if ((foreign || fixing) && ws.headSha !== task.headSha) throw new RunFailure('validation', 'The workspace is not at the commit that was pushed to the branch');
 
-    const evidence = store.checksOf(task.id).filter((c) => c.sha === task.headSha);
-    const failedChecks = [...evidence.filter((c) => c.source === 'local' && c.required), ...deciding(evidence.filter((c) => c.source === 'ci'))].filter((c) => c.status === 'failed');
+    const failedChecks = task.headSha === null ? [] : [...store.checksOf(task.id).filter((c) => c.sha === task.headSha && c.source === 'local' && c.required && c.status === 'failed'), ...failedCi(task.id, task.headSha)];
     const findings = task.reviewedSha === task.headSha && task.reviewVerdict === 'request_changes' ? store.findingsOf(task.id).filter((f) => f.status === 'open' && (!fixing || mustFix(f))) : [];
     const hasWork = task.headSha !== null && ws.headSha === task.headSha && ws.headSha !== ws.baseSha;
     // work that is already committed and has nothing to fix (parked for a scope lock, crash, re-queue) is not redone; someone else's commit is never built on
@@ -460,9 +466,12 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         const doing = merged.conflicts.length ? `Resolving the conflict with ${baseRefOf(task, repo)} in ${plural(merged.conflicts.length, 'file')}` : `Bringing it up to date with ${baseRefOf(task, repo)}: git found no conflict`;
         rt.step(run, () => void store.updateTask(task.id, { stateReason: doing }));
       }
+      // CI reports only which check failed: the end of its log says why. Without it the agent works from the name alone.
+      const logged = new Set(failedChecks.filter((check) => check.source === 'ci' && check.url).slice(0, MAX_CHECK_LOGS));
+      const withLogs = await Promise.all(failedChecks.map(async (check) => (logged.has(check) ? { ...check, outputTail: await github.getCheckLog(repo, check.url!).then((log) => log && rt.redact(log), () => null) } : check)));
       ({ output, result } = await rt.agent(stage, 'implement', {
         cwd: ws.path, readOnly: false, system: SYSTEM_PROMPT.implement(ctx.workflowMd(), ctx.ruleFiles(repo.id, task.kind), fixing),
-        prompt: implementPrompt({ item, repo, task, findings, failedChecks, operator: operatorMessages(task.id, run.id), merged: merged && { base: baseRefOf(task, repo), conflicts: merged.conflicts } }),
+        prompt: implementPrompt({ item, repo, task, findings, failedChecks: withLogs, operator: operatorMessages(task.id, run.id), merged: merged && { base: baseRefOf(task, repo), conflicts: merged.conflicts } }),
         resumeSession: store.runsOf(task.id).find((r) => r.role === 'implement' && r.sessionRef)?.sessionRef ?? null, readDirs: readDirs(task.id),
       }));
       const question = output.needsHuman;
@@ -682,7 +691,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       const findings = store.findingsOf(taskId).filter((f) => f.sha === head && f.status === 'open');
       const author = thankable(task.author, await github.botLogin());
       const { summary, conflictsWith } = reviewRecord(taskId, head);
-      const body = reviewComment(head, summary ?? '', findings, { author, note: await firstContactNote(task, repo, author), conflictsWith, pushed: fixCommits(taskId) });
+      const body = reviewComment(head, summary ?? '', findings, { author, note: await firstContactNote(task, repo, author), conflictsWith, pushed: fixCommits(taskId), failedChecks: failingCi(task, head).map((check) => check.name) });
       // acting as a person, the account also speaks for its owner and their other tools: a commit it already commented on gets no second comment
       const { url, already = false } = await github.upsertComment(repo, task.number, { marker: REVIEW_MARKER, oldMarkers: OLD_REVIEW_MARKERS, body, unlessAnswered: head });
       store.write(() => {
@@ -1005,6 +1014,43 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     if ((await resolveConflict(taskId, head)) === null) checked.at = 0;
   }
 
+  /**
+   * CI failed on a pull request whose commit the review approved: nobody is left to say so, and the task would wait for
+   * a commit that may never come. It is fixed here when the rules allow it (`mayFix`): the implementer gets the failed
+   * checks with the end of their logs, and its commit is validated, reviewed and pushed like any other fix. Otherwise the
+   * comment on the pull request is written again and names the checks. Each commit is acted on once; when its checks stop
+   * failing (someone ran them again) the comment is written once more, without them.
+   */
+  async function resolveFailedCi(taskId: string): Promise<void> {
+    const task = store.mustTask(taskId);
+    const head = task.headSha;
+    if (task.kind !== 'pr_review' || head === null || !waitingAt(task, head) || task.reviewedSha !== head || ctx.paused() || rt.busy.has(taskId)) return;
+    const names = failingCi(task, head).map((check) => check.name);
+    const failed = task.state === 'waiting_ci' && names.length > 0;
+    if (failed === (store.note.get('ci_failed', taskId) === head)) return;
+    const repo = repoOf(task);
+    const policy = ctx.policy(repo.id);
+    const pr = failed ? (await github.getWorkItem(repo, task.number))?.pr : null;
+    // a new commit is on its way in: that one is reviewed, and its own checks decide
+    if (failed && pr?.headSha !== head) return;
+    // a diff GitHub will not hand out (too large) cannot be checked for restricted paths, so it is not fixed
+    const files = pr ? await github.getPullRequestDiff(repo, task.number).then(pathsIn, () => null) : null;
+    const fix = !!pr && files !== null && (await mayFix(task, repo, policy, pr, files, false));
+    store.write(() => {
+      const now = store.task(taskId);
+      if (!now || !waitingAt(now, head) || now.reviewedSha !== head) return;
+      store.note.set('ci_failed', taskId, failed ? head : null);
+      if (fix) {
+        store.note.set('fix_up_to_date', taskId, null);
+        return rt.revise(now, `CI failed on ${short(head)}: ${names.join(', ')} — fixing it`, 'The fixes for this pull request are used up', { actor: GITHUB, data: { sha: head } });
+      }
+      if (!policy.publishing.postReviewComments) return;
+      store.publications.drop(taskId, 'comment', head);
+      store.publications.begin(taskId, 'comment', head);
+    });
+    if (!fix) await postReviewComment(taskId);
+  }
+
   const stages: Record<AgentRole, (stage: StageContext) => Promise<void>> = { triage, implement, validate, review, plan };
-  return { stages, conclude, reviewDone, settleCi, skipCi, postReviewComment, markReady, autoMerge, checkConflict };
+  return { stages, conclude, reviewDone, settleCi, skipCi, postReviewComment, markReady, autoMerge, checkConflict, resolveFailedCi };
 }

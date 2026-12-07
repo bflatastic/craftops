@@ -23,7 +23,9 @@ describe('CI decides "ready" (H1, H2)', () => {
 
     h.github.setChecks(REPO, sha, [{ name: 'ci/test', status: 'failed' }, { name: 'ci/build', status: 'pending' }]);
     await h.settle();
-    expect(task()).toMatchObject({ state: 'waiting_ci', stateReason: `CI failed on ${short(sha)}: ci/test — waiting for a new commit` });
+    // nothing here may fix it (the rules are the defaults), and the reason says so
+    expect(task()).toMatchObject({ state: 'waiting_ci', stateReason: `CI failed on ${short(sha)}: ci/test — not fixed by CraftOps, waiting for a new commit` });
+    expect(h.claude.calls).toEqual([]);
 
     h.github.setChecks(REPO, sha, [{ name: 'ci/test' }, { name: 'ci/build', status: 'pending' }]);
     await h.settle();

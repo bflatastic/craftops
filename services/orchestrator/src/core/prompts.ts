@@ -324,6 +324,9 @@ export const commitSubject = (text: string): string => {
   return neutral(line.length > 72 ? `${line.slice(0, 72).replace(/\s+\S*$/, '')}…` : line, 73).trim() || 'Update';
 };
 
+/** a name someone else chose (a branch, a check), shown as code */
+const inCode = (name: string): string => `\`${publishable(name, 100).replaceAll('`', '')}\``;
+
 const findingLine = (f: Pick<Finding, 'severity' | 'file' | 'line' | 'title' | 'rationale'>) =>
   `- **${publishable(f.title, 200)}** (${f.severity}${f.file ? `, \`${publishable(f.file, 200).replaceAll('`', '')}${f.line === null ? '' : `:${f.line}`}\`` : ''}): ${publishable(f.rationale, 2000)}`;
 
@@ -340,12 +343,14 @@ export interface ReviewAddress {
   conflictsWith?: string | null;
   /** the commits CraftOps pushed to the pull request's branch itself */
   pushed?: FixCommit[];
+  /** the CI checks that failed on this commit and are not being fixed here, by name */
+  failedChecks?: string[];
 }
 
 /** One comment per PR, updated in place: the reviewer's words to the author, what was pushed for them, then what must change, apart from what is optional. */
 export function reviewComment(sha: string, summary: string, findings: Array<Pick<Finding, 'severity' | 'file' | 'line' | 'title' | 'rationale'>>, to: ReviewAddress = {}): string {
-  const { author = null, note = '', conflictsWith = null, pushed = [] } = to;
-  const base = conflictsWith && `\`${publishable(conflictsWith, 100).replaceAll('`', '')}\``;
+  const { author = null, note = '', conflictsWith = null, pushed = [], failedChecks = [] } = to;
+  const base = conflictsWith && inCode(conflictsWith);
   const must = findings.filter(mustFix);
   const optional = findings.filter((f) => !mustFix(f));
   const letter = publishable(summary, 4000).replace(/^What I checked:/m, '**What I checked:**');
@@ -355,6 +360,7 @@ export function reviewComment(sha: string, summary: string, findings: Array<Pick
     ...(must.length ? ['**Before this can merge:**', must.slice(0, MAX_FINDINGS).map(findingLine).join('\n')] : []),
     ...(optional.length ? ['**Optional:**', optional.slice(0, MAX_FINDINGS).map(findingLine).join('\n')] : []),
     ...(base ? [`**Conflicts:** this branch conflicts with ${base}. Could you rebase it onto ${base}, or merge ${base} into it?`] : []),
+    ...(failedChecks.length ? [`**CI:** ${failedChecks.length === 1 ? 'this check' : 'these checks'} failed on this commit: ${failedChecks.slice(0, MAX_FINDINGS).map((name) => inCode(name)).join(', ')}${failedChecks.length > MAX_FINDINGS ? ` and ${failedChecks.length - MAX_FINDINGS} more` : ''}.${author ? ' Could you take a look?' : ''}`] : []),
     ...(note ? [note] : []),
     `_Reviewed at \`${sha.slice(0, 7)}\`._`,
   ].join('\n\n');
