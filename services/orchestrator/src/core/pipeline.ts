@@ -594,7 +594,9 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const item = await itemOf(task, repo);
     const pr = isPr ? await pullRequestContext(task, repo, item) : undefined;
     const checks = store.checksOf(task.id).filter((c) => c.sha === head);
-    const { output, result } = await rt.agent(stage, 'review', { cwd: ws.path, readOnly: true, system: SYSTEM_PROMPT.review(ctx.ruleFiles(repo.id, task.kind)), prompt: reviewPrompt({ item, repo, sha: head, diff, checks, operator: operatorMessages(task.id), pr }), resumeSession: null, readDirs: readDirs(task.id) });
+    // what the last review asked for, when this is another commit: the reviewer judges the fix instead of starting over
+    const earlier = store.findingsOf(task.id).filter((f) => f.status === 'open' && f.sha !== head);
+    const { output, result } = await rt.agent(stage, 'review', { cwd: ws.path, readOnly: true, system: SYSTEM_PROMPT.review(ctx.ruleFiles(repo.id, task.kind)), prompt: reviewPrompt({ item, repo, sha: head, diff, checks, operator: operatorMessages(task.id), pr, earlier }), resumeSession: null, readDirs: readDirs(task.id) });
 
     const watched = watchedPr(task);
     const current = watched === null ? await workspace.headSha(ws.path) : ((await github.getWorkItem(repo, watched))?.pr?.headSha ?? null);
