@@ -694,6 +694,68 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     await h.core.stop();
   });
 
+  it('fixes a check that failed on a pull request the review approved, from the end of its log', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy(FIXING);
+    h.codex.script.review = [approves, approves];
+    h.claude.script.implement = fixer({ summary: 'Use clamp for the panel width' });
+    const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
+    const theirs = pr.pr!.headSha;
+    const url = 'https://github.com/acme/widgets/actions/runs/7/job/42';
+    h.github.setChecks(REPO, theirs, [{ name: 'ci/lint', status: 'failed', url }, { name: 'ci/test' }]);
+    h.github.setCheckLog(url, 'error: clamp-like pattern without using clamp function');
+    await h.settle();
+
+    const task = h.task(pr.number, 'pr_review');
+    expect(task).toMatchObject({ state: 'waiting_ci', revision: 1, reviewedSha: task.headSha, reviewVerdict: 'approve' });
+    expect(task.headSha).not.toBe(theirs);
+    expect(transitions(h, pr.number)).toEqual(['triaged', 'queued', 'validating', 'reviewing', 'draft_pr', 'waiting_ci', 'revising', 'validating', 'reviewing', 'draft_pr', 'waiting_ci']);
+    expect(h.detail(pr.number, 'pr_review').timeline.some((e) => e.data.reason === `CI failed on ${theirs.slice(0, 7)}: ci/lint — fixing it`)).toBe(true);
+    // the fixer was told which check failed, and why
+    expect(h.claude.calls).toHaveLength(1);
+    expect(h.claude.calls[0]!.prompt).toMatch(/Failed checks:[\s\S]*- ci\/lint \S+\/job\/42\nerror: clamp-like pattern without using clamp function/);
+    // its commit was reviewed and pushed on top of theirs, and the comment says what was pushed instead of asking them
+    expect(h.workspace.pushes).toEqual([expect.objectContaining({ branch: 'fix-rulers', sha: task.headSha, onto: theirs })]);
+    expect(lastComment(h)).toContain('**What I pushed to your branch**');
+    expect(lastComment(h)).not.toContain('**CI:**');
+    await h.core.stop();
+  });
+
+  it('names the failed check in its comment when it may not fix the pull request, once per commit, and takes that back when the check passes', async () => {
+    const h = harness();
+    await h.enable();
+    // publishing.fixReviewedPrs stays off
+    h.policy('publishing:\n  postReviewComments: true\n');
+    const pr = h.pr('Fix ruler labels');
+    const theirs = pr.pr!.headSha;
+    await h.settle();
+    expect(h.task(pr.number, 'pr_review').state).toBe('ready_for_merge');
+    const comments = () => h.github.publications().filter((c) => c.method === 'upsertComment').length;
+    expect(comments()).toBe(1);
+
+    h.github.setChecks(REPO, theirs, [{ name: 'ci/lint', status: 'failed' }, { name: 'ci/test' }]);
+    h.clock.advance(1000);
+    await h.settle();
+    await h.settle();
+    expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'waiting_ci', headSha: theirs, revision: 0, stateReason: `CI failed on ${theirs.slice(0, 7)}: ci/lint — not fixed by CraftOps, waiting for a new commit` });
+    expect(lastComment(h)).toContain('**CI:** this check failed on this commit: `ci/lint`. Could you take a look?');
+    expect(comments()).toBe(2);
+    expect(h.claude.calls).toEqual([]);
+    expect(h.workspace.pushes).toEqual([]);
+
+    // someone ran the check again and it passed
+    h.github.setChecks(REPO, theirs, [{ name: 'ci/lint' }, { name: 'ci/test' }]);
+    h.clock.advance(1000);
+    await h.settle();
+    expect(h.task(pr.number, 'pr_review').state).toBe('ready_for_merge');
+    expect(lastComment(h)).not.toContain('**CI:**');
+    expect(comments()).toBe(3);
+    // one review did all of it
+    expect(h.codex.calls).toHaveLength(1);
+    await h.core.stop();
+  });
+
   it('fixes a pull request opened by the person it acts as without that switch, and takes up the ones that waited for their author', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'craftops-own-pr-'));
     const dbPath = join(dir, 'craftops.db');

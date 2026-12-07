@@ -261,6 +261,19 @@ describe('getChecks', () => {
 });
 
 describe('reads', () => {
+  it('reads the end of a failed job’s log, up to its last error and without colour codes or timestamps', async () => {
+    const line = (text: string) => `2026-01-01T10:00:00.1234567Z ${text}`;
+    const log = [line('x'.repeat(9000)), line('\u001b[1m\u001b[91merror\u001b[0m: clamp-like pattern'), line('##[error]Process completed with exit code 1.'), line('Post job cleanup.')].join('\n');
+    const { github, calls } = setup({ [`GET ${R}/actions/jobs/42/logs`]: { body: log } });
+    const excerpt = await github.getCheckLog(repo, 'https://github.com/acme/widgets/actions/runs/7/job/42');
+    expect(excerpt).toMatch(/^x+\nerror: clamp-like pattern\n##\[error\]Process completed with exit code 1\.$/);
+    expect(excerpt!.length).toBeLessThanOrEqual(8000);
+    // a check that is no Actions job has no log to ask for, and a log that is gone is no error
+    expect(await github.getCheckLog(repo, 'https://sonarcloud.io/dashboard?id=widgets')).toBeNull();
+    expect(await github.getCheckLog(repo, 'https://github.com/acme/widgets/actions/runs/7/job/43')).toBeNull();
+    expect(calls.filter((call) => call.route.includes('/actions/')).map((call) => call.route)).toEqual([`GET ${R}/actions/jobs/42/logs`, `GET ${R}/actions/jobs/43/logs`]);
+  });
+
   it('requests the diff media type', async () => {
     const { github } = setup({
       [`GET ${R}/pulls/2`]: ({ headers }) => (headers.get('accept')?.includes('diff') ? { body: 'diff --git a/x b/x\n' } : { status: 500, body: { message: 'expected the diff media type' } }),

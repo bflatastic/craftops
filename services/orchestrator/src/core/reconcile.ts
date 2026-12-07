@@ -22,7 +22,7 @@ const login = (name: string) => name.replace(/\[bot\]$/i, '').toLowerCase();
 const sameLabels = (a: string[], b: string[]) => a.length === b.length && a.every((label) => b.includes(label));
 
 /** Deterministic reconciliation with GitHub: no model is involved in anything here. */
-export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | 'settleCi' | 'markReady' | 'autoMerge' | 'checkConflict'>) {
+export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | 'settleCi' | 'markReady' | 'autoMerge' | 'checkConflict' | 'resolveFailedCi'>) {
   const { store } = ctx;
   const { github } = ctx.ports;
   let lastRun = -Infinity;
@@ -184,7 +184,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
     }
   }
 
-  /** Looks for conflicts with the base branch on pull requests that wait. Reads CI for tasks that wait for it, and again for tasks already marked ready: a check that fails or re-runs later takes "ready" back. */
+  /** Looks for conflicts with the base branch on pull requests that wait. Reads CI for tasks that wait for it and acts on a check that failed, and again for tasks already marked ready: a check that fails or re-runs later takes "ready" back. */
   async function checkCi(repo: Repo): Promise<void> {
     const { requireCi } = ctx.policy(repo.id).validation;
     for (const listed of store.tasksIn(repo.id)) {
@@ -199,6 +199,8 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
       const sha = task.headSha;
       if (sha === null || (task.state !== 'waiting_ci' && !(requireCi && task.state === 'ready_for_merge'))) continue;
       engine.settleCi(task.id, sha, requireCi ? cleanCi(await github.getChecks(repo, sha, task.baseRef ?? undefined)) : []);
+      // a failed check on a reviewed pull request is fixed here, or its author is told
+      await engine.resolveFailedCi(task.id);
     }
     // straight after CI was read again: a merge never rests on a check result older than this pass
     for (const task of store.tasksIn(repo.id)) {

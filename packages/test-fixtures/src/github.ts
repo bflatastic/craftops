@@ -42,6 +42,8 @@ export interface FakeGitHub extends GitHubPort {
   /** when a commit was made; one without a time counts as newer than every comment */
   commitAt(repo: Target, sha: string, at: string): void;
   setChecks(repo: Target, sha: string, checks: Array<Partial<CiCheck> & { name: string }>): void;
+  /** what `getCheckLog` answers for the check with this url */
+  setCheckLog(url: string, log: string): void;
   protectBranch(repo: Target, branch: string): void;
   /** wire to the workspace's push so PR heads and automatic CI follow pushed commits */
   recordPush(remoteUrl: string, branch: string, sha: string): void;
@@ -77,6 +79,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
   const bot = seed.botLogin ?? 'craftops-test[bot]';
   const repos = new Map<string, RepoState>();
   const pushedAt = new Map<string, number>();
+  const checkLogs = new Map<string, string>();
   const timeline = [...(seed.timeline ?? [])].sort((a, b) => a.atMs - b.atMs);
   const calls: FakeGitHub['calls'] = [];
   const repliedTo = new Set<string>();
@@ -134,6 +137,7 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
       const status = now() - pushed >= seed.autoCi.passAfterMs ? 'passed' : 'pending';
       return seed.autoCi.names.map((name) => ({ name, status, required: true, url: null }));
     },
+    getCheckLog: async (_repo, url) => checkLogs.get(url) ?? null,
     getPullRequestDiff: async (repo, number) =>
       state(repo).diffs.get(number) ?? `diff --git a/src/pr-${number}.ts b/src/pr-${number}.ts\n--- a/src/pr-${number}.ts\n+++ b/src/pr-${number}.ts\n@@ -1 +1,2 @@\n export {};\n+// change at ${get(repo, number).pr?.headSha}\n`,
     getPullRequestDiscussion: async (repo, number) => structuredClone(state(repo).discussions.get(number) ?? []),
@@ -243,6 +247,9 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
     },
     setChecks(repo: Target, sha: string, checks: Array<Partial<CiCheck> & { name: string }>) {
       state(repo).checks.set(sha, checks.map((c) => ({ status: 'passed', required: true, url: null, ...c })));
+    },
+    setCheckLog(url: string, log: string) {
+      checkLogs.set(url, log);
     },
     protectBranch(repo: Target, branch: string) {
       state(repo).protectedBranches.add(branch);

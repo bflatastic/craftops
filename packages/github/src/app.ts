@@ -52,6 +52,16 @@ function toWorkItem(repo: RepoRef, issue: Issue, pull: Pull | null): WorkItem {
 const toCheckStatus = (pending: boolean, outcome: string | null): CiCheck['status'] =>
   pending ? 'pending' : outcome === 'success' ? 'passed' : outcome === 'skipped' || outcome === 'neutral' ? 'skipped' : 'failed';
 
+const LOG_EXCERPT = 8000;
+/** The part of a job's log that says why it failed: without colour codes and timestamps, the text up to the last error GitHub marked. */
+const logExcerpt = (log: string): string => {
+  // eslint-disable-next-line no-control-regex -- the escape character starts every colour code
+  const text = log.replace(/\u001b\[[0-9;]*m/g, '').replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /gm, '');
+  const marked = text.lastIndexOf('##[error]');
+  const end = marked < 0 ? text.length : text.indexOf('\n', marked) + 1 || text.length;
+  return text.slice(Math.max(0, end - LOG_EXCERPT), end).trim();
+};
+
 /** Rejection handler: resolves to the fallback for the listed HTTP statuses and rethrows everything else, rate limits included. */
 const onStatus =
   <F>(fallbacks: Record<number, F>) =>
@@ -249,6 +259,14 @@ function createPort(identity: Identity): GitHubPort {
         // a required check with no report yet is listed as pending, so the ones that did report never read as the whole requirement
         ...[...required].filter((name) => !names.has(name)).map((name) => ({ name, status: 'pending' as const, required: true, url: null })),
       ];
+    },
+
+    async getCheckLog(repo, url) {
+      const job = /\/actions\/runs\/\d+\/job\/(\d+)/.exec(url)?.[1];
+      if (!job) return null;
+      const { gh, at } = await on(repo);
+      const log = await gh.rest.actions.downloadJobLogsForWorkflowRun({ ...at, job_id: Number(job) }).then((response) => response.data, onStatus({ 404: null, 410: null }));
+      return typeof log === 'string' ? logExcerpt(log) : null;
     },
 
     async getPullRequestDiff(repo, number) {
