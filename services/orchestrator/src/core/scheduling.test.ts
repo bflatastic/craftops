@@ -287,6 +287,44 @@ describe('dependencies', () => {
   });
 });
 
+describe('duplicates', () => {
+  it('sets a duplicate aside also when triage turned it down, and frees the original that waited for it', async () => {
+    const h = harness();
+    await h.enable();
+    const held = gate();
+    // the original names its duplicate as something to wait for; the duplicate is turned down as one
+    h.claude.script.triage = (req) =>
+      workItemNumberOf(req) === 1 ? triage(req, { dependsOn: [2] }) : { until: held.promise, output: { ...defaultOutput(req), eligible: false, ineligibleReason: 'This is a duplicate of #1.', duplicateOf: 1 } };
+    h.issue('Korean input replaces text');
+    h.issue('Hangul typing broken');
+    await h.pump(10);
+    expect(h.task(1)).toMatchObject({ state: 'waiting_dependency', dependsOn: [h.task(2).id] });
+
+    held.open();
+    await h.settle();
+    expect(h.task(2)).toMatchObject({ state: 'superseded', stateReason: 'Duplicate of #1' });
+    expect(h.task(1)).toMatchObject({ state: 'waiting_ci', dependsOn: [] });
+    await h.core.stop();
+  });
+
+  it('takes on one of two issues that each call the other the original', async () => {
+    const h = harness();
+    await h.enable();
+    const held = gate();
+    // both are read at the same time, so each still sees the other as open
+    h.claude.script.triage = (req) => ({ until: held.promise, output: { ...defaultOutput(req), eligible: false, ineligibleReason: 'Already tracked.', duplicateOf: workItemNumberOf(req) === 1 ? 2 : 1 } });
+    h.issue('Add video to files');
+    h.issue('Video in files');
+    await h.pump(10);
+    held.open();
+    await h.settle();
+
+    const states = [h.task(1).state, h.task(2).state].sort();
+    expect(states).toEqual(['superseded', 'waiting_ci']);
+    await h.core.stop();
+  });
+});
+
 describe('budgets and rate limits', () => {
   it('starts no new AI run once the daily budget is spent, and says so on the waiting tasks', async () => {
     const h = harness();

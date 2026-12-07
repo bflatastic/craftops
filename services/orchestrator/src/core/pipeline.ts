@@ -302,6 +302,13 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
 
   /* ───── triage ───── */
 
+  /** The tasks a task was set aside for as a duplicate: its original, that one's original, and so on. */
+  function duplicateChain(taskId: string): string[] {
+    const chain: string[] = [];
+    for (let at = store.note.get('duplicate_of', taskId); at !== null && !chain.includes(at); at = store.note.get('duplicate_of', at)) chain.push(at);
+    return chain;
+  }
+
   async function triage(stage: StageContext): Promise<void> {
     const { run } = stage;
     const task = store.mustTask(run.taskId);
@@ -316,18 +323,29 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     });
 
     rt.complete(run, {}, (current) => {
-      if (!output.eligible) {
-        agentSays(run, output.ineligibleReason ?? 'This is not something I can do by myself.');
-        return void store.transition(task.id, 'blocked', { runId: run.id, reason: `Triage: ${firstLine(output.ineligibleReason ?? '') || 'not suitable for automation'}` });
-      }
       const others = siblings();
-      // a duplicate or dependency the service does not track is a guess, not a fact
-      if (output.duplicateOf !== null && others.some((t) => t.number === output.duplicateOf)) {
-        return void store.transition(task.id, 'superseded', { runId: run.id, reason: `Duplicate of ${taskRef({ kind: task.kind, number: output.duplicateOf })}` });
-      }
       const byId = new Map(others.map((t) => [t.id, t]));
       const reaches = (from: Task, target: string, seen = new Set<string>()): boolean =>
         from.dependsOn.some((id) => id === target || (!seen.has(id) && seen.add(id) && byId.has(id) && reaches(byId.get(id)!, target, seen)));
+      // a duplicate or dependency the service does not track is a guess, not a fact
+      const original = output.duplicateOf === null ? undefined : others.find((t) => t.number === output.duplicateOf);
+      // Two issues that each name the other as the original would both be set aside, and the work done by nobody:
+      // the one set aside first stays so, and this one is the original.
+      const setAsideForThis = original !== undefined && original.state === 'superseded' && duplicateChain(original.id).includes(task.id);
+      store.note.set('duplicate_of', task.id, null);
+      if (original && !setAsideForThis) {
+        store.note.set('duplicate_of', task.id, original.id);
+        // what waited for this task waits for the original instead, and the original itself for nothing
+        for (const t of others) {
+          if (t.dependsOn.includes(task.id)) store.updateTask(t.id, { dependsOn: [...new Set(t.dependsOn.flatMap((id) => (id !== task.id ? [id] : t.id === original.id || reaches(original, t.id) ? [] : [original.id])))] });
+        }
+        return void store.transition(task.id, 'superseded', { runId: run.id, reason: `Duplicate of ${taskRef(original)}` });
+      }
+      // turned down only as a duplicate of a task that is itself set aside for this one: it is taken on
+      if (!output.eligible && !setAsideForThis) {
+        agentSays(run, output.ineligibleReason ?? 'This is not something I can do by myself.');
+        return void store.transition(task.id, 'blocked', { runId: run.id, reason: `Triage: ${firstLine(output.ineligibleReason ?? '') || 'not suitable for automation'}` });
+      }
       // never create a cycle: two tasks waiting on each other would wait forever
       const dependsOn = others.filter((t) => output.dependsOn.includes(t.number) && !reaches(t, task.id)).map((t) => t.id);
       const patch: TaskPatch = { scope: withCoarseLocks(cleanScope(output.scope), policy), complexity: output.complexity, dependsOn, plan: output.summary };
@@ -609,7 +627,11 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         // the bot's own commit is published next, and so is a fix; for anyone else's commit, CI decides between ready and waiting
         store.updateTask(task.id, patch);
         if (others && onto === null) settleCi(task.id, head, ci, { runId: run.id, data: input.data });
-      } else if (isPr) store.transition(task.id, 'changes_requested', { ...input, reason: `Review found ${plural(findings.length, 'issue')} on ${short(head)} — waiting for the author` });
+      } else if (isPr) {
+        // their own pull request that was being fixed here has no other author to wait for: it is theirs to fix, or to hand back with a retry
+        const next = !task.contributorOwned && store.note.get('fix_gave_up', task.id) !== null ? 'CraftOps stopped fixing it. Retry to have it fixed again' : 'waiting for the author';
+        store.transition(task.id, 'changes_requested', { ...input, reason: `Review found ${plural(findings.length, 'issue')} on ${short(head)} — ${next}` });
+      }
       else rt.revise(fresh, `Review requested changes (${plural(findings.length, 'finding')})`, `Revision limit reached: the review still requests changes after ${plural(fresh.revision, 'revision')}`, input);
     }, result);
     if (!applied) return;

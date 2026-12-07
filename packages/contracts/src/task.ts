@@ -360,6 +360,13 @@ const NEEDS_MORE_THAN_START: readonly TaskState[] = ['paused', 'blocked', 'faile
 export const awaitsStart = (task: Pick<Task, 'state' | 'startedAt'> & { kind?: TaskKind }, repo: Pick<Repo, 'autoStart'> | null | undefined): boolean =>
   (repo?.autoStart === false || task.kind === 'feature') && task.startedAt === null && !isTerminal(task.state) && !includes(NEEDS_MORE_THAN_START, task.state);
 
+/**
+ * Whether a person can send the task back to work: it stopped, or it is a pull request of the person CraftOps acts as
+ * that was given back to them. A retry starts the fix rounds over.
+ */
+export const canRetry = (task: Pick<Task, 'state'> & Partial<Pick<Task, 'kind' | 'contributorOwned'>>): boolean =>
+  task.state === 'failed' || task.state === 'blocked' || (task.state === 'changes_requested' && task.kind === 'pr_review' && task.contributorOwned === false);
+
 /** Shown with the grants when a repository is enabled: what starts, and what does not. */
 export const enableNote = (repo: Pick<Repo, 'autoStart'>): string =>
   repo.autoStart

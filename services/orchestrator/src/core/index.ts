@@ -3,7 +3,7 @@ import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { backup as sqliteBackup } from 'node:sqlite';
-import { RuleFile, ZERO_USAGE, awaitsStart, canTransition, chatFilesProblem, isTerminal, ownWork, repoSlug, resumeTarget, ruleFilesProblem, taskRef } from '@craftops/contracts';
+import { RuleFile, ZERO_USAGE, awaitsStart, canRetry, canTransition, chatFilesProblem, isTerminal, ownWork, repoSlug, resumeTarget, ruleFilesProblem, taskRef } from '@craftops/contracts';
 import type { ActionResult, Actor, Change, Policy, PolicyDocument, PolicyIssue, PolicyUpdate, Repo, SendMessageBody, ServerStatus, SetupItem, Task, TaskAction, TaskState } from '@craftops/contracts';
 import { DEFAULT_POLICY_YAML, DEFAULT_RULE_FILES, DEFAULT_WORKFLOW_MD, RULE_FILES_VERSION, resolvePolicy, upgradeRuleFiles, upgradeWorkflowMd } from '@craftops/policy';
 import { heldAlone, scopesOverlap } from '@craftops/scheduler';
@@ -217,13 +217,17 @@ export function createCore(opts: CoreOptions): Core {
         store.transition(task.id, 'cancelled', { actor, reason: `Cancelled by ${actor.id}` });
         return null;
       case 'retry':
-        if (task.state !== 'failed' && task.state !== 'blocked') return `Only failed or blocked tasks can be retried; this task is ${words(task.state)}`;
+        if (!canRetry(task)) return `Only failed or blocked tasks can be retried; this task is ${words(task.state)}`;
         // parked by reconciliation, which also releases it: a retry must not put ineligible work back in the queue
         if (task.stateReason?.startsWith(INELIGIBLE)) return `${task.stateReason}. It continues by itself once that changes.`;
         // a fresh attempt budget and no leftover backoff, or the scheduler would park it again at once.
         // An issue that never got a scope is triaged first: the scheduler sends it there from the queue.
         store.backoffs.clear('task', task.id);
-        store.transition(task.id, 'queued', { actor, reason: `Retry requested by ${actor.id}`, patch: { attempts: 0, ...started } });
+        // A person asked, so the fix rounds start over too: without that a task parked at their limit is parked again by the next review.
+        store.note.set('fix_gave_up', task.id, null);
+        // their own pull request that was given back to them is reviewed again, and that review hands it to the fixer
+        if (task.state === 'changes_requested' && task.headSha !== null) store.publications.drop(task.id, 'comment', task.headSha);
+        store.transition(task.id, 'queued', { actor, reason: `Retry requested by ${actor.id}`, patch: { attempts: 0, revision: 0, ...started, ...(task.state === 'changes_requested' && { reviewedSha: null, reviewVerdict: null }) } });
         return null;
       case 'skip_ci':
         return engine.skipCi(task, actor);

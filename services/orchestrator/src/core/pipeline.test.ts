@@ -166,6 +166,12 @@ describe('issue → draft PR pipeline', () => {
     expect(findings.at(-1)!.sha).toBe(task.headSha);
     expect(h.github.publications()).toEqual([]);
     expect(h.workspace.pushes).toEqual([]);
+
+    // a person sends it back: the implementer takes up what is open, and the revisions start over instead of parking it again at the next review
+    expect(h.core.taskAction(task.id, { action: 'retry' }, USER).ok).toBe(true);
+    await h.settle();
+    expect(h.task(number)).toMatchObject({ state: 'blocked', revision: 2 });
+    expect(h.claude.calls.filter((c) => c.role === 'implement')).toHaveLength(6);
     await h.core.stop();
   });
 
@@ -775,6 +781,39 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     h.clock.advance(1000);
     await h.settle();
     expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'ready_for_merge', headSha: next, revision: 0 });
+    await h.core.stop();
+  });
+
+  it('hands a person’s own pull request back to them when the fixes are used up, says so, and fixes it again on a retry', async () => {
+    let time = Date.UTC(2026, 0, 15, 12);
+    const clock = { now: () => time, advance: (ms: number) => void (time += ms) };
+    const github = createFakeGitHub({ now: clock.now, repos: [{ owner: 'acme', name: 'app' }], botLogin: 'ada', personal: true });
+    const h = harness({ world: { github, workspace: createFakeWorkspace(), clock } });
+    await h.enable();
+    h.policy(`${VALIDATION}  runContributorCode: host\nreview:\n  maxRevisions: 1\n`);
+    h.codex.script.review = asks;
+    h.claude.script.implement = fixer();
+    const pr = h.pr('Hand-made fix', { author: 'ada', pr: { headRef: 'fix-rulers' } });
+    const theirs = h.pr('Their fix', { pr: { headRef: 'their-fix' } });
+    const mine = pr.pr!.headSha;
+    await h.settle();
+
+    const left = h.task(pr.number, 'pr_review');
+    expect(left).toMatchObject({ state: 'changes_requested', contributorOwned: false, headSha: mine, revision: 1 });
+    // there is no other author to wait for
+    expect(left.stateReason).toMatch(/^Review found 1 issue on \w{7} — CraftOps stopped fixing it\. Retry to have it fixed again$/);
+    expect(h.task(theirs.number, 'pr_review').stateReason).toMatch(/waiting for the author$/);
+    expect(h.workspace.pushes).toEqual([]);
+
+    // someone else's pull request waits for its author, not for a retry
+    expect(h.core.taskAction(h.task(theirs.number, 'pr_review').id, { action: 'retry' }, USER)).toMatchObject({ ok: false, error: 'Only failed or blocked tasks can be retried; this task is changes requested' });
+    let reviews = 0;
+    h.codex.script.review = () => (reviews++ ? approves : asks);
+    expect(h.core.taskAction(left.id, { action: 'retry' }, USER).ok).toBe(true);
+    await h.settle();
+    const task = h.task(pr.number, 'pr_review');
+    expect(task).toMatchObject({ state: 'waiting_ci', revision: 1, reviewedSha: task.headSha, reviewVerdict: 'approve' });
+    expect(h.workspace.pushes).toEqual([expect.objectContaining({ branch: 'fix-rulers', sha: task.headSha, onto: mine })]);
     await h.core.stop();
   });
 

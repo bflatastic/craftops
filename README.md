@@ -152,6 +152,8 @@ GitHub Actions workflows are intentionally not included yet; the planned build m
 | Task is "Blocked" | Read its cause. Fix the underlying issue, then **Retry**. Common: restricted path touched, revision limit reached, credentials rejected. |
 | Task waits on scope | Another task is changing the same shared file (`paths.coarseLock`), or the same files while `concurrency.shareFiles` is off; it starts when that one leaves the pipeline. Cancel one if two wait on each other. |
 | PR stuck in "Waiting for CI" | A required check has not reported. CraftOps never marks a PR ready on missing evidence by itself. To go on without the checks, press **Skip CI** on the task (desktop and mobile): it asks first, and applies to that commit only. |
+| Blocked on "Revision limit reached", or your own PR says "CraftOps stopped fixing it" | The review still asked for changes after `review.maxRevisions` rounds. Press **Retry**: the rounds start over. Someone else's PR waits for its author instead. |
+| "Waiting for #… to complete — #… is blocked and needs you first" | The task it waits for is blocked. Retry or settle that one; the waiting task goes on by itself once it is merged. |
 | Agents idle, queue not empty | Automation paused, budget cap reached, or provider backoff — the top bar and each task say which. |
 | Unauthorized after it worked | The device was revoked or its token expired (90 days). Pair again. |
 

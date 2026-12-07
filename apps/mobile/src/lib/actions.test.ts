@@ -25,6 +25,9 @@ describe('legalActions', () => {
     expect(legalActions('failed')[0]).toBe('retry');
     expect(legalActions('blocked')[0]).toBe('retry');
     expect(legalActions('queued')).not.toContain('retry');
+    // a pull request waiting for its author: only the user's own can be sent back to be fixed
+    expect(legalActions('changes_requested')).not.toContain('retry');
+    expect(legalActions('changes_requested', 'operator', false, true)[0]).toBe('retry');
   });
 
   it('offers to skip CI only while a task waits for it', () => {
