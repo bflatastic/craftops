@@ -173,10 +173,14 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
           final = message;
           // on a subscription login the figure is what the API would have charged, not a bill
           run.usage(cli ? { ...usageOf(message), estimated: true } : usageOf(message));
-          if (message.subtype === 'error_max_budget_usd' || (message.is_error && run.state.usage.costUsd > req.limits.maxCostUsd)) run.stop('budget');
-          // The first result is the answer. The SDK closes its side after it, so a turn the CLI starts later (a background
-          // command ended) has every tool call refused and ends in prose that would replace a good answer.
-          break;
+          if (message.subtype === 'error_max_budget_usd' || (message.is_error && run.state.usage.costUsd > req.limits.maxCostUsd)) {
+            run.stop('budget');
+            break;
+          }
+          // An answer ends the run. The SDK closes its side after it, so a turn the CLI starts later (a background command
+          // ended) has every tool call refused and ends in prose that would replace it. A result without an answer does not:
+          // a resumed session first reports the commands its last run left behind, in a turn of its own, before the prompt.
+          if (message.subtype === 'success' && message.structured_output != null) break;
         }
       }
 
