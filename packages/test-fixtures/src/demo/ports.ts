@@ -119,7 +119,7 @@ export function createDemoPorts({ speed = 1, seed = buildDemoSeed(Date.now()), n
       const size = files.reduce((n, f) => n + f.additions + f.deletions, 0);
       const duplicate = numbersAfter(item?.body ?? '', 'duplicate of')[0] ?? null;
       const output: TriageOutput = {
-        eligible: true, ineligibleReason: null, classification: item?.labels.includes('bug') ? 'bug' : 'feature', complexity: size > 200 ? 'large' : size > 40 ? 'medium' : 'small',
+        eligible: true, askReporter: null, ineligibleReason: null, classification: item?.labels.includes('bug') ? 'bug' : 'feature', complexity: size > 200 ? 'large' : size > 40 ? 'medium' : 'small',
         scope: files.length ? [...new Set(files.map((f) => dirOf(f.path)))] : [`src/${found?.dir ?? 'task'}/`], duplicateOf: duplicate, dependsOn: numbersAfter(item?.body ?? '', 'depends on'),
         summary: `Self-contained change in ${files.length ? dirOf(files[0]!.path) : 'one module'}.`,
       };
@@ -130,7 +130,7 @@ export function createDemoPorts({ speed = 1, seed = buildDemoSeed(Date.now()), n
       const revision = req.prompt.includes('This is a revision.');
       const output: ImplementOutput = {
         summary: item?.title ?? 'Implement the requested change', plan: files.length ? `Change ${files.map((f) => f.path).join(', ')} and cover it with a test.` : 'Change the module and cover it with a test.',
-        commitType: item?.labels.includes('bug') ? 'fix' : 'feat', testsChanged: true, needsHuman: null,
+        commitType: item?.labels.includes('bug') ? 'fix' : 'feat', testsChanged: true, askReporter: null, needsHuman: null,
         reply: operatorWrote(req) ? 'Understood. I made the change you asked for and added a test for it.' : null,
       };
       return {

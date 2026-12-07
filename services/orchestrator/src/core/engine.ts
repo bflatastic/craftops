@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { AI_ROLES, ATTENTION_STATES, ROLE_OUTPUT, ZERO_USAGE, addUsage, awaitsStart, canTransition, taskRef, toolLogLine } from '@craftops/contracts';
+import { AI_ROLES, ATTENTION_STATES, PARKED_STATES, ROLE_OUTPUT, ZERO_USAGE, addUsage, awaitsStart, canTransition, taskRef, toolLogLine } from '@craftops/contracts';
 import type { AgentRole, AgentRunRequest, AgentRunResult, FailureClass, Policy, RuleFile, Run, SchedulerDecision, SchedulerInput, Task, TaskKind, TaskState, Usage } from '@craftops/contracts';
 import { backoffMs, diskIsLow, planDispatch, scopesOverlap } from '@craftops/scheduler';
 import { redactSecrets } from '@craftops/worker';
@@ -506,7 +506,7 @@ export function createEngine(ctx: Ctx) {
 
   const RECLAIM_EVERY_MS = 10 * 60_000;
   /** the work is done for now: the pull request is open, the review is posted, or a person has to look */
-  const AT_REST = new Set<TaskState>([...ATTENTION_STATES, 'waiting_ci', 'changes_requested']);
+  const AT_REST = new Set<TaskState>([...ATTENTION_STATES, ...PARKED_STATES, 'waiting_ci', 'changes_requested']);
   /** the tasks at rest whose build output was deleted when they came to rest */
   const rested = new Set<string>();
   let freeDisk: number | null = null;
@@ -599,6 +599,7 @@ export function createEngine(ctx: Ctx) {
     checkConflict: pipeline.checkConflict,
     resolveFailedCi: pipeline.resolveFailedCi,
     deleteMergedBranch: pipeline.deleteMergedBranch,
+    askReporter: pipeline.askReporter,
     /** Posts review comments whose intent was recorded before the process ended. */
     replay(): void {
       for (const pending of store.publications.pending('comment')) track(pipeline.postReviewComment(pending.taskId));

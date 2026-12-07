@@ -58,6 +58,17 @@ describe('filterTasks', () => {
     expect(ids(filterTasks(tasks, view({ status: 'g:done' }), repos))).toBe('e');
     expect(ids(filterTasks(tasks, view({ status: 'completed' }), repos))).toBe('e');
   });
+  it('lists what was set aside only when it is asked for, like finished work, and never as needing the user or as upcoming', () => {
+    const all = [...tasks, makeTask({ id: 's', state: 'set_aside' }), makeTask({ id: 'w', state: 'waiting_reporter' })];
+    expect(ids(filterTasks(all, DEFAULT_VIEW, repos))).toBe('abcdw');
+    expect(ids(filterTasks(all, view({ done: true }), repos))).toBe('abcdesw');
+    expect(ids(filterTasks(all, view({ status: 'g:aside' }), repos))).toBe('s');
+    expect(ids(filterTasks(all, view({ status: 'set_aside' }), repos))).toBe('s');
+    expect(ids(filterTasks(all, view({ status: NEEDS_YOU }), repos))).toBe('c');
+    // a task that waits for its reporter is not lined up: nobody knows when the answer comes
+    expect(ids(upcomingTasks(all))).toBe('a');
+    expect(parseView('status=g%3Aaside').status).toBe('g:aside');
+  });
   it('filters to what needs the user: blocked, failed and ready for merge review', () => {
     const ready = makeTask({ id: 'f', state: 'ready_for_merge' });
     expect(ids(filterTasks([...tasks, ready], view({ status: NEEDS_YOU }), repos))).toBe('cf');

@@ -82,7 +82,7 @@ describe('issue → draft PR pipeline', () => {
     expect(h.github.deletedBranches(REPO)).toEqual([task.branch]);
 
     // merging by itself is off by default: the core never asked GitHub to merge, nor called anything beyond its narrow surface
-    const allowed: Array<keyof GitHubPort> = ['botLogin', 'listRepos', 'listWorkItems', 'getWorkItem', 'getChecks', 'getPullRequestDiff', 'getPullRequestDiscussion', 'repliedBefore', 'isBranchProtected', 'gitAccess', 'findOpenPrByHead', 'createDraftPr', 'markReadyForReview', 'upsertComment', 'deleteBranch'];
+    const allowed: Array<keyof GitHubPort> = ['botLogin', 'listRepos', 'listWorkItems', 'getWorkItem', 'getChecks', 'getPullRequestDiff', 'getPullRequestDiscussion', 'getIssueComments', 'repliedBefore', 'isBranchProtected', 'gitAccess', 'findOpenPrByHead', 'createDraftPr', 'markReadyForReview', 'upsertComment', 'deleteBranch'];
     expect([...new Set(h.github.calls.map((c) => c.method))].filter((m) => !allowed.includes(m))).toEqual([]);
     expect(h.github.calls.some((c) => /merge/i.test(c.method))).toBe(false);
     await h.core.stop();
@@ -218,12 +218,141 @@ describe('issue → draft PR pipeline', () => {
     await h.core.stop();
   });
 
+  describe('an issue that lacks something only its reporter knows (publishing.askReporters)', () => {
+    const ASKING = 'publishing:\n  askReporters: true\n';
+    const declined = (askReporter: string | null) => ({ output: { eligible: false, ineligibleReason: 'No steps to reproduce.', askReporter, classification: 'bug', complexity: 'small', scope: ['*'], duplicateOf: null, dependsOn: [], summary: 'Unclear.' } });
+    const stuck = (askReporter: string | null) => ({ output: { summary: 's', plan: 'p', commitType: 'fix', testsChanged: false, needsHuman: 'I could not reproduce the crash.', askReporter, reply: null } });
+    const QUESTION = 'Thanks for the report. To look into it I need:\n\n1. Which version are you on?\n2. What did you click before it crashed? Fixes #1 <!-- x --> @someone';
+    const calls = (h: ReturnType<typeof harness>, role: 'triage' | 'implement') => h.claude.calls.filter((c) => c.role === role);
+    const bodyOf = (call: { args: unknown[] }) => (call.args[2] as { body: string }).body;
+
+    it('sets the issue aside when triage turns it down, and asks nobody while the rule is off or the reporter is a bot', async () => {
+      const h = harness();
+      await h.enable();
+      h.claude.script.triage = declined(QUESTION);
+      const off = h.issue('It crashes', { author: 'riley' });
+      await h.settle();
+      expect(h.task(off)).toMatchObject({ state: 'set_aside', stateReason: 'Triage: No steps to reproduce.' });
+
+      h.policy(ASKING);
+      const bot = h.issue('Bump left-pad', { author: 'dependabot[bot]' });
+      await h.settle();
+      expect(h.task(bot).state).toBe('set_aside');
+      expect(h.github.publications()).toEqual([]);
+      // set aside is not a decision of the user's: nothing is announced, and a retry takes it up again
+      expect(h.core.events({ type: 'task.transition', limit: 50 }).filter((e) => e.data.to === 'set_aside').map((e) => e.level)).toEqual(['info', 'info']);
+      expect(h.core.taskAction(h.task(off).id, { action: 'retry' }, USER)).toMatchObject({ ok: true });
+      await h.core.stop();
+    });
+
+    it('asks the reporter once on the issue, waits, and triages again with the answer', async () => {
+      const h = harness();
+      await h.enable();
+      h.policy(ASKING);
+      h.claude.script.triage = [declined(QUESTION), {}];
+      const number = h.issue('It crashes', { author: 'riley' });
+      await h.settle();
+      expect(h.task(number)).toMatchObject({ state: 'waiting_reporter', stateReason: 'Asked @riley on the issue — No steps to reproduce.' });
+      expect(h.github.publications()).toHaveLength(1);
+      expect(h.github.publications()[0]).toMatchObject({ method: 'upsertComment', args: [expect.anything(), number, { marker: 'question-for-reporter' }] });
+      const body = bodyOf(h.github.publications()[0]!);
+      // addressed to the reporter and to nobody else, unable to close an issue or to forge a marker, and without the product's name
+      expect(body.startsWith('@riley Thanks for the report.')).toBe(true);
+      expect(body).toContain('2. What did you click before it crashed? #1 &lt;!-- x -->');
+      expect(body).not.toContain('@someone');
+      expect(body).not.toMatch(/craftops/i);
+      expect(h.detail(number).messages.at(-1)!.text).toContain('Question for the reporter:');
+
+      // nothing is asked twice, and a bot's comment is no answer
+      h.clock.advance(60_000);
+      h.github.say(REPO, number, 'stale[bot]', 'This issue is stale.');
+      await h.settle();
+      expect(h.github.publications()).toHaveLength(1);
+      expect(calls(h, 'triage')).toHaveLength(1);
+      expect(h.task(number).state).toBe('waiting_reporter');
+
+      h.clock.advance(60_000);
+      h.github.say(REPO, number, 'riley', 'Version 2.3 on Windows: open a file, press Export.');
+      await h.settle();
+      expect(calls(h, 'triage')).toHaveLength(2);
+      expect(calls(h, 'triage')[1]!.prompt).toContain('@riley, ');
+      expect(calls(h, 'triage')[1]!.prompt).toContain('Version 2.3 on Windows: open a file, press Export.');
+      expect(h.detail(number).timeline.map((e) => e.message)).toContain(`#${number} waiting_reporter → queued: @riley answered on the issue — continuing`);
+      expect(h.task(number).state).toBe('waiting_ci');
+      await h.core.stop();
+    });
+
+    it('asks from the implementer too, goes on with the answer, and asks at most twice', async () => {
+      const h = harness();
+      await h.enable();
+      h.policy(ASKING);
+      h.claude.script.implement = stuck('Which file were you exporting?');
+      const number = h.issue('Export crashes', { author: 'riley' });
+      await h.settle();
+      expect(h.task(number)).toMatchObject({ state: 'waiting_reporter', stateReason: 'Asked @riley on the issue — I could not reproduce the crash.' });
+      expect(h.github.publications()).toHaveLength(1);
+
+      h.clock.advance(60_000);
+      h.github.say(REPO, number, 'another-user', 'Same here with a 40 MB PSD.');
+      await h.settle();
+      // anyone who has the problem can answer: the implementer reads it and, still stuck, asks once more
+      expect(calls(h, 'implement')).toHaveLength(2);
+      expect(calls(h, 'implement')[1]!.prompt).toContain('Same here with a 40 MB PSD.');
+      expect(h.task(number).state).toBe('waiting_reporter');
+      expect(h.github.publications()).toHaveLength(2);
+
+      h.clock.advance(60_000);
+      h.github.say(REPO, number, 'riley', 'No idea, sorry.');
+      await h.settle();
+      // a third question would be nagging: the task is the user's now
+      expect(calls(h, 'implement')).toHaveLength(3);
+      expect(h.task(number)).toMatchObject({ state: 'blocked', stateReason: 'The agent stopped and asks for a human: I could not reproduce the crash.' });
+      expect(h.github.publications()).toHaveLength(2);
+      await h.core.stop();
+    });
+
+    it('posts the question at a later pass when GitHub was out of reach, and leaves the task to the user when the rule was switched off meanwhile', async () => {
+      const h = harness();
+      await h.enable();
+      h.policy(ASKING);
+      h.claude.script.triage = declined('Which version are you on?');
+      let offline = true;
+      h.github.intercept.upsertComment = (phase) => {
+        if (phase === 'before' && offline) throw new Error('socket hang up');
+      };
+      const asked = () => h.core.events({ type: 'publication.question', limit: 10 });
+      const number = h.issue('It crashes', { author: 'riley' });
+      await h.settle();
+      expect(h.task(number).state).toBe('waiting_reporter');
+      expect(asked()).toEqual([]);
+
+      offline = false;
+      h.clock.advance(60_000);
+      await h.settle();
+      expect(asked()).toHaveLength(1);
+
+      // the rule is switched off while a question waits to be posted: it is not posted, and the task is the user's
+      offline = true;
+      const second = h.issue('It hangs', { author: 'riley' });
+      h.clock.advance(60_000);
+      await h.settle();
+      expect(h.task(second).state).toBe('waiting_reporter');
+      h.policy('publishing:\n  askReporters: false\n');
+      offline = false;
+      h.clock.advance(60_000);
+      await h.settle();
+      expect(h.task(second)).toMatchObject({ state: 'blocked', stateReason: expect.stringMatching(/^The reporter was not asked: .*publishing\.askReporters.* The question is in the chat\.$/) });
+      expect(asked()).toHaveLength(1);
+      await h.core.stop();
+    });
+  });
+
   it('parks a task whose agent asks for a human, produces nothing, or returns an invalid answer', async () => {
     const h = harness();
     await h.enable();
     h.claude.script.implement = (req) => {
       const n = workItemNumberOf(req);
-      if (n === 1) return { output: { summary: 's', plan: 'p', commitType: 'fix', testsChanged: false, needsHuman: 'The issue contradicts itself.', reply: null } };
+      if (n === 1) return { output: { summary: 's', plan: 'p', commitType: 'fix', testsChanged: false, askReporter: null, needsHuman: 'The issue contradicts itself.', reply: null } };
       return n === 3 ? { output: { nonsense: true } } : {};
     };
     h.workspace.changes = ({ branch }) => (branch.includes('issue-2') ? null : ['src/x.ts']);
@@ -679,7 +808,7 @@ describe('community pull requests', () => {
 
 describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () => {
   const FIXING = `${VALIDATION}  runContributorCode: host\npublishing:\n  fixReviewedPrs: true\n  postReviewComments: true\n`;
-  const fixer = (over: Record<string, unknown> = {}) => ({ output: { summary: 'Handle the empty case', plan: '', commitType: 'fix', testsChanged: true, needsHuman: null, reply: null, ...over } });
+  const fixer = (over: Record<string, unknown> = {}) => ({ output: { summary: 'Handle the empty case', plan: '', commitType: 'fix', testsChanged: true, askReporter: null, needsHuman: null, reply: null, ...over } });
   const asks = { output: { ...changes('Off by one'), summary: 'Thanks @mika, one thing.' } };
   const approves = { output: { verdict: 'approve', summary: 'Thanks @mika, this works now.', findings: [] } };
   const transitions = (h: ReturnType<typeof harness>, number: number) => h.detail(number, 'pr_review').timeline.filter((e) => e.type === 'task.transition').map((e) => e.data.to);
@@ -933,7 +1062,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     expect(h.workspace.pushes).toEqual([]);
 
     // someone else's pull request waits for its author, not for a retry
-    expect(h.core.taskAction(h.task(theirs.number, 'pr_review').id, { action: 'retry' }, USER)).toMatchObject({ ok: false, error: 'Only failed or blocked tasks can be retried; this task is changes requested' });
+    expect(h.core.taskAction(h.task(theirs.number, 'pr_review').id, { action: 'retry' }, USER)).toMatchObject({ ok: false, error: 'Only a task that stopped can be retried; this task is changes requested' });
     let reviews = 0;
     h.codex.script.review = () => (reviews++ ? approves : asks);
     expect(h.core.taskAction(left.id, { action: 'retry' }, USER).ok).toBe(true);
@@ -949,7 +1078,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     await h.enable();
     h.policy(FIXING);
     h.codex.script.review = asks;
-    h.claude.script.implement = fixer({ needsHuman: 'Which spacing is wanted?' });
+    h.claude.script.implement = fixer({ askReporter: null, needsHuman: 'Which spacing is wanted?' });
     const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
     await h.settle();
 
@@ -1149,7 +1278,7 @@ describe('a waiting pull request that starts to conflict with its base branch', 
     const h = harness();
     h.policy('review:\n  maxRevisions: 0\n');
     const { issue, task, pr } = await published(h);
-    h.claude.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitType: 'fix', testsChanged: false, needsHuman: 'main rewrote the tooltip module since', reply: null } };
+    h.claude.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitType: 'fix', testsChanged: false, askReporter: null, needsHuman: 'main rewrote the tooltip module since', reply: null } };
     pr().mergeable = false;
     h.workspace.conflicts = ['src/tooltip.ts'];
     h.clock.advance(AFTER_A_WHILE);
@@ -1238,7 +1367,7 @@ describe('a waiting pull request that starts to conflict with its base branch', 
     await h.enable();
     // publishing.fixReviewedPrs stays off: what a review asks for is left to the author, a conflict is not
     h.policy(`${VALIDATION}  runContributorCode: host\npublishing:\n  postReviewComments: true\n`);
-    h.claude.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitType: 'fix', testsChanged: false, needsHuman: null, reply: null } };
+    h.claude.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitType: 'fix', testsChanged: false, askReporter: null, needsHuman: null, reply: null } };
     h.workspace.conflicts = ['src/rulers.ts'];
     const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
     const theirs = pr.pr!.headSha;
@@ -1287,7 +1416,7 @@ describe('an approved pull request that cannot be brought up to date', () => {
     const h = harness();
     await h.enable();
     h.policy(`${VALIDATION}  runContributorCode: host\npublishing:\n  postReviewComments: true\n  autoMergeReviewedPrs: true\n`);
-    h.claude.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitType: 'fix', testsChanged: false, needsHuman: 'The branch is two rewrites of the rulers behind main', reply: null } };
+    h.claude.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitType: 'fix', testsChanged: false, askReporter: null, needsHuman: 'The branch is two rewrites of the rulers behind main', reply: null } };
     h.workspace.conflicts = ['src/rulers.ts'];
     h.github.intercept.mergePullRequest = (phase) => {
       if (phase === 'before') throw Object.assign(new Error('Pull Request has merge conflicts'), { status: 405 });

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { SQLInputValue, SQLOutputValue, StatementSync } from 'node:sqlite';
-import { NOTICE_STATES, RuleFiles, canTransition, isTerminal, taskRef } from '@craftops/contracts';
+import { NOTICE_STATES, RuleFiles, canTransition, isParked, isTerminal, taskRef } from '@craftops/contracts';
 import type { ActivityEvent, Actor, Change, ChangedFile, ChatMessage, Check, EventQuery, Finding, PolicyVersion, Repo, RuleFile, Run, ScopeLock, Task, TaskState } from '@craftops/contracts';
 import { tx } from '../db';
 import type { Db } from '../db';
@@ -9,7 +9,7 @@ import type { ChangeBatch } from './types';
 export const SYSTEM: Actor = { kind: 'system', id: 'craftops' };
 const RETAINED_BATCHES = 500;
 /** a task that left the pipeline no longer reserves files */
-const releasesLocks = (state: TaskState) => isTerminal(state) || state === 'blocked' || state === 'failed';
+const releasesLocks = (state: TaskState) => isTerminal(state) || isParked(state);
 
 type Row = Record<string, SQLOutputValue>;
 type Kind = 'v' | 'bool' | 'json';
@@ -99,8 +99,10 @@ export interface TransitionInput {
  * conflict: the commit of a waiting pull request that GitHub said conflicts with its base branch; each commit is acted on once.
  * ci_failed: the commit of a reviewed pull request whose failed CI checks were acted on (a fix started, or the comment names them), followed by their names; each set is acted on once.
  * up_to_date_rounds: how often the task's pull request was brought up to date with its base branch; that costs no revision and has its own limit.
+ * question: the comment that asks the reporter of the task's issue for what is missing, as the agent wrote it.
+ * questions: how often that reporter was asked; there is a limit to it.
  */
-export type TaskNote = 'item_closed' | 'covered_by' | 'duplicate_of' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact' | 'fix_base' | 'fix_commits' | 'fix_gave_up' | 'fix_up_to_date' | 'conflict' | 'up_to_date_rounds' | 'ci_skipped' | 'ci_failed';
+export type TaskNote = 'item_closed' | 'covered_by' | 'duplicate_of' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact' | 'fix_base' | 'fix_commits' | 'fix_gave_up' | 'fix_up_to_date' | 'conflict' | 'up_to_date_rounds' | 'ci_skipped' | 'ci_failed' | 'question' | 'questions';
 
 export type Store = ReturnType<typeof createStore>;
 

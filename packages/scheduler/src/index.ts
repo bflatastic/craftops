@@ -127,7 +127,11 @@ export const planDispatch: PlanDispatch = (input) => {
     if (dead.length) return move(t, 'blocked', `Dependency did not complete: ${dead.map((d) => `${label(d)} (${d.state})`).join(', ')}`, ids(dead));
     // a blocked dependency does not finish by itself: the wait says whose move it is
     const stuck = open.filter((d) => d.state === 'blocked').map(taskRef);
-    const reason = `Waiting for ${names(ids(open))} to complete${stuck.length ? ` — ${stuck.join(', ')} ${stuck.length > 1 ? 'are' : 'is'} blocked and ${stuck.length > 1 ? 'need' : 'needs'} you first` : ''}`;
+    // one that waits for its reporter or was set aside does not either, and asks for nobody's attention
+    const shelved = open.filter((d) => d.state === 'waiting_reporter' || d.state === 'set_aside').map(taskRef);
+    const reason = `Waiting for ${names(ids(open))} to complete${stuck.length ? ` — ${stuck.join(', ')} ${stuck.length > 1 ? 'are' : 'is'} blocked and ${stuck.length > 1 ? 'need' : 'needs'} you first` : ''}${
+      shelved.length ? ` — ${shelved.join(', ')} ${shelved.length > 1 ? 'wait' : 'waits'} for an answer on the issue or a retry` : ''
+    }`;
     // the reason follows what the dependencies do while the task waits
     return t.state === 'waiting_dependency' ? explain(t, reason) : move(t, 'waiting_dependency', reason, ids(open));
   };

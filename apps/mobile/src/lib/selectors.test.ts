@@ -60,7 +60,10 @@ describe('pickable', () => {
 
 describe('groupCounts', () => {
   it('counts every task once, by state group', () => {
-    expect(groupCounts(tasks)).toEqual({ all: 5, open: 4, attention: 2, active: 1, review: 1, waiting: 0, backlog: 0, done: 1 });
+    expect(groupCounts(tasks)).toEqual({ all: 5, open: 4, attention: 2, active: 1, review: 1, waiting: 0, backlog: 0, aside: 0, done: 1 });
+    // what was set aside is not open work: it has its own group
+    expect(groupCounts([...tasks, task({ id: 's', state: 'set_aside' })])).toMatchObject({ all: 6, open: 4, aside: 1 });
+    expect(filterTasks([...tasks, task({ id: 's', state: 'set_aside' })], { group: 'open', repoId: null, query: '' }).map((t) => t.id)).not.toContain('s');
   });
 
   it('respects the repository filter', () => {

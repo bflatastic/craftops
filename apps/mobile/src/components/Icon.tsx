@@ -33,6 +33,8 @@ const SYMBOLS = {
   ban: { ios: 'nosign', android: 'block' },
   'copy-minus': { ios: 'rectangle.on.rectangle.slash', android: 'layers_clear' },
   archive: { ios: 'archivebox', android: 'archive' },
+  'message-circle-question': { ios: 'questionmark.bubble', android: 'contact_support' },
+  'circle-minus': { ios: 'minus.circle', android: 'do_not_disturb_on' },
   'chevron-right': { ios: 'chevron.right', android: 'chevron_right' },
   external: { ios: 'arrow.up.right.square', android: 'open_in_new' },
   offline: { ios: 'wifi.slash', android: 'wifi_off' },

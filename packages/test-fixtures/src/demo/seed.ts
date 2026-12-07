@@ -257,7 +257,7 @@ export function buildDemoSeed(now: number): DemoSeed {
     ]);
 
   issue(139, 'Make exports faster', {
-    at: day(4, 16.6), labels: ['enhancement'], complexity: 'medium', scope: ['src/export/'],
+    at: day(4, 16.6), labels: ['enhancement'], author: 'mossfield', complexity: 'medium', scope: ['src/export/'],
     body: 'Exports feel slow on big files. Can we speed them up?',
     plan: 'Profile the exporters on a large document and address the dominant cost.',
     reads: ['src/export/index.ts', 'src/export/png/raster.ts', 'src/export/svg/serialize.ts', 'src/export/pdf/writer.ts'],
@@ -270,11 +270,11 @@ export function buildDemoSeed(now: number): DemoSeed {
       'Optimising one exporter at random could leave the reported case exactly as slow',
       'A fix for all three would touch most of src/export/ with no way to tell when it is done',
       'Stopping here rather than guessing: this needs an answer from the reporter',
-      'Question for a human: which format, on which document, and how fast is fast enough?',
+      'Question for the reporter: which format, on which document, and how fast is fast enough?',
     ],
   })
     .triage()
-    .implement(6, 0.47, { stop: { reason: 'The agent stopped and asks for a human: the issue does not say which export format is slow or how fast is fast enough — PNG, SVG and PDF have unrelated bottlenecks', commit: false } });
+    .implement(6, 0.47, { stop: { reason: 'Asked @mossfield on the issue — it does not say which export format is slow or how fast is fast enough', commit: false, asks: true } });
 
   issue(131, 'Zoom-to-fit leaves a margin on ultrawide canvases', {
     at: day(3, 11), labels: ['bug'], author: 'mossfield', complexity: 'small', scope: ['src/canvas/'],
@@ -445,6 +445,11 @@ export function buildDemoSeed(now: number): DemoSeed {
     at: ago(1.5), labels: ['bug'], code: CODE.pencil, author: 'mossfield',
     body: 'Pencil strokes have a constant width with a pen tablet. `PointerEvent.pressure` is available but unused.',
   });
+
+  issue(156, 'Should the plugin API move to a marketplace model?', {
+    at: day(2, 9), labels: ['question'], author: 'mossfield',
+    body: 'Other editors have a marketplace for plugins. Is that the direction here? Curious what people think before I write more plugins.',
+  }).triage('set_aside', 'Triage: a discussion about direction, with no concrete change to make');
 
   /* ───── everything that is not one task's story ───── */
 

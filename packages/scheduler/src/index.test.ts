@@ -234,6 +234,16 @@ describe('planDispatch: dependencies', () => {
     expect(of(decisions, waiting)).toEqual({ type: 'explain', taskId: waiting.id, reason });
   });
 
+  it('says so when what it waits for was set aside or waits for its reporter, and starts nothing for those', () => {
+    const aside = task({ state: 'set_aside' });
+    const asked = task({ state: 'waiting_reporter' });
+    const fresh = task({ state: 'triaged', dependsOn: [aside.id, asked.id] });
+    const decisions = plan({ tasks: [aside, asked, fresh] });
+    expect(of(decisions, fresh)).toMatchObject({ type: 'move', to: 'waiting_dependency', reason: expect.stringMatching(new RegExp(`— #${aside.number}, #${asked.number} wait for an answer on the issue or a retry$`)) });
+    expect(of(decisions, aside)).toBeUndefined();
+    expect(of(decisions, asked)).toBeUndefined();
+  });
+
   it.each(['cancelled', 'closed', 'superseded', 'failed'] as const)('blocks when a dependency ended %s', (state) => {
     const dep = task({ state });
     const t = task({ state: 'waiting_dependency', dependsOn: [dep.id] });

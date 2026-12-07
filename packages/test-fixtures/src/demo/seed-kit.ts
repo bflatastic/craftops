@@ -1,4 +1,4 @@
-import { DEFAULT_POLICY, ZERO_USAGE, addUsage, canTransition, isTerminal } from '@craftops/contracts';
+import { DEFAULT_POLICY, ZERO_USAGE, addUsage, canTransition, isParked, isTerminal } from '@craftops/contracts';
 import type { ActivityEvent, Actor, AgentRole, ChangedFile, Check, CiCheck, FailureClass, Finding, Repo, Run, Task, TaskKind, TaskState, Usage } from '@craftops/contracts';
 import { fakeSha } from '../github';
 import type { DemoSeed, DemoWorkItem } from './types';
@@ -125,7 +125,7 @@ interface RunEnd {
 type EventExtra = Partial<Pick<ActivityEvent, 'level' | 'repoId' | 'taskId' | 'runId' | 'actor' | 'data'>>;
 
 const LOCAL_CHECKS = [['typecheck', 'pnpm typecheck', 21_400, 'tsc --noEmit: no errors'], ['lint', 'pnpm lint', 6_300, 'oxlint: 0 warnings, 0 errors'], ['test', 'pnpm test', 48_900, 'Test Files  41 passed (41)\n     Tests  212 passed (212)']] as const;
-const releasesLocks = (state: TaskState) => isTerminal(state) || state === 'blocked' || state === 'failed';
+const releasesLocks = (state: TaskState) => isTerminal(state) || isParked(state);
 
 export function createKit(now: number) {
   const midnight = Math.floor(now / DAY) * DAY;
@@ -240,20 +240,22 @@ export function createKit(now: number) {
         return api;
       },
       /** issue: a triage run scopes it. PR: nothing to scope, it is inspected read-only. */
-      triage(then: 'queued' | 'waiting_dependency' | null = 'queued', reason = 'Ready to start', costUsd = 0.02) {
+      triage(then: 'queued' | 'waiting_dependency' | 'set_aside' | null = 'queued', reason = 'Ready to start', costUsd = 0.02) {
         if (isPr) api.to('triaged', 'Community pull request — read-only review, no files reserved');
         else {
           const run = start('triage', 'claude-haiku-5-5', 'discovered');
           if (!end(run, 1, costUsd, {})) return api;
+          // turned down: it gets no scope, and no decision of the user's is open
+          if (then === 'set_aside') return api.to(then, reason, { runId: run.id });
           api.to('triaged', 'Triage complete', { runId: run.id, data: { classification: labels.includes('bug') ? 'bug' : 'feature' } });
         }
         return then ? api.to(then, reason) : api;
       },
       /**
        * Plans and makes the change (or revises it). Ends in `validating` unless the run fails, is still running, or `stop`
-       * parks the task: with a commit (the change itself is the problem) or without (the agent gave up).
+       * parks the task: with a commit (the change itself is the problem) or without (the agent gave up, or `asks` the reporter).
        */
-      implement(minutes: number, costUsd: number, o: RunEnd & { model?: Model; stop?: { reason: string; commit: boolean } } = {}) {
+      implement(minutes: number, costUsd: number, o: RunEnd & { model?: Model; stop?: { reason: string; commit: boolean; asks?: true } } = {}) {
         const revising = task.state === 'revising';
         const run = start('implement', o.model ?? 'claude-sonnet-5-5', task.state === 'queued' ? 'planning' : task.state);
         if (task.state === 'planning') {
@@ -286,7 +288,7 @@ export function createKit(now: number) {
           artifact.logTail = o.fail && minutes < 2 ? [] : [...artifact.logTail, ...(o.fail ? [`Run ended early: ${o.fail[1]}`] : [])];
           return api;
         }
-        if (o.stop?.commit === false) return api.to('blocked', o.stop.reason, { runId: run.id });
+        if (o.stop?.commit === false) return api.to(o.stop.asks ? 'waiting_reporter' : 'blocked', o.stop.reason, { runId: run.id });
         task.headSha = run.sha = fakeSha(`${id}:commit:${++commits}`);
         Object.assign(artifact, code);
         if (o.stop) return api.to('blocked', o.stop.reason, { runId: run.id });

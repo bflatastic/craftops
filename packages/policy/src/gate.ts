@@ -77,6 +77,9 @@ export function checkPublication(req: PublicationRequest): GateResult {
       need(reviewed, STALE_REVIEW);
       need(task.reviewVerdict === 'approve', 'The review has not approved this change.');
     }
+  } else if (operation === 'ask_reporter') {
+    need(policy.publishing.askReporters, 'Asking the reporter of an issue is turned off in the rules (publishing.askReporters).');
+    need(task.kind === 'issue', 'Only an issue has a reporter to ask.');
   } else if (operation === 'delete_branch') {
     // only ever asked for the branch of a pull request GitHub shows as merged
     need(policy.publishing.deleteMergedBranches, 'Deleting merged branches is turned off in the rules (publishing.deleteMergedBranches).');

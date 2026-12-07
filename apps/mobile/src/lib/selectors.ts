@@ -1,6 +1,6 @@
 import type { RealtimeState } from '@craftops/api-client';
 import { ATTENTION_STATES, awaitsStart, unreadNotices, type ActivityEvent, type AgentAccount, type Repo, type Run, type Task, type TaskState } from '@craftops/contracts';
-import { STATE_GROUPS, STATE_META, type StateMeta } from '@craftops/design-tokens';
+import { STATE_GROUPS, STATE_META, isShelved, type StateMeta } from '@craftops/design-tokens';
 
 export type Group = StateMeta['group'];
 /** `open` is the default list: everything that is not finished. */
@@ -49,15 +49,15 @@ export function pickable(tasks: Task[], repos: Repo[]): Task[] {
 
 export const isGroupFilter = (value: unknown): value is GroupFilter => value === 'open' || STATE_GROUPS.some((g) => g.id === value);
 
-/** Tasks per state group, plus `all` and `open` (all but the done group). */
+/** Tasks per state group, plus `all` and `open` (all but what is done or set aside). */
 export function groupCounts(tasks: Task[], repoId: string | null = null): Record<GroupFilter | 'all', number> {
-  const counts = { all: 0, open: 0, attention: 0, active: 0, review: 0, waiting: 0, backlog: 0, done: 0 };
+  const counts = { all: 0, open: 0, attention: 0, active: 0, review: 0, waiting: 0, backlog: 0, aside: 0, done: 0 };
   for (const task of tasks) {
     if (repoId && task.repoId !== repoId) continue;
     counts.all++;
     counts[groupOf(task)]++;
   }
-  counts.open = counts.all - counts.done;
+  counts.open = counts.all - counts.done - counts.aside;
   return counts;
 }
 
@@ -73,7 +73,7 @@ export function filterTasks(tasks: Task[], { group, repoId, query }: TaskFilter)
   return tasks
     .filter(
       (t) =>
-        (group === 'open' ? groupOf(t) !== 'done' : groupOf(t) === group) &&
+        (group === 'open' ? !isShelved(t.state) : groupOf(t) === group) &&
         (!repoId || t.repoId === repoId) &&
         (!needle || t.title.toLowerCase().includes(needle) || String(t.number).startsWith(needle)),
     )

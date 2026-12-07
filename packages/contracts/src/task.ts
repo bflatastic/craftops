@@ -20,6 +20,8 @@ export const TASK_STATES = [
   'paused',
   'rate_limited',
   'blocked',
+  'waiting_reporter',
+  'set_aside',
   'failed',
   'cancelled',
   'superseded',
@@ -34,13 +36,20 @@ export const ACTIVE_STATES = ['planning', 'implementing', 'validating', 'reviewi
 export const TERMINAL_STATES = ['completed', 'cancelled', 'superseded', 'closed'] as const satisfies readonly TaskState[];
 /** States that need a human to look. */
 export const ATTENTION_STATES = ['blocked', 'failed', 'ready_for_merge'] as const satisfies readonly TaskState[];
+/**
+ * States in which nothing runs or is lined up for a task until someone acts: you retry it, or the reporter of its issue
+ * answers. `waiting_reporter`: the reporter was asked on the issue for what is missing. `set_aside`: not something the
+ * agents take on (a discussion, a wish list, a defect somewhere else), so it does not ask for your attention either.
+ */
+export const PARKED_STATES = ['blocked', 'failed', 'waiting_reporter', 'set_aside'] as const satisfies readonly TaskState[];
 
 const includes = (list: readonly TaskState[], s: TaskState) => list.includes(s);
 export const isActive = (s: TaskState) => includes(ACTIVE_STATES, s);
 export const isTerminal = (s: TaskState) => includes(TERMINAL_STATES, s);
+export const isParked = (s: TaskState) => includes(PARKED_STATES, s);
 
-/** Reachable from every non-terminal state (operator action, policy park, upstream close, crash budget). */
-const UNIVERSAL: readonly TaskState[] = ['paused', 'blocked', 'failed', 'cancelled', 'superseded', 'closed'];
+/** Reachable from every non-terminal state (operator action, policy park, an agent that stops, upstream close, crash budget). */
+const UNIVERSAL: readonly TaskState[] = ['paused', 'blocked', 'waiting_reporter', 'set_aside', 'failed', 'cancelled', 'superseded', 'closed'];
 
 /**
  * Forward edges. Active states may also fall back to `queued`: that is the recovery edge used when a
@@ -65,9 +74,12 @@ const EDGES: Record<TaskState, readonly TaskState[]> = {
   waiting_dependency: ['queued'],
   waiting_scope_lock: ['queued'],
   rate_limited: ['queued'],
-  // resume never re-enters an active state directly: the run was cancelled, so it is re-dispatched
-  paused: ['discovered', 'triaged', 'queued', 'draft_pr', 'waiting_ci', 'ready_for_merge', 'changes_requested', 'waiting_dependency', 'waiting_scope_lock'],
+  // resume never re-enters an active state directly: the run was cancelled, so it is re-dispatched.
+  // A task that waited for its reporter or was set aside goes back to that: resuming is not a retry.
+  paused: ['discovered', 'triaged', 'queued', 'draft_pr', 'waiting_ci', 'ready_for_merge', 'changes_requested', 'waiting_dependency', 'waiting_scope_lock', 'waiting_reporter', 'set_aside'],
   blocked: ['queued'],
+  waiting_reporter: ['queued'],
+  set_aside: ['queued'],
   failed: ['queued'],
   completed: [],
   cancelled: [],
@@ -351,21 +363,21 @@ export const SKIP_CI_NOTE =
 export const WORK_LABELS = { pick: 'You pick', automatic: 'Automatic' } as const;
 /** Why the scheduler leaves a task alone in a repository where the user picks the work. */
 export const HELD_REASON = 'Waiting for you to start it';
-const NEEDS_MORE_THAN_START: readonly TaskState[] = ['paused', 'blocked', 'failed'];
+const NEEDS_MORE_THAN_START: readonly TaskState[] = ['paused', ...PARKED_STATES];
 /**
  * A task nobody has asked for yet, in a repository where the user picks the work: nothing runs for it, and both apps list
- * it to be started. A paused, blocked or failed one is resumed or retried instead, which also starts it.
+ * it to be started. A paused or parked one is resumed or retried instead, which also starts it.
  * A feature waits in every repository: one reading of a roadmap lists many, and each of them is a pull request.
  */
 export const awaitsStart = (task: Pick<Task, 'state' | 'startedAt'> & { kind?: TaskKind }, repo: Pick<Repo, 'autoStart'> | null | undefined): boolean =>
   (repo?.autoStart === false || task.kind === 'feature') && task.startedAt === null && !isTerminal(task.state) && !includes(NEEDS_MORE_THAN_START, task.state);
 
 /**
- * Whether a person can send the task back to work: it stopped, or it is a pull request of the person CraftOps acts as
+ * Whether a person can send the task back to work: it is parked, or it is a pull request of the person CraftOps acts as
  * that was given back to them. A retry starts the fix rounds over.
  */
 export const canRetry = (task: Pick<Task, 'state'> & Partial<Pick<Task, 'kind' | 'contributorOwned'>>): boolean =>
-  task.state === 'failed' || task.state === 'blocked' || (task.state === 'changes_requested' && task.kind === 'pr_review' && task.contributorOwned === false);
+  isParked(task.state) || (task.state === 'changes_requested' && task.kind === 'pr_review' && task.contributorOwned === false);
 
 /** Shown with the grants when a repository is enabled: what starts, and what does not. */
 export const enableNote = (repo: Pick<Repo, 'autoStart'>): string =>
@@ -386,7 +398,7 @@ export function resumeSummary(tasks: ReadonlyArray<Pick<Task, 'state' | 'repoId'
   const enabled = new Map(repos.filter((repo) => repo.enabled).map((repo) => [repo.id, repo]));
   if (!enabled.size) return 'No repository is enabled, so nothing starts.';
   const going = tasks.filter(
-    (task) => enabled.has(task.repoId) && !isTerminal(task.state) && task.state !== 'paused' && !includes(ATTENTION_STATES, task.state) && !awaitsStart(task, enabled.get(task.repoId)),
+    (task) => enabled.has(task.repoId) && !isTerminal(task.state) && task.state !== 'paused' && !includes(ATTENTION_STATES, task.state) && !isParked(task.state) && !awaitsStart(task, enabled.get(task.repoId)),
   );
   const start = going.length
     ? `Work starts or continues on ${counted(going.length, 'task')} in ${counted(new Set(going.map((task) => task.repoId)).size, 'repository', 'repositories')}.`
