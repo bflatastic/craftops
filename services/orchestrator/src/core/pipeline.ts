@@ -604,7 +604,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         store.note.set('fix_up_to_date', task.id, verdict === 'approve' ? '1' : null);
         if (verdict === 'approve') countUpToDate(task.id);
         rt.revise(fresh, pr?.conflictsWith ? `${short(head)} conflicts with ${pr.conflictsWith} — bringing it up to date` : `Review found ${plural(findings.length, 'issue')} on ${short(head)} — fixing what must change`, verdict === 'approve' ? null : 'The fixes for this pull request are used up', input);
-      } else if (onto !== null && verdict !== 'approve') giveUpFix(task.id, `The review still asks for changes after ${plural(fresh.revision, 'fix')}`, input);
+      } else if (onto !== null && verdict !== 'approve') giveUpFix(task.id, `The review still asks for changes after ${plural(fresh.revision, 'fix round')}`, input);
       else if (verdict === 'approve') {
         // the bot's own commit is published next, and so is a fix; for anyone else's commit, CI decides between ready and waiting
         store.updateTask(task.id, patch);
