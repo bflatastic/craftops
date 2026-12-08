@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
+import { constants, setPriority } from 'node:os';
 import { join, resolve } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
@@ -47,6 +48,8 @@ async function backupDb(db: Db, destDir: string): Promise<string> {
 
 async function serve(argv: string[]) {
   const config = loadConfig(process.env, argv);
+  // Agents, and the builds and tests they start, inherit this: the computer stays usable while they work.
+  setPriority(constants.priority.PRIORITY_BELOW_NORMAL);
   mkdirSync(config.dataDir, { recursive: true });
   const live = config.mode === 'live' ? (await import('./live')).createLivePorts(config) : null;
   const ports = live?.ports ?? (await import('@craftops/test-fixtures')).createDemoPorts({ speed: config.demoSpeed });
