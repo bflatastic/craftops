@@ -369,7 +369,9 @@ export function createEngine(ctx: Ctx) {
       if (holding.some((r) => r.taskId === task.id)) return null;
       const { concurrency } = ctx.policy(null);
       const used = holding.filter((r) => isAi(r.role) === isAi(d.role)).length;
-      if (used >= (isAi(d.role) ? concurrency.global : concurrency.validation)) return null;
+      // a task someone asked to run now does not wait for an agent slot
+      const ahead = isAi(d.role) && store.note.get('run_now', task.id) !== null;
+      if (!ahead && used >= (isAi(d.role) ? concurrency.global : concurrency.validation)) return null;
       if (d.lockPaths.length && store.locks().some((l) => l.taskId !== task.id && l.repoId === task.repoId && scopesOverlap(d.lockPaths, l.paths))) return null;
 
       const at = store.iso();
@@ -501,7 +503,7 @@ export function createEngine(ctx: Ctx) {
     return {
       now: ctx.now(), paused: ctx.paused(), tasks: [...tasks, ...dependencies], repos, activeRuns: occupied(), locks: store.locks(),
       policies: Object.fromEntries(repos.map((r) => [r.id, ctx.policy(r.id)])), globalPolicy: ctx.policy(null), spend: ctx.spend(),
-      providerBackoffUntil: store.backoffs.all('provider'), taskNotBefore: store.backoffs.all('task'), freeDiskBytes: freeDisk,
+      providerBackoffUntil: store.backoffs.all('provider'), taskNotBefore: store.backoffs.all('task'), freeDiskBytes: freeDisk, runNow: store.note.tasks('run_now'),
     };
   }
 

@@ -375,6 +375,15 @@ const NEEDS_MORE_THAN_START: readonly TaskState[] = ['paused', ...PARKED_STATES]
 export const awaitsStart = (task: Pick<Task, 'state' | 'startedAt'> & { kind?: TaskKind }, repo: Pick<Repo, 'autoStart'> | null | undefined): boolean =>
   (repo?.autoStart === false || task.kind === 'feature') && task.startedAt === null && !isTerminal(task.state) && !includes(NEEDS_MORE_THAN_START, task.state);
 
+/** How the scheduler's reason for a task begins while every agent slot is taken. Validation has a slot of its own. */
+const WAITS_FOR_AGENT = /^Waiting for a free (?!validation slot)/;
+/**
+ * Only its turn keeps the task from running: nobody started it yet, or the agents allowed at once are all busy.
+ * Such a task can be run now, ahead of that limit.
+ */
+export const canRunNow = (task: Pick<Task, 'state' | 'startedAt' | 'stateReason'> & { kind?: TaskKind }, repo: Pick<Repo, 'autoStart' | 'enabled'> | null | undefined): boolean =>
+  !!repo?.enabled && (awaitsStart(task, repo) || WAITS_FOR_AGENT.test(task.stateReason ?? ''));
+
 /** Starts the reason of a task that an agent could do, but that the repository's rules leave to a person to decide on first. */
 export const NEEDS_APPROVAL = 'Needs your approval: ';
 /** A task that waits for that decision. Approving it sends it to work with the scope triage gave it; cancelling it ends it. */

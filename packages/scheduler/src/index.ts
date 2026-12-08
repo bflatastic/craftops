@@ -107,9 +107,12 @@ export const planDispatch: PlanDispatch = (input) => {
       blocked =
         budgetReason ??
         (backoff > 0 ? `${provider} is rate limited for another ${Math.ceil(backoff / 60_000)} min` : null) ??
-        full('agent slot', 'ai', concurrency.global) ??
-        full(`agent slot in ${repo?.owner}/${repo?.name}`, `repo:${t.repoId}`, policy.concurrency.perRepo) ??
-        (providerLimit === undefined ? null : full(`${provider} slot`, `provider:${provider}`, providerLimit));
+        // a task someone asked to run now takes a slot beyond the limits
+        (input.runNow?.includes(t.id)
+          ? null
+          : (full('agent slot', 'ai', concurrency.global) ??
+            full(`agent slot in ${repo?.owner}/${repo?.name}`, `repo:${t.repoId}`, policy.concurrency.perRepo) ??
+            (providerLimit === undefined ? null : full(`${provider} slot`, `provider:${provider}`, providerLimit))));
     }
     if (blocked) return explain(t, blocked);
     take(slotKeys(role, t.repoId, provider));

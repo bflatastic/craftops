@@ -51,6 +51,53 @@ describe('concurrency limits', () => {
     await h.core.stop();
   });
 
+  it('runs a task now, ahead of the agent limit, and keeps it ahead for the rest of its work', async () => {
+    const h = harness();
+    await h.enable();
+    const held = gate();
+    h.claude.script.triage = { until: held.promise };
+    for (let i = 0; i < 4; i++) h.issue(`Task ${i + 1}`);
+    await h.pump();
+    expect(running(h)).toHaveLength(2);
+    const waiting = h.tasks().filter((t) => t.stateReason === 'Waiting for a free agent slot (2 of 2 in use)');
+    expect(waiting).toHaveLength(2);
+    const [now, other] = waiting;
+
+    // a task that is being worked on has nothing to skip
+    const busy = h.tasks().find((t) => !waiting.includes(t))!;
+    expect(h.core.taskAction(busy.id, { action: 'run_now' }, USER)).toMatchObject({ ok: false, error: 'This task does not wait to be started, or for a free agent' });
+
+    expect(h.core.taskAction(now!.id, { action: 'run_now' }, USER)).toMatchObject({ ok: true });
+    await h.pump();
+    expect(running(h).map((r) => r.taskId)).toContain(now!.id);
+    expect(running(h)).toHaveLength(3);
+    expect(h.core.snapshot().server.slots).toMatchObject({ aiLimit: 2, aiActive: 3 });
+    // the others still wait for the limit
+    expect(h.core.snapshot().tasks.find((t) => t.id === other!.id)?.stateReason).toMatch(/^Waiting for a free agent slot/);
+    held.open();
+    await h.settle(200);
+    expect(h.tasks().map((t) => t.state)).toEqual(Array<string>(4).fill('waiting_ci'));
+    await h.core.stop();
+  });
+
+  it('runs a task nobody started yet now, in a repository where the user picks the work', async () => {
+    const h = harness();
+    await h.enable('draft_pr', false);
+    h.issue('Picked by hand');
+    await h.pump();
+    const [task] = h.tasks();
+    expect(task).toMatchObject({ state: 'discovered', stateReason: HELD_REASON, startedAt: null });
+    // nothing runs while automation is paused, so nothing can run now
+    h.core.setPaused(true, null, USER);
+    expect(h.core.taskAction(task!.id, { action: 'run_now' }, USER)).toMatchObject({ ok: false, error: 'Automation is paused. Resume it first.' });
+    h.core.setPaused(false, null, USER);
+    expect(h.core.taskAction(task!.id, { action: 'run_now' }, USER)).toMatchObject({ ok: true });
+    await h.settle(200);
+    expect(h.tasks()[0]).toMatchObject({ state: 'waiting_ci' });
+    expect(h.tasks()[0]!.startedAt).not.toBeNull();
+    await h.core.stop();
+  });
+
   it('gives deterministic validation its own slot next to the two agents', async () => {
     const h = harness();
     await h.enable();

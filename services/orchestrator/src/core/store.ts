@@ -107,7 +107,7 @@ export interface TransitionInput {
  * question: the comment that asks the reporter of the task's issue for what is missing, as the agent wrote it.
  * questions: how often that reporter was asked; there is a limit to it.
  */
-export type TaskNote = 'item_closed' | 'covered_by' | 'duplicate_of' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact' | 'fix_base' | 'fix_commits' | 'fix_gave_up' | 'fix_up_to_date' | 'conflict' | 'up_to_date_rounds' | 'ci_skipped' | 'ci_failed' | 'question' | 'questions' | 'commit_title' | 'description';
+export type TaskNote = 'item_closed' | 'covered_by' | 'duplicate_of' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact' | 'fix_base' | 'fix_commits' | 'fix_gave_up' | 'fix_up_to_date' | 'conflict' | 'up_to_date_rounds' | 'ci_skipped' | 'ci_failed' | 'question' | 'questions' | 'commit_title' | 'description' | 'run_now';
 
 export type Store = ReturnType<typeof createStore>;
 
@@ -132,6 +132,8 @@ export function createStore(db: Db, now: () => number) {
   const note = {
     get: (kind: TaskNote, taskId: string): string | null => meta.get(`${kind}:${taskId}`),
     set: (kind: TaskNote, taskId: string, value: string | null) => (value === null ? meta.delete(`${kind}:${taskId}`) : meta.set(`${kind}:${taskId}`, value)),
+    /** the ids of the tasks that carry the note */
+    tasks: (kind: TaskNote): string[] => (sql('SELECT "key" FROM meta WHERE "key" >= ? AND "key" < ?').all(`${kind}:`, `${kind};`) as Array<{ key: string }>).map((row) => row.key.slice(kind.length + 1)),
   };
 
   /* ───── change feed ───── */

@@ -1,5 +1,5 @@
 import { DELETE_NOTE, PRIORITY_LABELS, SKIP_CI_NOTE, taskRef, type ActionResult, type Task, type TaskAction } from '@craftops/contracts';
-import { Check, ChevronDown, Pause, Play, RotateCcw, SkipForward, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, Pause, Play, RotateCcw, SkipForward, Trash2, X, Zap } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useSession } from '../app/session';
 import { errorMessage, useGate, useRepoMap } from '../app/store';
@@ -93,9 +93,10 @@ export function useTaskActions(onDeleted?: (ids: string[]) => void) {
 
 export type TaskActions = ReturnType<typeof useTaskActions>;
 
-const BUTTON_ACTIONS = ['start', 'approve', 'pause', 'resume', 'retry', 'skip_ci', 'cancel', 'delete'] as const;
+const BUTTON_ACTIONS = ['start', 'run_now', 'approve', 'pause', 'resume', 'retry', 'skip_ci', 'cancel', 'delete'] as const;
 const ICON: Record<(typeof BUTTON_ACTIONS)[number], ReactNode> = {
   start: <Play size={14} aria-hidden />,
+  run_now: <Zap size={14} aria-hidden />,
   approve: <Check size={14} aria-hidden />,
   pause: <Pause size={14} aria-hidden />,
   resume: <Play size={14} aria-hidden />,

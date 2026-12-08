@@ -1,4 +1,4 @@
-import { KIND_SOURCE, PRIORITY_LABELS, awaitsApproval, canRetry, taskRef, type Check, type Finding, type Task, type TaskAction, type TaskDetail } from '@craftops/contracts';
+import { KIND_SOURCE, PRIORITY_LABELS, awaitsApproval, canRetry, canRunNow, taskRef, type Check, type Finding, type Task, type TaskAction, type TaskDetail } from '@craftops/contracts';
 import { STATE_META, space, type Tone } from '@craftops/design-tokens';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
@@ -201,7 +201,7 @@ export default function TaskScreen() {
   const meta = STATE_META[task.state];
   const repo = repos.find((r) => r.id === task.repoId);
   const { role } = getActive().session.device;
-  const actions = legalActions(task.state, role, waitsForStart(task, repo), canRetry(task), awaitsApproval(task));
+  const actions = legalActions(task.state, role, waitsForStart(task, repo), canRetry(task), awaitsApproval(task), canRunNow(task, repo));
   const block = controlBlock(role, live);
   const buttons = actions.filter((action): action is Exclude<ActionId, 'reprioritize'> => action !== 'reprioritize');
 
