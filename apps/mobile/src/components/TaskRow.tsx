@@ -1,4 +1,4 @@
-import { canRetry, openedAtOf, taskRef, type Task, type TaskAction } from '@craftops/contracts';
+import { awaitsApproval, canRetry, openedAtOf, taskRef, type Task, type TaskAction } from '@craftops/contracts';
 import { STATE_META, space } from '@craftops/design-tokens';
 import { Link } from 'expo-router';
 import { memo, useState } from 'react';
@@ -28,6 +28,9 @@ export const TaskRow = memo(function TaskRow({ task, repo, block, startable = fa
   // what is finished says when it ended (its badge says how); anything else, how long it has been open
   const when = task.finishedAt ? timeAgo(task.finishedAt, now) : `opened ${timeAgo(openedAtOf(task), now)}`;
   const [pending, setPending] = useState<RowAction | null>(null);
+  const approvable = awaitsApproval(task);
+  // the one thing the row itself asks of the user, as a button of its own
+  const goAhead = startable ? 'start' : approvable ? 'approve' : null;
   const [sheetOpen, setSheetOpen] = useState(false);
 
   const run = async (action: RowAction) => {
@@ -41,7 +44,7 @@ export const TaskRow = memo(function TaskRow({ task, repo, block, startable = fa
 
   // One list for the iOS context menu, the sheet elsewhere, and the screen-reader actions.
   // Priority has four choices, so it is changed from the task screen rather than a menu item.
-  const actions = block || pending ? [] : legalActions(task.state, getActive().session.device.role, startable, canRetry(task)).filter((action): action is RowAction => action !== 'reprioritize');
+  const actions = block || pending ? [] : legalActions(task.state, getActive().session.device.role, startable, canRetry(task), approvable).filter((action): action is RowAction => action !== 'reprioritize');
   const choices: Choice[] = [
     { id: 'github', label: 'Open on GitHub', onPress: () => openExternal(task.prUrl ?? task.url) },
     ...actions.map((action) => ({ id: action, label: ACTION_LABELS[action], destructive: action === 'cancel' || action === 'delete', onPress: () => void run(action) })),
@@ -84,7 +87,7 @@ export const TaskRow = memo(function TaskRow({ task, repo, block, startable = fa
                 </T>
               ) : null}
             </View>
-            {startable ? <Button variant="primary" label={pending === 'start' ? ACTION_PENDING.start : ACTION_LABELS.start} pending={pending === 'start'} disabled={block !== null || pending !== null} onPress={() => void run('start')} /> : null}
+            {goAhead ? <Button variant="primary" label={pending === goAhead ? ACTION_PENDING[goAhead] : ACTION_LABELS[goAhead]} pending={pending === goAhead} disabled={block !== null || pending !== null} onPress={() => void run(goAhead)} /> : null}
           </Row>
         </Link.Trigger>
         <Link.Menu title={block ?? undefined}>

@@ -1,4 +1,4 @@
-import { ATTENTION_STATES, awaitsStart, canRetry, canTransition, isActive, isTerminal, openedAtOf, TASK_STATES, TaskKind, taskRef, type ActionResult, type AgentRole, type Repo, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
+import { ATTENTION_STATES, awaitsApproval, awaitsStart, canRetry, canTransition, isActive, isTerminal, openedAtOf, TASK_STATES, TaskKind, taskRef, type ActionResult, type AgentRole, type Repo, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
 import { isShelved, STATE_GROUPS, STATE_META, type StateMeta } from '@craftops/design-tokens';
 import { wordMatcher } from './fuzzy';
 
@@ -133,14 +133,16 @@ export const pickableTasks = (tasks: readonly Task[], repos: RepoLookup) => sort
 /* ───────────── actions ───────────── */
 
 export type TaskActionName = TaskAction['action'];
-export const ACTION_LABEL: Record<TaskActionName, string> = { start: 'Start', pause: 'Pause', resume: 'Resume', cancel: 'Cancel', retry: 'Retry', skip_ci: 'Skip CI', reprioritize: 'Set priority', delete: 'Delete' };
-export const ACTION_DONE: Record<TaskActionName, string> = { start: 'started', pause: 'paused', resume: 'resumed', cancel: 'cancelled', retry: 'queued for retry', skip_ci: 'set to skip CI', reprioritize: 'reprioritized', delete: 'deleted' };
+export const ACTION_LABEL: Record<TaskActionName, string> = { start: 'Start', approve: 'Approve', pause: 'Pause', resume: 'Resume', cancel: 'Cancel', retry: 'Retry', skip_ci: 'Skip CI', reprioritize: 'Set priority', delete: 'Delete' };
+export const ACTION_DONE: Record<TaskActionName, string> = { start: 'started', approve: 'approved', pause: 'paused', resume: 'resumed', cancel: 'cancelled', retry: 'queued for retry', skip_ci: 'set to skip CI', reprioritize: 'reprioritized', delete: 'deleted' };
 
 /** Mirrors the state machine in contracts; the server remains the authority and answers per task. */
 export function isLegal(task: Task, action: TaskActionName, repos: RepoLookup = NO_REPOS): boolean {
   switch (action) {
     case 'start':
       return waitsForStart(task, repos);
+    case 'approve':
+      return awaitsApproval(task);
     case 'pause':
       return canTransition(task.state, 'paused');
     case 'resume':
@@ -148,7 +150,8 @@ export function isLegal(task: Task, action: TaskActionName, repos: RepoLookup = 
     case 'cancel':
       return canTransition(task.state, 'cancelled');
     case 'retry':
-      return canRetry(task);
+      // what waits for an approval is approved, which is the same go-ahead under its own name
+      return canRetry(task) && !awaitsApproval(task);
     case 'skip_ci':
       return task.state === 'waiting_ci';
     case 'reprioritize':

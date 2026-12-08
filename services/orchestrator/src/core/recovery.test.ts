@@ -120,8 +120,8 @@ describe('leases and fencing', () => {
     const held = gate();
     // the first triage hangs, ignores its abort, and answers much later
     h.claude.script.triage = [
-      { until: held.promise, ignoreAbort: true, output: { eligible: true, askReporter: null, ineligibleReason: null, classification: 'bug', complexity: 'large', scope: ['late/'], duplicateOf: null, dependsOn: [], summary: 'late answer' } },
-      { output: { eligible: true, askReporter: null, ineligibleReason: null, classification: 'bug', complexity: 'small', scope: ['fresh/'], duplicateOf: null, dependsOn: [], summary: 'fresh answer' } },
+      { until: held.promise, ignoreAbort: true, output: { eligible: true, askReporter: null, needsApproval: null, ineligibleReason: null, classification: 'bug', complexity: 'large', scope: ['late/'], duplicateOf: null, dependsOn: [], summary: 'late answer' } },
+      { output: { eligible: true, askReporter: null, needsApproval: null, ineligibleReason: null, classification: 'bug', complexity: 'small', scope: ['fresh/'], duplicateOf: null, dependsOn: [], summary: 'fresh answer' } },
     ];
     h.claude.script.implement = { until: hang() };
     const number = h.issue('One');

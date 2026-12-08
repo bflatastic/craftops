@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { NEEDS_APPROVAL } from '@craftops/contracts';
 import { makeTask } from '../test/fixtures';
 import { DEFAULT_VIEW, NEEDS_YOU, NOT_STARTED, eventMessage, filterTasks, isLegal, legalActions, legalTargets, parseView, pickableTasks, serializeView, sortTasks, summarizeResults, toggleSelection, upcomingTasks, type RepoLookup } from './tasks';
 
@@ -103,6 +104,10 @@ describe('legal actions', () => {
     expect(legalActions([done])).toEqual(['delete']);
     expect(isLegal(active, 'delete')).toBe(false);
     expect(isLegal(active, 'retry')).toBe(false);
+    // what waits for an approval is approved, not retried
+    const waiting = { ...failed, state: 'blocked' as const, stateReason: `${NEEDS_APPROVAL}a feature outside the scope` };
+    expect(legalActions([waiting])).toEqual(['approve', 'pause', 'cancel', 'reprioritize', 'delete']);
+    expect(legalActions([{ ...waiting, stateReason: 'Something else' }])).toEqual(['pause', 'cancel', 'retry', 'reprioritize', 'delete']);
     // CI can be skipped only while a task waits for it
     expect(legalActions([{ ...queued, state: 'waiting_ci' }])).toEqual(['pause', 'cancel', 'skip_ci', 'reprioritize', 'delete']);
     expect(isLegal(queued, 'skip_ci')).toBe(false);

@@ -3,7 +3,7 @@ import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { backup as sqliteBackup } from 'node:sqlite';
-import { PARKED_STATES, RuleFile, ZERO_USAGE, awaitsStart, canRetry, canTransition, chatFilesProblem, isTerminal, ownWork, repoSlug, resumeTarget, ruleFilesProblem, taskRef } from '@craftops/contracts';
+import { PARKED_STATES, RuleFile, ZERO_USAGE, awaitsApproval, awaitsStart, canRetry, canTransition, chatFilesProblem, isTerminal, ownWork, repoSlug, resumeTarget, ruleFilesProblem, taskRef } from '@craftops/contracts';
 import type { ActionResult, Actor, Change, Policy, PolicyDocument, PolicyIssue, PolicyUpdate, Repo, SendMessageBody, ServerStatus, SetupItem, Task, TaskAction, TaskState } from '@craftops/contracts';
 import { DEFAULT_POLICY_YAML, DEFAULT_RULE_FILES, DEFAULT_WORKFLOW_MD, RULE_FILES_VERSION, resolvePolicy, upgradeRuleFiles, upgradeWorkflowMd } from '@craftops/policy';
 import { heldAlone, scopesOverlap } from '@craftops/scheduler';
@@ -206,6 +206,10 @@ export function createCore(opts: CoreOptions): Core {
         if (!awaitsStart(task, store.repo(task.repoId))) return 'This task does not wait to be started';
         store.updateTask(task.id, { ...started, stateReason: null });
         store.event({ type: 'task.started', repoId: task.repoId, taskId: task.id, actor, message: `${taskRef(task)} was started by ${actor.id}` });
+        return null;
+      case 'approve':
+        if (!awaitsApproval(task)) return 'This task does not wait for an approval';
+        store.transition(task.id, 'queued', { actor, reason: `Approved by ${actor.id}`, patch: { attempts: 0, ...started } });
         return null;
       case 'pause':
         if (!canTransition(task.state, 'paused')) return already;

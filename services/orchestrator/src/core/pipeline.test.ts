@@ -218,9 +218,53 @@ describe('issue → draft PR pipeline', () => {
     await h.core.stop();
   });
 
+  describe('work the rules leave to a person to decide on first', () => {
+    const triaged = (over: object) => ({ output: { eligible: true, ineligibleReason: null, askReporter: null, needsApproval: null, classification: 'feature', complexity: 'small', scope: ['src/icons/'], duplicateOf: null, dependsOn: [], summary: 'Find icons by drawing.', ...over } });
+    const asks = triaged({ needsApproval: 'This adds a search by drawing, which is outside the scope the rules name.\nPlease decide.' });
+    const implemented = (h: ReturnType<typeof harness>) => h.claude.calls.filter((c) => c.role === 'implement').length;
+
+    it('waits blocked for an approval, scoped and ready, and goes to work once it is approved', async () => {
+      const h = harness();
+      await h.enable();
+      h.claude.script.triage = asks;
+      const number = h.issue('Find an icon by drawing it');
+      await h.settle();
+      const task = h.task(number);
+      expect(task).toMatchObject({ state: 'blocked', stateReason: 'Needs your approval: This adds a search by drawing, which is outside the scope the rules name' });
+      expect(task.scope.length).toBeGreaterThan(0);
+      expect(implemented(h)).toBe(0);
+      // the whole question is in the task's chat
+      expect(JSON.stringify(h.detail(number).messages)).toContain('Please decide.');
+
+      expect(h.core.taskAction(task.id, { action: 'approve' }, USER).ok).toBe(true);
+      await h.settle();
+      expect(implemented(h)).toBe(1);
+      // approved work is not triaged, and so not asked about, a second time
+      expect(h.claude.calls.filter((c) => c.role === 'triage')).toHaveLength(1);
+      expect(h.task(number).state).not.toBe('blocked');
+      expect(h.core.taskAction(task.id, { action: 'approve' }, USER)).toMatchObject({ ok: false, error: 'This task does not wait for an approval' });
+      await h.core.stop();
+    });
+
+    it('asks nothing about a task a person already sent to work', async () => {
+      const h = harness();
+      await h.enable();
+      h.claude.script.triage = [triaged({ eligible: false, ineligibleReason: 'Only a wish.' }), asks];
+      const number = h.issue('Find an icon by drawing it');
+      await h.settle();
+      expect(h.task(number).state).toBe('set_aside');
+      // the retry is that person's go-ahead
+      expect(h.core.taskAction(h.task(number).id, { action: 'retry' }, USER).ok).toBe(true);
+      await h.settle();
+      expect(implemented(h)).toBe(1);
+      expect(h.task(number).state).not.toBe('blocked');
+      await h.core.stop();
+    });
+  });
+
   describe('an issue that lacks something only its reporter knows (publishing.askReporters)', () => {
     const ASKING = 'publishing:\n  askReporters: true\n';
-    const declined = (askReporter: string | null) => ({ output: { eligible: false, ineligibleReason: 'No steps to reproduce.', askReporter, classification: 'bug', complexity: 'small', scope: ['*'], duplicateOf: null, dependsOn: [], summary: 'Unclear.' } });
+    const declined = (askReporter: string | null) => ({ output: { eligible: false, ineligibleReason: 'No steps to reproduce.', askReporter, needsApproval: null, classification: 'bug', complexity: 'small', scope: ['*'], duplicateOf: null, dependsOn: [], summary: 'Unclear.' } });
     const stuck = (askReporter: string | null) => ({ output: { summary: 's', plan: 'p', commitType: 'fix', testsChanged: false, needsHuman: 'I could not reproduce the crash.', askReporter, reply: null } });
     const QUESTION = 'Thanks for the report. To look into it I need:\n\n1. Which version are you on?\n2. What did you click before it crashed? Fixes #1 <!-- x --> @someone';
     const calls = (h: ReturnType<typeof harness>, role: 'triage' | 'implement') => h.claude.calls.filter((c) => c.role === role);

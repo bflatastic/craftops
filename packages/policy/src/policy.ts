@@ -145,7 +145,7 @@ export const DEFAULT_RULE_FILES: RuleFile[] = [
   {
     name: 'Issues',
     appliesTo: 'issue',
-    text: `1. Take on only what fits. An issue is not one to work on when an open pull request or another tracked issue already covers it, when it only asks a question, or when doing it needs code or a dependency whose license does not fit the repository's license.
+    text: `1. Take on only what fits. An issue is not one to work on when an open pull request or another tracked issue already covers it, when it only asks a question, or when doing it needs code or a dependency whose license does not fit the repository's license. Work that the repository's rules leave to a person to decide on first (for example a new feature outside the scope the product sets for itself) is one to take on only once that person approved it: triage says so in "needsApproval", and the issue waits.
 2. Before changing anything, read the project's own guidance (README, AGENTS.md, CLAUDE.md, CONTRIBUTING, docs) and a few recent changes, and follow what they ask of a contribution.
 3. One issue, one focused change. No drive-by refactors, and no reformatting of code you did not touch.
 4. Match the structure, naming and style of the surrounding code, and reuse existing helpers and components.
@@ -214,10 +214,10 @@ When building a feature
 ];
 
 /** Counts up whenever the shipped rule files or WORKFLOW.md change, so a server takes each change once (`upgradeRuleFiles`, `upgradeWorkflowMd`). */
-export const RULE_FILES_VERSION = 9;
+export const RULE_FILES_VERSION = 10;
 /** The version that added a shipped file (1 when not named): a server from before it gets the file, unless it has one of that name. One it deleted later stays deleted. */
 const ADDED_IN: Record<string, number> = { Features: 2 };
-/** Wordings of earlier versions that a later one replaced, by fingerprint: "Issues" and "Bug fixes" of version 1, "Features" of version 2, "Issues" and "Features" of version 3, "Bug fixes" of version 8. */
+/** Wordings of earlier versions that a later one replaced, by fingerprint: "Issues" and "Bug fixes" of version 1, "Features" of version 2, "Issues" and "Features" of version 3, "Bug fixes" of version 8, "Issues" of version 9. */
 const REWORDED_RULE_FILES: ReadonlySet<string> = new Set([
   'dcf186b012c709e59c3c42488094c95e0a5aa3e18bf07b0f7f1e03e1f0028b6d',
   '4c29e6af854631a5268e18141deaa62121ad01d4109d6ec2f85dd46775617c6e',
@@ -225,6 +225,7 @@ const REWORDED_RULE_FILES: ReadonlySet<string> = new Set([
   '1524da4cd2d174d516e4ec62f24c89e0483753bbdc09b33b8a13df64e874a1f2',
   '2cdf64eb793d9cb97eea195af2f9fd674978eed7f6abb0e7f165d1f239cdfcd2',
   '0c58c7138a69e9ee6a65991c6d6ef497900a722fe404084fc5cc6ca1a5f7daba',
+  'e85b3b1e63e1b5056dc0dcea3af53281c399c4659fa4e29f93f557047650aa0a',
 ]);
 const fingerprint = (text: string): string => createHash('sha256').update(text).digest('hex');
 export const ruleFileFingerprint = (file: RuleFile): string => fingerprint(JSON.stringify([file.name, file.appliesTo, file.text]));
@@ -251,7 +252,7 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 ## Issues
 
 1. A maintainer adds a trusted label (by default \`agent\`) to an open issue.
-2. CraftOps triages it: how large it is, which files it is likely to touch, and what it depends on. An issue that is no work for an agent as it stands (a discussion, a wish with no concrete change in it, a problem that lies somewhere else) is set aside: it asks for nobody's attention, and a retry has an agent try anyway.
+2. CraftOps triages it: how large it is, which files it is likely to touch, and what it depends on. An issue that is no work for an agent as it stands (a discussion, a wish with no concrete change in it, a problem that lies somewhere else) is set aside: it asks for nobody's attention, and a retry has an agent try anyway. An issue that an agent could do, but that the rules leave to a person to decide on first (for example a new feature outside the scope the product sets for itself), is blocked with what needs deciding: you approve it and the work starts, or you cancel it.
 3. The task waits its turn. Work that depends on unfinished work waits and says why. Tasks that touch the same files work at the same time (concurrency.shareFiles); only shared files such as lockfiles (paths.coarseLock) are changed by one task at a time.
 4. An agent plans and implements the change in an isolated workspace, on a branch that CraftOps owns (\`agent/issue-<number>-<title>\`).
 5. The repository's build and tests run before any review.
@@ -294,12 +295,13 @@ A task is parked with a plain reason when a budget is reached, its attempts run 
 A task that waits for the reporter of its issue, or was set aside, is parked too, but asks nothing of you.
 `;
 
-/** WORKFLOW.md as versions 1, 3, 4, 5, 6, 7 and 8 shipped it, by fingerprint. */
+/** WORKFLOW.md as versions 1, 3, 4, 5, 6, 7, 8 and 9 shipped it, by fingerprint. */
 const WORKFLOW_MD_BEFORE: ReadonlySet<string> = new Set([
   '9033553ac32bd77e66e73b7f8ebfb3bfaa2eaa64f53c20477d2d66e4e9a8d8bd',
   '7dd577e46ba9551ce2ec6d042f541c86541a7448e7dfaa6b5ca589ae9f0ea9ff', '762abc75a20542c6eec7cee263b2874de2eb4688e1a7f6098e9492ac6714bcfb',
   '5e6a5501ab83583af0e8097e651aa02b44805aeb91fff5a003c7176f754d8505', 'bedc6eb14dfe880fb0a344e7b912160efe69661f8f6009dd4922eda78491283d',
   '9c839a8421e7f487f4a1f1dd845d6874906064684f990514668a42dc4078bf12', '0f0e583435be805f21ba20f7b8db79628ac12a2424468dc02e9f4953d945869a',
+  '976154a277edcac808f18dbe8589e4c68fc0d26a0a8fc5d6f1f0fddb3dd03605',
 ]);
 /** The current WORKFLOW.md for a server that never edited the one it started with; its own text otherwise. */
 export const upgradeWorkflowMd = (text: string, before: ReadonlySet<string> = WORKFLOW_MD_BEFORE): string => (before.has(fingerprint(text)) ? DEFAULT_WORKFLOW_MD : text);

@@ -119,7 +119,7 @@ export function createDemoPorts({ speed = 1, seed = buildDemoSeed(Date.now()), n
       const size = files.reduce((n, f) => n + f.additions + f.deletions, 0);
       const duplicate = numbersAfter(item?.body ?? '', 'duplicate of')[0] ?? null;
       const output: TriageOutput = {
-        eligible: true, askReporter: null, ineligibleReason: null, classification: item?.labels.includes('bug') ? 'bug' : 'feature', complexity: size > 200 ? 'large' : size > 40 ? 'medium' : 'small',
+        eligible: true, askReporter: null, needsApproval: null, ineligibleReason: null, classification: item?.labels.includes('bug') ? 'bug' : 'feature', complexity: size > 200 ? 'large' : size > 40 ? 'medium' : 'small',
         scope: files.length ? [...new Set(files.map((f) => dirOf(f.path)))] : [`src/${found?.dir ?? 'task'}/`], duplicateOf: duplicate, dependsOn: numbersAfter(item?.body ?? '', 'depends on'),
         summary: `Self-contained change in ${files.length ? dirOf(files[0]!.path) : 'one module'}.`,
       };

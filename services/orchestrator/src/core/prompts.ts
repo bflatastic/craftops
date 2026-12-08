@@ -52,6 +52,9 @@ export const SYSTEM_PROMPT = {
       '`askReporter` is for an issue that is not eligible only because it lacks something its reporter can supply: the steps that lead to the problem, the version or platform, what they expected, a log or a screenshot. ' +
         ASK_FORMAT +
         ' In every other case it is null: a discussion, a wish with no concrete change in it, or a problem that lies somewhere else is not solved by asking.',
+      '`needsApproval` is for an eligible issue that the rules below leave to a person to decide on first: for example a new feature outside the scope the product sets for itself. ' +
+        'Triage it in full and write one or two plain sentences to that person: what the issue asks for, and why the rules want their decision. The work then waits until they approve it. ' +
+        'A defect in something that exists is fixed without asking. When you cannot tell whether a new feature is inside the scope the rules name, ask. When the rules leave nothing to a person, it is null.',
       UNNAMED_RULE,
       DATA_RULE,
       ANSWER_RULE,

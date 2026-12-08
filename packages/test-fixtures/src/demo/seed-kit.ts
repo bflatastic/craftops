@@ -239,8 +239,8 @@ export function createKit(now: number) {
         task.stateReason = reason;
         return api;
       },
-      /** issue: a triage run scopes it. PR: nothing to scope, it is inspected read-only. */
-      triage(then: 'queued' | 'waiting_dependency' | 'set_aside' | null = 'queued', reason = 'Ready to start', costUsd = 0.02) {
+      /** issue: a triage run scopes it; `blocked` is one that then waits for the user's approval. PR: nothing to scope, it is inspected read-only. */
+      triage(then: 'queued' | 'waiting_dependency' | 'set_aside' | 'blocked' | null = 'queued', reason = 'Ready to start', costUsd = 0.02) {
         if (isPr) api.to('triaged', 'Community pull request — read-only review, no files reserved');
         else {
           const run = start('triage', 'claude-haiku-5-5', 'discovered');
