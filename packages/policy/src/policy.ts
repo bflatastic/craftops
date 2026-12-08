@@ -147,14 +147,15 @@ export const DEFAULT_RULE_FILES: RuleFile[] = [
     appliesTo: 'issue',
     text: `1. Take on only what fits. An issue is not one to work on when an open pull request or another tracked issue already covers it, when it only asks a question, or when doing it needs code or a dependency whose license does not fit the repository's license. Work that the repository's rules leave to a person to decide on first (for example a new feature outside the scope the product sets for itself) is one to take on only once that person approved it: triage says so in "needsApproval", and the issue waits.
 2. Before changing anything, read the project's own guidance (README, AGENTS.md, CLAUDE.md, CONTRIBUTING, docs) and a few recent changes, and follow what they ask of a contribution.
-3. One issue, one focused change. No drive-by refactors, and no reformatting of code you did not touch.
-4. Match the structure, naming and style of the surrounding code, and reuse existing helpers and components.
-5. Add tests for new logic. Handle edge cases and invalid input without crashing.
-6. Keep it secure: validate untrusted input, add no secrets, and add no dependency the change does not need.
-7. When the change can be seen (a window, a page, a picture it draws) and you have the screen tools, open what you built and look at it before you say it works.
-8. Update every document the change affects: README, changelog, roadmap and user docs.
-9. When the base branch was merged into your branch and left conflicts, resolve them so that both changes keep working. Never drop what landed on the base branch to make yours fit, and run the checks again afterwards. When the two cannot both stand, or the branch is so far behind that bringing it up to date would mean redoing the change, do not guess: set "needsHuman" and say why. A person then merges it.
-10. In your summary say what changed, how you checked it, and what a person should still look at.`,
+3. Ask what the issue is a case of before you build it. When it asks for one case of something the product lacks as a whole (one shortcut made changeable where no shortcut can be changed), and the product sets out to match another that has the whole thing, do not build the special case quietly: set "needsHuman" and ask whether to build the whole feature or only what was asked, with what each would take and which you recommend. The answer comes in the task's chat. Ask once, and never for a defect.
+4. One issue, one focused change. No drive-by refactors, and no reformatting of code you did not touch.
+5. Match the structure, naming and style of the surrounding code, and reuse existing helpers and components.
+6. Add tests for new logic. Handle edge cases and invalid input without crashing.
+7. Keep it secure: validate untrusted input, add no secrets, and add no dependency the change does not need.
+8. When the change can be seen (a window, a page, a picture it draws) and you have the screen tools, open what you built and look at it before you say it works.
+9. Update every document the change affects: README, changelog, roadmap and user docs.
+10. When the base branch was merged into your branch and left conflicts, resolve them so that both changes keep working. Never drop what landed on the base branch to make yours fit, and run the checks again afterwards. When the two cannot both stand, or the branch is so far behind that bringing it up to date would mean redoing the change, do not guess: set "needsHuman" and say why. A person then merges it.
+11. In your summary say what changed, how you checked it, and what a person should still look at. In "description" describe the whole change as its pull request should present it, never one round of it.`,
   },
   {
     name: 'Bug fixes',
@@ -195,7 +196,7 @@ export const DEFAULT_RULE_FILES: RuleFile[] = [
 When listing features
 1. Read the documents together with the code. List what is still missing: leave out what is built, what is already tracked, and what an open pull request covers. When an open issue asks for the same thing, link the feature to that issue instead of treating it as new.
 2. One feature is one pull request: something one agent can finish and a person can review in one sitting. Cut a larger entry into steps that each work by themselves, in the order they have to be built.
-3. Keep the documents' own priorities: what they put first, or call blocking, comes first. Among the rest, what can be built without waiting for another feature comes first.
+3. Keep the documents' own priorities: what they put first, or call blocking, comes first. Where they arrange the work in milestones (M2, Phase 3), give each feature its milestone by the documents' own short name, and list the open work of an earlier milestone before that of a later one. Among the rest, what can be built without waiting for another feature comes first.
 4. Write each brief so it can be worked from without the document: what to build, where it belongs in the code, and how to tell it is done. When the document names something to match (another product, a reference, a design), say exactly what has to match.
 5. List only what the documents ask for, no ideas of your own.
 
@@ -209,15 +210,15 @@ When building a feature
 7. Write the user documentation the feature needs. Leave the planning document and a shared changelog as they are: features are built side by side, and each of them editing the same file makes them wait for one another. Name the entry that is now done in your summary instead.
 8. When the document leaves open something you cannot settle from the code, do not guess: set "needsHuman" and say what is open.
 9. When the base branch was merged into your branch and left conflicts, resolve them so that both changes keep working. Never drop what landed on the base branch to make yours fit, and run the checks again afterwards. When the two cannot both stand, or the branch is so far behind that bringing it up to date would mean redoing the change, do not guess: set "needsHuman" and say why. A person then merges it.
-10. In your summary say what was built, how you checked it, and what a person should still look at.`,
+10. In your summary say what was built, how you checked it, and what a person should still look at. In "description" describe the whole feature as its pull request should present it, never one round of it.`,
   },
 ];
 
 /** Counts up whenever the shipped rule files or WORKFLOW.md change, so a server takes each change once (`upgradeRuleFiles`, `upgradeWorkflowMd`). */
-export const RULE_FILES_VERSION = 10;
+export const RULE_FILES_VERSION = 11;
 /** The version that added a shipped file (1 when not named): a server from before it gets the file, unless it has one of that name. One it deleted later stays deleted. */
 const ADDED_IN: Record<string, number> = { Features: 2 };
-/** Wordings of earlier versions that a later one replaced, by fingerprint: "Issues" and "Bug fixes" of version 1, "Features" of version 2, "Issues" and "Features" of version 3, "Bug fixes" of version 8, "Issues" of version 9. */
+/** Wordings of earlier versions that a later one replaced, by fingerprint: "Issues" and "Bug fixes" of version 1, "Features" of version 2, "Issues" and "Features" of version 3, "Bug fixes" of version 8, "Issues" of version 9, "Issues" and "Features" of version 10. */
 const REWORDED_RULE_FILES: ReadonlySet<string> = new Set([
   'dcf186b012c709e59c3c42488094c95e0a5aa3e18bf07b0f7f1e03e1f0028b6d',
   '4c29e6af854631a5268e18141deaa62121ad01d4109d6ec2f85dd46775617c6e',
@@ -226,6 +227,8 @@ const REWORDED_RULE_FILES: ReadonlySet<string> = new Set([
   '2cdf64eb793d9cb97eea195af2f9fd674978eed7f6abb0e7f165d1f239cdfcd2',
   '0c58c7138a69e9ee6a65991c6d6ef497900a722fe404084fc5cc6ca1a5f7daba',
   'e85b3b1e63e1b5056dc0dcea3af53281c399c4659fa4e29f93f557047650aa0a',
+  '68fa273ce304b619621d40aaa8e07fe8fceebda7b2a8ebaf2dabf7d299f17d41',
+  'adc36589b4d8e316b1771de822444816935922bd5cf0fe5f19dea76d507fe93a',
 ]);
 const fingerprint = (text: string): string => createHash('sha256').update(text).digest('hex');
 export const ruleFileFingerprint = (file: RuleFile): string => fingerprint(JSON.stringify([file.name, file.appliesTo, file.text]));
@@ -254,10 +257,10 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 1. A maintainer adds a trusted label (by default \`agent\`) to an open issue.
 2. CraftOps triages it: how large it is, which files it is likely to touch, and what it depends on. An issue that is no work for an agent as it stands (a discussion, a wish with no concrete change in it, a problem that lies somewhere else) is set aside: it asks for nobody's attention, and a retry has an agent try anyway. An issue that an agent could do, but that the rules leave to a person to decide on first (for example a new feature outside the scope the product sets for itself), is blocked with what needs deciding: you approve it and the work starts, or you cancel it.
 3. The task waits its turn. Work that depends on unfinished work waits and says why. Tasks that touch the same files work at the same time (concurrency.shareFiles); only shared files such as lockfiles (paths.coarseLock) are changed by one task at a time.
-4. An agent plans and implements the change in an isolated workspace, on a branch that CraftOps owns (\`agent/issue-<number>-<title>\`).
+4. An agent plans and implements the change in an isolated workspace, on a branch that CraftOps owns (\`agent/issue-<number>-<title>\`). When the issue asks for one case of a larger feature the product lacks as a whole, the agent first asks you in the task's chat whether to build the whole feature or only what was asked, and goes on from your answer.
 5. The repository's build and tests run before any review.
 6. A second, independent agent reviews the exact commit. Findings go back to the implementer for a limited number of revisions.
-7. When validation and review both pass on the same commit, CraftOps opens a pull request, marks it ready for review, and waits for CI.
+7. When validation and review both pass on the same commit, CraftOps opens a pull request whose description says what the whole change does, marks it ready for review, and waits for CI.
 8. When the pull request stops merging cleanly because its base branch moved on, the base branch is merged into it, the implementer resolves the conflicts, and the new commit is validated and reviewed again. Nothing is rebased or force-pushed, and it costs none of the revisions. A merge that GitHub refuses for a conflict starts the same at once. When the conflicts cannot be resolved, the pull request stays as it is and a person merges it.
 9. A human reviews and merges.
 
@@ -266,6 +269,7 @@ An issue that cannot be worked on without something only its reporter knows (the
 ## Features
 
 - A person asks for a repository's planning documents (roadmap, parity, TODO, plan) to be read. One agent reads them next to the code and lists what is still to build, each entry sized for one pull request.
+- Where the documents arrange the work in milestones, the features are listed milestone by milestone, and each carries its milestone in its title (\`M2: …\`), as its branch and pull request then do.
 - Nothing that is listed starts by itself: a person picks the features to build.
 - A picked feature goes the way of an issue, on its own branch (\`agent/feature-<number>-<title>\`). It has no item on GitHub until its pull request opens.
 
@@ -295,13 +299,13 @@ A task is parked with a plain reason when a budget is reached, its attempts run 
 A task that waits for the reporter of its issue, or was set aside, is parked too, but asks nothing of you.
 `;
 
-/** WORKFLOW.md as versions 1, 3, 4, 5, 6, 7, 8 and 9 shipped it, by fingerprint. */
+/** WORKFLOW.md as versions 1, 3, 4, 5, 6, 7, 8, 9 and 10 shipped it, by fingerprint. */
 const WORKFLOW_MD_BEFORE: ReadonlySet<string> = new Set([
   '9033553ac32bd77e66e73b7f8ebfb3bfaa2eaa64f53c20477d2d66e4e9a8d8bd',
   '7dd577e46ba9551ce2ec6d042f541c86541a7448e7dfaa6b5ca589ae9f0ea9ff', '762abc75a20542c6eec7cee263b2874de2eb4688e1a7f6098e9492ac6714bcfb',
   '5e6a5501ab83583af0e8097e651aa02b44805aeb91fff5a003c7176f754d8505', 'bedc6eb14dfe880fb0a344e7b912160efe69661f8f6009dd4922eda78491283d',
   '9c839a8421e7f487f4a1f1dd845d6874906064684f990514668a42dc4078bf12', '0f0e583435be805f21ba20f7b8db79628ac12a2424468dc02e9f4953d945869a',
-  '976154a277edcac808f18dbe8589e4c68fc0d26a0a8fc5d6f1f0fddb3dd03605',
+  '976154a277edcac808f18dbe8589e4c68fc0d26a0a8fc5d6f1f0fddb3dd03605', '42913d4f2adaa2682cdbf8be45115d637333bcdffbd0934297fd76ccc6ad3a13',
 ]);
 /** The current WORKFLOW.md for a server that never edited the one it started with; its own text otherwise. */
 export const upgradeWorkflowMd = (text: string, before: ReadonlySet<string> = WORKFLOW_MD_BEFORE): string => (before.has(fingerprint(text)) ? DEFAULT_WORKFLOW_MD : text);

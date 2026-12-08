@@ -106,7 +106,7 @@ describe('chat with a task', () => {
     const reviews = h.codex.calls.length;
     // the agent changes nothing this time
     h.workspace.changes = () => null;
-    h.claude.script.implement = { output: { summary: 'No change', plan: '', commitTitle: '', commitType: 'chore', testsChanged: false, askReporter: null, needsHuman: null, reply: 'It resets to 100 %, the same as the menu item.' } };
+    h.claude.script.implement = { output: { summary: 'No change', plan: '', commitTitle: '', description: '', commitType: 'chore', testsChanged: false, askReporter: null, needsHuman: null, reply: 'It resets to 100 %, the same as the menu item.' } };
     await h.core.sendMessage(before.id, message('What zoom level does it reset to?'), USER, 'Laptop');
     await h.settle();
 

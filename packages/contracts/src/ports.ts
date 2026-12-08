@@ -154,6 +154,8 @@ export const ImplementOutput = z.object({
   commitTitle: z.string(),
   /** what was changed and why: the description of the commit, the task's plan and, without a `reply`, the answer in its chat */
   summary: z.string(),
+  /** the description of the pull request: the whole change on the branch as it now stands, rewritten on every run. Empty from an agent that gives none; `summary` then stands in. */
+  description: z.string(),
   plan: z.string(),
   commitType: z.enum(['fix', 'feat', 'chore', 'docs', 'test', 'refactor']),
   testsChanged: z.boolean(),
@@ -193,6 +195,8 @@ export const PlanOutput = z.object({
       brief: z.string(),
       /** path of the document it comes from */
       source: z.string(),
+      /** the documents' own short name of the milestone or phase the feature belongs to ("M2"); null when they have none */
+      milestone: z.string().nullable(),
       /** number of the open issue that asks for this feature, when one does */
       issue: z.number().int().nullable(),
     }),

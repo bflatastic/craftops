@@ -433,8 +433,15 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       const answered = new Set(tracked().map((t) => (t.kind === 'issue' ? t.number : t.closesIssue)));
       const taken = (issue: number | null) => issue !== null && answered.has(issue);
       // a model repeats itself, and lists what it was told is tracked: the same title is one feature
-      const fresh = output.features
-        .filter((f) => f.title.trim() && f.brief.trim() && !taken(f.issue) && !known.has(same(f.title)) && known.add(same(f.title)))
+      // the documents' own short name of a milestone ("M2") goes in front of the title, and so into the branch and the pull request
+      const named = output.features.map((f) => {
+        const milestone = /^[\w.][\w. -]{0,19}$/.test(f.milestone?.trim() ?? '') ? f.milestone!.trim() : null;
+        const bare = f.title.trim();
+        return { ...f, milestone, bare, title: milestone && !same(bare).startsWith(same(milestone)) ? `${milestone}: ${bare}` : bare };
+      });
+      // a feature listed before milestones were named is tracked under its bare title
+      const fresh = named
+        .filter((f) => f.bare && f.brief.trim() && !taken(f.issue) && !known.has(same(f.bare)) && !known.has(same(f.title)) && known.add(same(f.bare)).add(same(f.title)))
         .slice(0, MAX_FEATURES);
       // a number a model wrote counts only when it is an open issue; of several features naming one issue, the last finishes it
       const closes = new Map(fresh.flatMap((f, index) => (f.issue !== null && openIssues.has(f.issue) ? [[f.issue, index] as const] : [])));
@@ -445,7 +452,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         // a path a model wrote goes into a link only when it is a plain path
         const linkable = /^[\w.-][\w./ -]*$/.test(source) && !source.split('/').includes('..');
         store.insertTask({
-          id: randomUUID(), repoId: repo.id, kind: 'feature', number: first + index, title: firstLine(feature.title), brief: `${feature.brief.trim()}${source ? `\n\nSource: ${source}` : ''}`, closesIssue: feature.issue !== null && closes.get(feature.issue) === index ? feature.issue : null,
+          id: randomUUID(), repoId: repo.id, kind: 'feature', number: first + index, title: firstLine(feature.title), brief: `${feature.brief.trim()}${feature.milestone ? `\n\nMilestone: ${feature.milestone}` : ''}${source ? `\n\nSource: ${source}` : ''}`, closesIssue: feature.issue !== null && closes.get(feature.issue) === index ? feature.issue : null,
           url: linkable ? `${home}/blob/${repo.defaultBranch}/${encodeURI(source)}` : home, author: task.author, contributorOwned: false, labels: [], state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null,
           priority: 2, complexity: null, scope: [], dependsOn: [], plan: null, baseRef: null, baseSha: null, branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null,
           // in the order they were listed: the most valuable first
@@ -544,6 +551,9 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       await workspace.commitAll(ws.path, body ? `${subject}\n\n${body}` : subject);
       // the first title names the one commit the pull request becomes on the base branch (see `autoMerge`); a revision's does not replace it
       if (!fixing && title && store.note.get('commit_title', task.id) === null) store.note.set('commit_title', task.id, renderTemplate(withoutIssue(policy.publishing.commitFormat), named));
+      // what the pull request says about itself: the whole change as it now stands. A run that gives none leaves the earlier one, or the first run's summary.
+      const whole = output.description.trim() || (store.note.get('description', task.id) === null ? output.summary.trim() : '');
+      if (!fixing && whole) store.note.set('description', task.id, whole);
     }
     const head = await workspace.headSha(ws.path);
     const diff = await workspace.diff(ws.path, baseSha);
@@ -875,7 +885,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         const vars = { issue: issueOf(task), validation: validationSummary(local), review: review === null ? 'No review was required by the rules.' : publishable(review, 4000) };
         const created = await github.createDraftPr(repo, {
           head: branch, base: repo.defaultBranch, title: renderTemplate(templateFor(task, publishing.prTitle), { ...vars, summary: firstLine(task.title) }),
-          body: renderTemplate(templateFor(task, publishing.prBodyTemplate), { ...vars, summary: publishable(task.plan ?? task.title, 6000) }),
+          body: renderTemplate(templateFor(task, publishing.prBodyTemplate), { ...vars, summary: publishable(store.note.get('description', taskId) ?? task.plan ?? task.title, 6000) }),
         });
         pr = { ...created, headSha: head };
       }
