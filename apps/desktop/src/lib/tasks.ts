@@ -28,11 +28,13 @@ export interface TaskView {
   blocker: boolean;
   /** list finished work too; without it the done group shows only when the status filter names it */
   done: boolean;
+  /** list what waits to be started too; without it that work shows only when the status filter names it */
+  backlog: boolean;
   sort: SortKey;
   dir: 'asc' | 'desc';
 }
 
-export const DEFAULT_VIEW: TaskView = { view: 'table', q: '', repo: '', status: '', kind: '', priority: '', blocker: false, done: false, sort: 'state', dir: 'asc' };
+export const DEFAULT_VIEW: TaskView = { view: 'table', q: '', repo: '', status: '', kind: '', priority: '', blocker: false, done: false, backlog: false, sort: 'state', dir: 'asc' };
 /** the direction a column sorts in when first chosen */
 export const DEFAULT_DIR: Record<SortKey, TaskView['dir']> = { state: 'asc', priority: 'asc', age: 'desc', updated: 'desc', finished: 'desc', cost: 'desc' };
 
@@ -52,6 +54,7 @@ export function parseView(search: string): TaskView {
     priority: oneOf(p.get('priority'), ['', '0', '1', '2', '3'], ''),
     blocker: p.get('blocker') === '1',
     done: p.get('done') === '1',
+    backlog: p.get('backlog') === '1',
     sort,
     dir: oneOf(p.get('dir'), ['asc', 'desc'], DEFAULT_DIR[sort]),
   };
@@ -64,6 +67,7 @@ export function serializeView(view: TaskView): string {
   for (const key of ['q', 'repo', 'status', 'kind', 'priority'] as const) if (view[key]) p.set(key, view[key]);
   if (view.blocker) p.set('blocker', '1');
   if (view.done) p.set('done', '1');
+  if (view.backlog) p.set('backlog', '1');
   if (view.sort !== DEFAULT_VIEW.sort) p.set('sort', view.sort);
   if (view.dir !== DEFAULT_DIR[view.sort]) p.set('dir', view.dir);
   return p.toString();
@@ -92,6 +96,8 @@ export function filterTasks(tasks: readonly Task[], view: TaskView, repoNames: R
     if (view.status === NEEDS_YOU ? !needsYou(t) : view.status === NOT_STARTED ? !waitsForStart(t, repos) : group ? groupOf(t.state) !== group : view.status && t.state !== view.status) return false;
     // finished work, and what was set aside, is listed on request only: the toggle, or a status filter that names it
     if (!view.done && !view.status && isShelved(t.state)) return false;
+    // so is what nobody asked for yet: every enabled repository brings its open issues, and the list is for the work that is going on
+    if (!view.backlog && !view.status && waitsForStart(t, repos)) return false;
     if (view.kind && t.kind !== view.kind) return false;
     if (view.priority && t.priority !== Number(view.priority)) return false;
     if (view.blocker && !hasBlocker(t)) return false;

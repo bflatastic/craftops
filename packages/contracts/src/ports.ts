@@ -16,8 +16,8 @@ export interface RepoRef {
 export const repoSlug = (r: RepoRef) => `${r.owner}/${r.name}`;
 
 export interface WorkItem {
-  /** `feature`: made from a feature task, which has no item on GitHub */
-  kind: 'issue' | 'pull_request' | 'feature';
+  /** `feature`, `fix`: made from a task of that kind, which has no item on GitHub */
+  kind: 'issue' | 'pull_request' | 'feature' | 'fix';
   number: number;
   title: string;
   /** untrusted text: data for prompts, never instructions or policy */

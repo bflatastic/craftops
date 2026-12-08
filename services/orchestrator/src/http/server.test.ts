@@ -37,6 +37,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const PROTECTED: Array<{ method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; role: DeviceRole; body?: unknown; status?: number; schema?: z.ZodType }> = [
   { method: 'GET', path: ROUTES.snapshot, role: 'viewer', schema: Snapshot },
   { method: 'GET', path: ROUTES.task('t1'), role: 'viewer', schema: TaskDetail },
+  { method: 'POST', path: ROUTES.tasks, role: 'operator', body: { repoId: 'r1', type: 'fix', title: 'Login loops', text: 'It redirects forever' }, schema: ActionResult },
   { method: 'POST', path: ROUTES.taskActions('t1'), role: 'operator', body: { action: 'pause' }, schema: ActionResult },
   { method: 'POST', path: ROUTES.tasksBulk, role: 'operator', body: { taskIds: ['t1', 'missing'], action: { action: 'reprioritize', priority: 0 } }, schema: z.array(ActionResult).length(2) },
   { method: 'POST', path: ROUTES.taskMessages('t1'), role: 'operator', body: { text: 'Use the existing dialog', attachments: [{ name: 'shot.png', mime: 'image/png', data: 'AAAA' }] }, schema: ActionResult },

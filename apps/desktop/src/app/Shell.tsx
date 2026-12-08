@@ -5,7 +5,7 @@ import { CircleAlert, FlaskConical, Loader, Pause, Play, RefreshCw, Search, Wifi
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { Link, Route, Switch, useLocation, useRoute, useSearch } from 'wouter';
 import { formatClock } from '../lib/format';
-import { createShortcutHandler, type Shortcut } from '../lib/shortcuts';
+import { createShortcutHandler, isEditable, type Shortcut } from '../lib/shortcuts';
 import { groupOf } from '../lib/tasks';
 import { platform } from '../platform';
 import { Overview } from '../screens/Overview';
@@ -13,7 +13,7 @@ import { Button, cn, Count, ErrorState, FLOAT, IconButton, Kbd, Money, SkeletonR
 import { CommandPalette } from './CommandPalette';
 import { usePause, type PauseState } from './pause';
 import { DEFAULT_NOTIFY, PREF, readPref, usePref, withNotifyDefaults, type NotifyPrefs } from './prefs';
-import { NAV, navForPath, navigate } from './router';
+import { NAV, navForPath, navigate, NEW_TASK_ID, taskPath } from './router';
 import { useSession } from './session';
 import { useConnection, useHasSnapshot, useRealtime, useServer, useTask, useTasks, useUsageSummary } from './store';
 import { BELOW_TITLE_BAR } from './TitleBar';
@@ -28,6 +28,7 @@ const MENU_SHORTCUTS: readonly Shortcut[] = [
 export const SHORTCUTS: readonly Shortcut[] = [
   ...MENU_SHORTCUTS,
   { keys: '/', action: 'search', label: 'Focus search' },
+  { keys: 'n', action: 'new-task', label: 'New task' },
   { keys: '?', action: 'shortcuts', label: 'Show keyboard shortcuts' },
   { keys: 'Escape', action: 'escape', label: 'Close the detail pane' },
   { keys: 'j', action: 'list', label: 'Next row' },
@@ -332,8 +333,10 @@ export function Shell() {
       const input = document.querySelector<HTMLInputElement>('main input[type="search"]');
       if (input) input.focus();
       else setPaletteOpen(true);
-    } else if (action === 'escape') {
-      if (!path.startsWith('/tasks/') || inFloatingLayer(e?.target ?? null)) return false;
+    } else if (action === 'new-task') navigate(taskPath(NEW_TASK_ID, path.startsWith('/tasks') ? search : ''));
+    else if (action === 'escape') {
+      // a task being written is not thrown away by a stray Esc in one of its fields: its Close and Cancel buttons do that
+      if (!path.startsWith('/tasks/') || inFloatingLayer(e?.target ?? null) || (path === taskPath(NEW_TASK_ID) && isEditable(e?.target))) return false;
       navigate(`/tasks${search ? `?${search}` : ''}`);
     } else if (action === 'list' || action === 'list-arrow') {
       // a focused list handles its own keys; this only moves focus into the page's main list

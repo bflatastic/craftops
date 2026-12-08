@@ -1,4 +1,4 @@
-import { NEEDS_APPROVAL, ZERO_USAGE, canTransition, isTerminal, ownWork, taskRef } from '@craftops/contracts';
+import { NEEDS_APPROVAL, canTransition, isTerminal, madeHere, ownWork, taskRef } from '@craftops/contracts';
 import type { Actor, AgentRole, AgentRunRequest, AgentRunResult, Check, CiCheck, DiscussionEntry, ImplementOutput, PlanOutput, Policy, PublicationRequest, Repo, RepoRef, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
 import { branchNameFor, checkPublication, contributorBranchRefusals, matchesAny, renderTemplate } from '@craftops/policy';
 import { heldAlone, scopesOverlap } from '@craftops/scheduler';
@@ -8,6 +8,7 @@ import { attachmentDir, attachmentPath } from './chat';
 import { randomUUID } from 'node:crypto';
 import { MAX_FEATURES, SYSTEM_PROMPT, commitBody, commitSubject, implementPrompt, mustFix, planPrompt, publishable, questionComment, reviewComment, reviewPrompt, thankable, triagePrompt, validationSummary, withoutIssue } from './prompts';
 import type { FixCommit, OperatorMessage, PullRequestContext } from './prompts';
+import { FRESH_TASK } from './store';
 import type { EventInput, TaskPatch, TransitionInput } from './store';
 
 type AiRole = AgentRunRequest['role'];
@@ -98,8 +99,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   const { store } = ctx;
   const { github, workspace } = ctx.ports;
 
-  /** A feature's number is not an issue's: its commit and pull request point at one only when the feature answers that issue. */
-  const templateFor = (task: Task, template: string) => (task.kind === 'feature' && task.closesIssue === null ? withoutIssue(template) : template);
+  /** The number of work made here is not an issue's: its commit and pull request point at one only when it answers that issue. */
+  const templateFor = (task: Task, template: string) => (madeHere(task) && task.closesIssue === null ? withoutIssue(template) : template);
   const issueOf = (task: Task) => String(task.closesIssue ?? task.number);
   const repoOf = (task: Task): Repo => {
     const repo = store.repo(task.repoId);
@@ -107,12 +108,12 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     return repo;
   };
   const itemOf = async (task: Task, repo: Repo): Promise<WorkItem> => {
-    // a feature has no item on GitHub: what it is to build is kept with its task
-    if (task.kind === 'feature') {
+    // work made here has no item on GitHub: what it is to do is kept with its task
+    if (task.kind === 'feature' || task.kind === 'fix') {
       // the issue it answers is part of the request; when GitHub cannot be asked, the brief is enough to work from
       const issue = task.closesIssue === null ? null : await github.getWorkItem(repo, task.closesIssue).catch(() => null);
       const asked = issue ? `\n\nThe open issue that asks for this, #${issue.number} "${issue.title}":\n${issue.body}` : '';
-      return { kind: 'feature', number: task.number, title: task.title, body: `${task.brief ?? ''}${asked}`, url: task.url, state: 'open', merged: false, draft: false, author: task.author, authorAssociation: 'OWNER', labels: [], assignees: [], milestone: null, createdAt: task.createdAt, updatedAt: task.updatedAt, pr: null };
+      return { kind: task.kind, number: task.number, title: task.title, body: `${task.brief ?? ''}${asked}`, url: task.url, state: 'open', merged: false, draft: false, author: task.author, authorAssociation: 'OWNER', labels: [], assignees: [], milestone: null, createdAt: task.createdAt, updatedAt: task.updatedAt, pr: null };
     }
     const item = await github.getWorkItem(repo, task.number);
     if (!item) throw new RunFailure('provider_error', `${taskRef(task)} was not found on GitHub`);
@@ -452,11 +453,10 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         // a path a model wrote goes into a link only when it is a plain path
         const linkable = /^[\w.-][\w./ -]*$/.test(source) && !source.split('/').includes('..');
         store.insertTask({
-          id: randomUUID(), repoId: repo.id, kind: 'feature', number: first + index, title: firstLine(feature.title), brief: `${feature.brief.trim()}${feature.milestone ? `\n\nMilestone: ${feature.milestone}` : ''}${source ? `\n\nSource: ${source}` : ''}`, closesIssue: feature.issue !== null && closes.get(feature.issue) === index ? feature.issue : null,
-          url: linkable ? `${home}/blob/${repo.defaultBranch}/${encodeURI(source)}` : home, author: task.author, contributorOwned: false, labels: [], state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null,
-          priority: 2, complexity: null, scope: [], dependsOn: [], plan: null, baseRef: null, baseSha: null, branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null,
+          ...FRESH_TASK, id: randomUUID(), repoId: repo.id, kind: 'feature', number: first + index, title: firstLine(feature.title), brief: `${feature.brief.trim()}${feature.milestone ? `\n\nMilestone: ${feature.milestone}` : ''}${source ? `\n\nSource: ${source}` : ''}`, closesIssue: feature.issue !== null && closes.get(feature.issue) === index ? feature.issue : null,
+          url: linkable ? `${home}/blob/${repo.defaultBranch}/${encodeURI(source)}` : home, author: task.author, priority: 2, policyVersion: ctx.policyVersion(),
           // in the order they were listed: the most valuable first
-          revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: ctx.policyVersion(), createdAt: new Date(ctx.now() + index).toISOString(), openedAt: null, finishedAt: null,
+          createdAt: new Date(ctx.now() + index).toISOString(),
         });
       });
       if (fresh.length) store.meta.set(`feature_seq:${repo.id}`, String(first + fresh.length - 1));

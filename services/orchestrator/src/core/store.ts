@@ -1,12 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import type { SQLInputValue, SQLOutputValue, StatementSync } from 'node:sqlite';
-import { NOTICE_STATES, RuleFiles, canTransition, isParked, isTerminal, taskRef } from '@craftops/contracts';
+import { NOTICE_STATES, RuleFiles, ZERO_USAGE, canTransition, isParked, isTerminal, taskRef } from '@craftops/contracts';
 import type { ActivityEvent, Actor, Change, ChangedFile, ChatMessage, Check, EventQuery, Finding, PolicyVersion, Repo, RuleFile, Run, ScopeLock, Task, TaskState } from '@craftops/contracts';
 import { tx } from '../db';
 import type { Db } from '../db';
 import type { ChangeBatch } from './types';
 
 export const SYSTEM: Actor = { kind: 'system', id: 'craftops' };
+/** A task nothing has happened to yet: what a new one is made from, with what it is and where it comes from. */
+export const FRESH_TASK = {
+  brief: null, closesIssue: null, contributorOwned: false, labels: [], state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null, complexity: null, scope: [], dependsOn: [], plan: null,
+  baseRef: null, baseSha: null, branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null, revision: 0, attempts: 0, usage: ZERO_USAGE, openedAt: null, finishedAt: null,
+} satisfies Partial<Task>;
 const RETAINED_BATCHES = 500;
 /** a task that left the pipeline no longer reserves files */
 const releasesLocks = (state: TaskState) => isTerminal(state) || isParked(state);

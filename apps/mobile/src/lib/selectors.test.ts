@@ -66,6 +66,18 @@ describe('groupCounts', () => {
     expect(filterTasks([...tasks, task({ id: 's', state: 'set_aside' })], { group: 'open', repoId: null, query: '' }).map((t) => t.id)).not.toContain('s');
   });
 
+  it('keeps what waits to be started out of the open list, under Backlog, until a search asks for it', () => {
+    const [repo] = snapshot().repos;
+    const repos = [{ ...repo!, id: 'r1', enabled: true, autoStart: false }];
+    // work that ran has a start time; only `n` was never started
+    const found = [...tasks.map((t) => ({ ...t, startedAt: t.createdAt })), task({ id: 'n', number: 77, state: 'discovered' })];
+    expect(groupCounts(found, null, repos)).toMatchObject({ all: 6, open: 4, backlog: 1 });
+    const open = { group: 'open' as const, repoId: null, query: '' };
+    expect(filterTasks(found, open, repos).map((t) => t.id)).not.toContain('n');
+    expect(filterTasks(found, { ...open, group: 'backlog' }, repos).map((t) => t.id)).toEqual(['n']);
+    expect(filterTasks(found, { ...open, query: '#77' }, repos).map((t) => t.id)).toEqual(['n']);
+  });
+
   it('respects the repository filter', () => {
     expect(groupCounts(tasks, 'r2')).toMatchObject({ all: 1, active: 1, attention: 0 });
   });

@@ -3,8 +3,8 @@ import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { backup as sqliteBackup } from 'node:sqlite';
-import { PARKED_STATES, RuleFile, ZERO_USAGE, awaitsApproval, awaitsStart, canRetry, canTransition, chatFilesProblem, isTerminal, ownWork, repoSlug, resumeTarget, ruleFilesProblem, taskRef } from '@craftops/contracts';
-import type { ActionResult, Actor, Change, Policy, PolicyDocument, PolicyIssue, PolicyUpdate, Repo, SendMessageBody, ServerStatus, SetupItem, Task, TaskAction, TaskState } from '@craftops/contracts';
+import { KIND_LABELS, PARKED_STATES, RuleFile, awaitsApproval, awaitsStart, canRetry, canTransition, chatFilesProblem, isTerminal, ownWork, repoSlug, resumeTarget, ruleFilesProblem, taskRef } from '@craftops/contracts';
+import type { ActionResult, Actor, Change, NewTaskBody, Policy, PolicyDocument, PolicyIssue, PolicyUpdate, Repo, SendMessageBody, ServerStatus, SetupItem, Task, TaskAction, TaskState } from '@craftops/contracts';
 import { DEFAULT_POLICY_YAML, DEFAULT_RULE_FILES, DEFAULT_WORKFLOW_MD, RULE_FILES_VERSION, resolvePolicy, upgradeRuleFiles, upgradeWorkflowMd } from '@craftops/policy';
 import { heldAlone, scopesOverlap } from '@craftops/scheduler';
 import { DEMO_POLICY_YAML, buildDemoSeed } from '@craftops/test-fixtures';
@@ -16,7 +16,7 @@ import { TRIAGE_DECLINED, mergedEarly } from './pipeline';
 import type { Ctx } from './engine';
 import { MIGRATIONS } from './migrations';
 import { INELIGIBLE, createReconciler } from './reconcile';
-import { createStore } from './store';
+import { FRESH_TASK, createStore } from './store';
 import type { Core, CoreOptions } from './types';
 import { usageReport, usageSummary } from './usage';
 
@@ -76,7 +76,8 @@ export function createCore(opts: CoreOptions): Core {
   const ctx: Ctx = {
     opts, store, now, policy, policyVersion, paused, attachmentsDir, ports: opts.ports,
     workflowMd: () => store.policies.latest(null)?.workflowMd ?? DEFAULT_WORKFLOW_MD,
-    ruleFiles: (repoId, kind) => [...ownRuleFiles(null), ...ownRuleFiles(repoId)].filter((file) => file.appliesTo === 'all' || file.appliesTo === kind),
+    // a fix a person wrote out is a defect to find and repair: the rules for issues, of which the ones for bug fixes are part
+    ruleFiles: (repoId, kind) => [...ownRuleFiles(null), ...ownRuleFiles(repoId)].filter((file) => file.appliesTo === 'all' || file.appliesTo === (kind === 'fix' ? 'issue' : kind)),
     spend: () => usageSummary(store, policy(null), now()),
   };
   const engine = createEngine(ctx);
@@ -278,14 +279,15 @@ export function createCore(opts: CoreOptions): Core {
   const chatResult = (taskId: string, error: string | null = null): ActionResult => ({ taskId, ok: error === null, error });
   const stopRunsOf = (taskId: string, detail: string) => engine.cancelRuns(detail, (run) => run.taskId === taskId);
 
-  async function sendMessage(id: string, input: SendMessageBody, actor: Actor, author: string): Promise<ActionResult> {
-    const task = store.task(id);
-    const closed = task ? chatClosed(task) : 'Task not found';
-    if (!task || closed) return chatResult(id, closed);
+  type Said = Pick<SendMessageBody, 'text' | 'attachments'>;
+  /** The files a message arrives with, and what is wrong with them, if anything. */
+  function filesOf(input: Said) {
     const files = input.attachments.map(({ name, mime, data }) => ({ name, mime: mime || 'application/octet-stream', bytes: Buffer.from(data, 'base64') }));
-    const message = { id: randomUUID(), taskId: id, attachments: files.map(({ name, mime, bytes }) => ({ name, mime, size: bytes.length })) };
-    const problem = chatFilesProblem(message.attachments);
-    if (problem) return chatResult(id, problem);
+    return { files, problem: chatFilesProblem(files.map(({ name, mime, bytes }) => ({ name, mime, size: bytes.length }))) };
+  }
+  /** Puts an operator's message into a task's chat, for the next run of its implementer to read. `now`: the run in progress is stopped for it. */
+  async function post(task: Task, input: Said & { now?: boolean }, files: ReturnType<typeof filesOf>['files'], actor: Actor, author: string): Promise<void> {
+    const message = { id: randomUUID(), taskId: task.id, attachments: files.map(({ name, mime, bytes }) => ({ name, mime, size: bytes.length })) };
     // the files first: a message never names a file that is not there
     for (const [index, file] of files.entries()) {
       const path = attachmentPath(attachmentsDir, message, index);
@@ -294,11 +296,63 @@ export function createCore(opts: CoreOptions): Core {
     }
     store.write(() => {
       store.chat.add({ ...message, role: 'user', agent: null, author, text: input.text.trim(), status: 'queued', runId: null });
-      store.event({ type: 'task.message', repoId: task.repoId, taskId: id, actor, message: `Message for ${taskRef(task)} from ${author}${input.now ? ', to be read at once' : ''}`, data: { messageId: message.id, attachments: files.length } });
-      if (input.now) stopRunsOf(id, `Stopped to read a new message from ${author}`);
+      store.event({ type: 'task.message', repoId: task.repoId, taskId: task.id, actor, message: `Message for ${taskRef(task)} from ${author}${input.now ? ', to be read at once' : ''}`, data: { messageId: message.id, attachments: files.length } });
+      if (input.now) stopRunsOf(task.id, `Stopped to read a new message from ${author}`);
     });
     void tick().catch(report);
+  }
+
+  async function sendMessage(id: string, input: SendMessageBody, actor: Actor, author: string): Promise<ActionResult> {
+    const task = store.task(id);
+    const closed = task ? chatClosed(task) : 'Task not found';
+    if (!task || closed) return chatResult(id, closed);
+    const { files, problem } = filesOf(input);
+    if (problem) return chatResult(id, problem);
+    await post(task, input, files, actor, author);
     return chatResult(id);
+  }
+
+  /**
+   * Work a person asks for themselves. A feature or a fix becomes a task of that kind, made from their words. An issue is
+   * the open task of that issue, sent to work. What they wrote is the first message in the task's chat, and nothing waits to be started.
+   */
+  async function createTask(input: NewTaskBody, actor: Actor, author: string): Promise<ActionResult> {
+    const repo = store.repo(input.repoId);
+    if (!repo) return chatResult('', 'Repository not found');
+    if (!repo.enabled) return chatResult('', 'Enable this repository first.');
+    const { files, problem } = filesOf(input);
+    if (problem) return chatResult('', problem);
+    const text = input.text.trim();
+    const said = text !== '' || files.length > 0;
+    const outcome = store.write((): { task: Task } | { error: string } => {
+      if (input.type === 'issue') {
+        const task = store.tasksIn(repo.id).find((t) => t.kind === 'issue' && t.number === input.issue && !isTerminal(t.state));
+        if (!task) return { error: `No open task tracks issue #${input.issue} of ${repoSlug(repo)}. An open issue is listed here once the rules of the repository pick it up.` };
+        const closed = chatClosed(task);
+        if (closed && said) return { error: closed };
+        // sent to work the way its state allows. One that rests is woken by the message; with nothing said it is retried, or approved where it waits for that
+        const error = awaitsStart(task, repo) ? act(task, { action: 'start' }, actor)
+          : task.state === 'paused' ? act(task, { action: 'resume' }, actor)
+          : said ? null
+          : canRetry(task) ? act(task, { action: awaitsApproval(task) ? 'approve' : 'retry' }, actor)
+          : `Issue #${task.number} is already ${words(task.state)}. Write what you want changed, and it goes to the agent working on it.`;
+        return error ? { error } : { task };
+      }
+      const seq = `${input.type}_seq:${repo.id}`;
+      const number = Number(store.meta.get(seq) ?? 0) + 1;
+      store.meta.set(seq, String(number));
+      const at = store.iso();
+      const task = store.insertTask({
+        // asked for by a person, so it does not wait to be started
+        ...FRESH_TASK, id: randomUUID(), repoId: repo.id, kind: input.type, number, title: input.title.replace(/\s+/g, ' '), brief: text || null, url: `https://github.com/${repo.owner}/${repo.name}`, author, startedAt: at, priority: 1, policyVersion: policyVersion(), createdAt: at,
+      });
+      store.event({ type: 'task.created', repoId: repo.id, taskId: task.id, actor, message: `${author} asked for ${KIND_LABELS[task.kind].toLowerCase()} ${number} in ${repoSlug(repo)}: ${task.title}` });
+      return { task };
+    });
+    if ('error' in outcome) return chatResult('', outcome.error);
+    if (said) await post(outcome.task, input, files, actor, author);
+    else void tick().catch(report);
+    return chatResult(outcome.task.id);
   }
 
   function sendQueuedNow(id: string, actor: Actor): ActionResult {
@@ -442,6 +496,7 @@ export function createCore(opts: CoreOptions): Core {
       };
     },
     runLog: (id, runId) => store.runLog.of(id, runId),
+    createTask,
     taskAction,
     sendMessage, sendQueuedNow, removeMessage,
     attachment(id, messageId, index) {
@@ -502,10 +557,8 @@ export function createCore(opts: CoreOptions): Core {
         store.meta.set(`roadmap_seq:${repo.id}`, String(number));
         const at = store.iso();
         const task = store.insertTask({
-          id: randomUUID(), repoId: repo.id, kind: 'roadmap', number, title: 'Find features in the roadmap documents', brief: null, closesIssue: null, url: `https://github.com/${repo.owner}/${repo.name}`, author: actor.id,
           // asked for by a person, so it does not wait to be started
-          contributorOwned: false, labels: [], state: 'discovered', stateReason: null, pausedFrom: null, startedAt: at, priority: 1, complexity: null, scope: [], dependsOn: [], plan: null, baseRef: null, baseSha: null,
-          branch: null, headSha: null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null, revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: policyVersion(), createdAt: at, openedAt: null, finishedAt: null,
+          ...FRESH_TASK, id: randomUUID(), repoId: repo.id, kind: 'roadmap', number, title: 'Find features in the roadmap documents', url: `https://github.com/${repo.owner}/${repo.name}`, author: actor.id, startedAt: at, priority: 1, policyVersion: policyVersion(), createdAt: at,
         });
         store.event({ type: 'roadmap.requested', repoId: repo.id, taskId: task.id, actor, message: `${actor.id} asked for the roadmap of ${repoSlug(repo)} to be read` });
         return { taskId: task.id, ok: true, error: null };

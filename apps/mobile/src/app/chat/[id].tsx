@@ -1,55 +1,20 @@
 import { accepted } from '@craftops/api-client';
-import { CHAT_IMAGE, CHAT_LIMITS, RUN_ENDED, chatEntries, chatFilesProblem, runSteps, splitChat, taskRef, toolLabel, type ChatAttachment, type ChatEntry, type ChatMessage, type Run, type Task } from '@craftops/contracts';
+import { CHAT_LIMITS, RUN_ENDED, chatEntries, runSteps, splitChat, taskRef, toolLabel, type ChatEntry, type ChatMessage, type Run, type Task } from '@craftops/contracts';
 import { layout, radius, space } from '@craftops/design-tokens';
-import { File } from 'expo-file-system';
-import * as ImagePicker from 'expo-image-picker';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { useMemo, useRef, useState, type ComponentRef } from 'react';
-import { ActivityIndicator, Alert, Image, KeyboardAvoidingView, ScrollView, StyleSheet, TextInput, View, type ImageSourcePropType } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { Icon } from '@/components/Icon';
+import { FileChip, FileTray, useFiles } from '@/components/Files';
 import { StatusStrip } from '@/components/StatusStrip';
 import { Button, IconButton, ListPlaceholder, Note, T } from '@/components/ui';
 import { controlBlock } from '@/lib/actions';
-import { ROLE_LABELS, formatBytes, formatSyncTime } from '@/lib/format';
+import { ROLE_LABELS, formatSyncTime } from '@/lib/format';
 import { confirmed } from '@/lib/perform';
 import { errorMessage, getActive, useRealtime, useRunLog } from '@/lib/session';
 import { useTaskDetail } from '@/lib/task-detail';
 import { type, useColors } from '@/lib/theme';
-
-/** A file chosen on this phone, not sent yet. */
-interface Picked extends ChatAttachment {
-  uri: string;
-}
-
-/** One attached file: the picture when it is one and there is a source for it, otherwise its name and size. */
-function FileChip({ file, source, onRemove }: { file: ChatAttachment; source?: ImageSourcePropType; onRemove?: () => void }) {
-  const c = useColors();
-  const picture = source && CHAT_IMAGE.test(file.mime);
-  return (
-    <View style={[styles.chip, { backgroundColor: c.surfaceRaised, borderColor: c.border }]}>
-      <View accessible accessibilityRole={picture ? 'image' : 'text'} accessibilityLabel={`${file.name}, ${formatBytes(file.size)}`} style={styles.chipBody}>
-        {picture ? (
-          <Image source={source} resizeMode="cover" accessibilityIgnoresInvertColors style={styles.thumb} />
-        ) : (
-          <>
-            <Icon name="file" color={c.textMuted} size={16} />
-            <View style={styles.shrink}>
-              <T variant="secondary" numberOfLines={1}>
-                {file.name}
-              </T>
-              <T variant="caption" color="textMuted">
-                {formatBytes(file.size)}
-              </T>
-            </View>
-          </>
-        )}
-      </View>
-      {onRemove ? <IconButton icon="close" label={`Remove ${file.name}`} onPress={onRemove} /> : null}
-    </View>
-  );
-}
 
 /** One entry of the thread: what an agent reported with the work behind it, a run that ended without a word, or an operator's message. */
 function Entry({ entry: { message, run, at } }: { entry: ChatEntry }) {
@@ -185,10 +150,10 @@ function Controls({ task, waiting, working, block }: { task: Task; waiting: Chat
   const c = useColors();
   const { api } = getActive().client;
   const [text, setText] = useState('');
-  const [files, setFiles] = useState<Picked[]>([]);
+  const files = useFiles();
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const empty = !text.trim() && files.length === 0;
+  const empty = !text.trim() && files.files.length === 0;
   const locked = block !== null || pending !== null;
 
   /** Runs one server call; the control named `id` shows progress, a failure is shown above the field. */
@@ -203,31 +168,14 @@ function Controls({ task, waiting, working, block }: { task: Task; waiting: Chat
 
   const send = async (now: boolean) => {
     const sent = await act(now ? 'now' : 'send', async () =>
-      accepted(await api.sendMessage(task.id, { text: text.trim(), now, attachments: await Promise.all(files.map(async (file) => ({ name: file.name, mime: file.mime, data: await new File(file.uri).base64() }))) })),
+      accepted(await api.sendMessage(task.id, { text: text.trim(), now, attachments: await files.encoded() })),
     );
     if (!sent) return;
     setText('');
-    setFiles([]);
+    files.clear();
   };
 
-  const attach = (picked: Picked[]) => {
-    const next = [...files, ...picked];
-    const problem = chatFilesProblem(next);
-    if (problem) Alert.alert('These files were not attached', problem);
-    else setFiles(next);
-  };
-  /** Opens a system picker and attaches what was chosen there. */
-  const pick = (choose: () => Promise<Picked[]>) => () => void choose().then(attach, (err: unknown) => Alert.alert('The files could not be opened', err instanceof Error ? err.message : undefined));
-  const pickPhotos = pick(async () => {
-    // quality below 1 re-encodes to JPEG, which every agent can read (a phone's own HEIC is not)
-    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsMultipleSelection: true, selectionLimit: CHAT_LIMITS.files - files.length, quality: 0.8 });
-    return result.canceled ? [] : result.assets.map((asset) => ({ name: asset.fileName ?? 'photo.jpg', mime: asset.mimeType ?? 'image/jpeg', size: asset.fileSize ?? 0, uri: asset.uri }));
-  });
-  const pickFiles = pick(async () => {
-    const result = await File.pickFileAsync({ multipleFiles: true });
-    return result.canceled ? [] : result.result.map((file) => ({ name: file.name, mime: file.type || 'application/octet-stream', size: file.size, uri: file.uri }));
-  });
-  const full = locked || files.length >= CHAT_LIMITS.files;
+  const full = locked || files.full;
 
   return (
     <View style={[styles.controls, { borderTopColor: c.border }]}>
@@ -256,17 +204,11 @@ function Controls({ task, waiting, working, block }: { task: Task; waiting: Chat
       ) : block ? (
         <Note>{block}</Note>
       ) : null}
-      {files.length > 0 ? (
-        <View style={styles.files}>
-          {files.map((file) => (
-            <FileChip key={file.uri} file={file} source={{ uri: file.uri }} onRemove={() => setFiles(files.filter((other) => other !== file))} />
-          ))}
-        </View>
-      ) : null}
+      <FileTray files={files} />
       <View style={styles.composer}>
         {/* two plain buttons, not a sheet: a system picker cannot open while a sheet is still closing */}
-        <IconButton icon="photo" label="Attach photos" disabled={full} onPress={pickPhotos} />
-        <IconButton icon="attach" label="Attach files" disabled={full} onPress={pickFiles} />
+        <IconButton icon="photo" label="Attach photos" disabled={full} onPress={files.pickPhotos} />
+        <IconButton icon="attach" label="Attach files" disabled={full} onPress={files.pickFiles} />
         <TextInput
           accessibilityLabel="Message to the agent"
           placeholder={working ? 'Write to the agent — read when its turn ends' : 'Write to the agent'}
@@ -360,7 +302,6 @@ export default function ChatScreen() {
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  shrink: { flexShrink: 1 },
   center: { textAlign: 'center' },
   empty: { flex: 1, justifyContent: 'center', paddingHorizontal: space[9] },
   thread: { gap: space[6], paddingHorizontal: space[6], paddingVertical: space[6] },
@@ -373,13 +314,9 @@ const styles = StyleSheet.create({
   start: { alignSelf: 'flex-start' },
   tool: { flexDirection: 'row', alignItems: 'baseline', gap: space[3] },
   output: { paddingHorizontal: space[5], paddingVertical: space[4], borderRadius: radius.md },
-  chip: { flexDirection: 'row', alignItems: 'center', maxWidth: '100%', borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.md, overflow: 'hidden' },
-  chipBody: { flexDirection: 'row', alignItems: 'center', gap: space[3], flexShrink: 1, minHeight: layout.touchTarget, paddingHorizontal: space[4] },
-  thumb: { width: 96, height: 72, marginHorizontal: -space[4] },
   controls: { gap: space[4], paddingHorizontal: space[5], paddingVertical: space[4], borderTopWidth: StyleSheet.hairlineWidth },
   queue: { borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.md, paddingLeft: space[5], paddingRight: space[2], paddingVertical: space[2] },
   queueRow: { flexDirection: 'row', alignItems: 'center', gap: space[4], minHeight: layout.touchTarget },
-  files: { flexDirection: 'row', flexWrap: 'wrap', gap: space[3] },
   composer: { flexDirection: 'row', alignItems: 'flex-end', gap: space[2] },
   field: { flex: 1, minHeight: layout.touchTarget, maxHeight: 160, paddingHorizontal: space[5], paddingVertical: space[4], borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.lg },
 });

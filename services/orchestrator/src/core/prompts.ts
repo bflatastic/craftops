@@ -40,7 +40,7 @@ const SCOPE_RULE =
   'When the product lacks the whole capability, and building only the one case would leave a special case that the whole feature later has to replace, do not build the narrow case quietly: ' +
   'stop before changing code and set `needsHuman` to the question for the operator, in a few plain sentences: what was asked for, what the whole feature would be (what the product it matches offers, where the documents name one), ' +
   'roughly how large each of the two is and how you would cut the whole one into pull requests, and which you recommend. Their answer arrives as an operator message, and you go on from it. ' +
-  'Do not ask when an operator message already settles the scope, when the request reports a defect, when it is a feature taken from the planning documents (its brief is the scope), ' +
+  'Do not ask when an operator message already settles the scope, when the request reports a defect or is a bug fix, when it is a feature taken from the planning documents (its brief is the scope), ' +
   'when the whole capability exists and the request only adds to it, or when the request already is the whole feature. Then build it without asking. Ask once: when you asked before and no operator message answers, build what was asked for.';
 
 /** Written by an admin in Rules, so trusted and not delimited as data. `use` says what this role does with them. */
@@ -172,7 +172,7 @@ function untrusted(label: string, text: string): string {
 }
 
 /** The fake adapters key their scripts on this first line. */
-const HEADER: Record<WorkItem['kind'], string> = { issue: 'Issue #', pull_request: 'Pull request #', feature: 'Feature ' };
+const HEADER: Record<WorkItem['kind'], string> = { issue: 'Issue #', pull_request: 'Pull request #', feature: 'Feature ', fix: 'Bug fix ' };
 const header = (item: Pick<WorkItem, 'kind' | 'number'>, repo: Repo) => `${HEADER[item.kind]}${item.number} in ${repo.owner}/${repo.name}`;
 
 const describe = (item: WorkItem, repo: Repo) =>
@@ -272,7 +272,7 @@ export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task;
 const findingLines = (findings: Finding[]) =>
   findings.map((f) => `- [${f.severity}] ${f.file ?? '(general)'}${f.line === null ? '' : `:${f.line}`} ${f.title}\n  ${f.rationale}${f.suggestion ? `\n  Suggestion: ${f.suggestion}` : ''}`).join('\n');
 
-const KIND_WORD: Record<WorkItem['kind'] | Task['kind'], string> = { issue: 'issue', pull_request: 'pull request', pr_review: 'pull request', feature: 'feature', roadmap: 'roadmap' };
+const KIND_WORD: Record<WorkItem['kind'] | Task['kind'], string> = { issue: 'issue', pull_request: 'pull request', pr_review: 'pull request', feature: 'feature', fix: 'bug fix', roadmap: 'roadmap' };
 const kindWord = (kind: WorkItem['kind'] | Task['kind']) => KIND_WORD[kind];
 
 /** A GitHub login of a person: nothing else is ever written as a mention that notifies. Bot logins ("name[bot]") do not match. */

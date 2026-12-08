@@ -47,17 +47,24 @@ export function pickable(tasks: Task[], repos: Repo[]): Task[] {
   return tasks.filter((t) => waitsForStart(t, byId.get(t.repoId))).sort(byWorkOrder);
 }
 
+/** Work that is going on or coming up: not finished, not set aside, and not something that waits to be started. */
+const isOpen = (task: Task, repos: ReadonlyMap<string, Repo>) => !isShelved(task.state) && !waitsForStart(task, repos.get(task.repoId));
+
 export const isGroupFilter = (value: unknown): value is GroupFilter => value === 'open' || STATE_GROUPS.some((g) => g.id === value);
 
-/** Tasks per state group, plus `all` and `open` (all but what is done or set aside). */
-export function groupCounts(tasks: Task[], repoId: string | null = null): Record<GroupFilter | 'all', number> {
+/**
+ * Tasks per state group, plus `all` and `open`: all but what is done, set aside, or found and not started yet.
+ * `repos` tells which tasks wait to be started; they are listed under Backlog.
+ */
+export function groupCounts(tasks: Task[], repoId: string | null = null, repos: Repo[] = NONE): Record<GroupFilter | 'all', number> {
+  const byId = new Map(repos.map((repo) => [repo.id, repo]));
   const counts = { all: 0, open: 0, attention: 0, active: 0, review: 0, waiting: 0, backlog: 0, aside: 0, done: 0 };
   for (const task of tasks) {
     if (repoId && task.repoId !== repoId) continue;
     counts.all++;
     counts[groupOf(task)]++;
+    if (isOpen(task, byId)) counts.open++;
   }
-  counts.open = counts.all - counts.done - counts.aside;
   return counts;
 }
 
@@ -68,12 +75,14 @@ export interface TaskFilter {
   query: string;
 }
 
-export function filterTasks(tasks: Task[], { group, repoId, query }: TaskFilter): Task[] {
+/** `repos` tells which tasks wait to be started: the open list leaves those out, unless a search asks for one. */
+export function filterTasks(tasks: Task[], { group, repoId, query }: TaskFilter, repos: Repo[] = NONE): Task[] {
   const needle = query.trim().toLowerCase().replace(/^#/, '');
+  const byId = new Map(repos.map((repo) => [repo.id, repo]));
   return tasks
     .filter(
       (t) =>
-        (group === 'open' ? !isShelved(t.state) : groupOf(t) === group) &&
+        (group !== 'open' ? groupOf(t) === group : needle ? !isShelved(t.state) : isOpen(t, byId)) &&
         (!repoId || t.repoId === repoId) &&
         (!needle || t.title.toLowerCase().includes(needle) || String(t.number).startsWith(needle)),
     )

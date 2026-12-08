@@ -123,17 +123,44 @@ export const TaskDetail = z.object({
 export type TaskDetail = z.infer<typeof TaskDetail>;
 
 /** A message to the agent working on a task. `now` stops the run in progress so the message is read at once; otherwise it waits for the run to end. */
-export const SendMessage = z
-  .object({
-    text: z.string().max(CHAT_LIMITS.textChars).default(''),
-    now: z.boolean().default(false),
-    /** `data` is the file, base64 */
-    attachments: z.array(z.object({ name: z.string().min(1).max(200), mime: z.string().max(100).default(''), data: z.string() })).max(CHAT_LIMITS.files).default([]),
-  })
-  .refine((message) => message.text.trim() !== '' || message.attachments.length > 0, 'A message needs text or an attachment');
+const SAID = {
+  text: z.string().max(CHAT_LIMITS.textChars).default(''),
+  /** `data` is the file, base64 */
+  attachments: z.array(z.object({ name: z.string().min(1).max(200), mime: z.string().max(100).default(''), data: z.string() })).max(CHAT_LIMITS.files).default([]),
+};
+export const SendMessage = z.object({ ...SAID, now: z.boolean().default(false) }).refine((message) => message.text.trim() !== '' || message.attachments.length > 0, 'A message needs text or an attachment');
 export type SendMessage = z.input<typeof SendMessage>;
 /** as the server sees it, defaults filled in */
 export type SendMessageBody = z.infer<typeof SendMessage>;
+
+/**
+ * What a person can ask for themselves. `feature` and `fix` make a task of that kind from their own words: it has no item on
+ * GitHub until its pull request opens. `issue` sends the open task of an issue to work. None of them waits to be started.
+ */
+export const NEW_TASK_TYPES = ['feature', 'fix', 'issue'] as const;
+export type NewTaskType = (typeof NEW_TASK_TYPES)[number];
+export const NEW_TASK_LABELS: Record<NewTaskType, string> = { feature: 'Feature', fix: 'Bug fix', issue: 'GitHub issue' };
+/** Which rules the work follows, and what comes of it: shown where the type is picked. */
+export const NEW_TASK_HELP: Record<NewTaskType, string> = {
+  feature: 'Builds what you describe by the rules for features, on its own branch, and opens a pull request.',
+  fix: 'Finds the cause of what you describe and fixes it by the rules for issues and bug fixes, on its own branch, and opens a pull request.',
+  issue: 'Sends an open issue of the repository to work by the rules for issues: it is triaged, then implemented. What you write is added as your instructions.',
+};
+/** `text` and `attachments` are what the person says about it: the first message in the task's chat. */
+export const NewTask = z
+  .object({
+    repoId: z.string().min(1),
+    type: z.enum(NEW_TASK_TYPES),
+    /** what a feature or fix is called. An issue has its own title */
+    title: z.string().trim().max(200).default(''),
+    /** the number of the issue to work on, for `issue` */
+    issue: z.number().int().positive().nullable().default(null),
+    ...SAID,
+  })
+  .refine((task) => task.type === 'issue' || task.title !== '', 'A task needs a title')
+  .refine((task) => task.type !== 'issue' || task.issue !== null, 'Say which issue to work on');
+export type NewTask = z.input<typeof NewTask>;
+export type NewTaskBody = z.infer<typeof NewTask>;
 
 export const TaskAction = z.discriminatedUnion('action', [
   // work on this task: the go-ahead a repository on "you pick" waits for
@@ -289,6 +316,7 @@ export type ServerMessage = z.infer<typeof ServerMessage>;
  *  GET    /health                      unauthenticated; { ok, version, mode } only
  *  POST   /pair                        unauthenticated, rate limited; PairRequest → PairResponse
  *  GET    /snapshot                    → Snapshot
+ *  POST   /tasks                       operator; NewTask → ActionResult (taskId = the task that was made, or the issue's)
  *  GET    /tasks/:id                   → TaskDetail
  *  POST   /tasks/:id/actions           operator; TaskAction → ActionResult
  *  POST   /tasks/bulk                  operator; BulkTaskAction → ActionResult[]
@@ -323,6 +351,7 @@ export const ROUTES = {
   health: '/health',
   pair: '/pair',
   snapshot: '/snapshot',
+  tasks: '/tasks',
   task: (id: string) => `/tasks/${encodeURIComponent(id)}`,
   taskActions: (id: string) => `/tasks/${encodeURIComponent(id)}/actions`,
   tasksBulk: '/tasks/bulk',

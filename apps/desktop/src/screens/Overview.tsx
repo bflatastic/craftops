@@ -1,5 +1,5 @@
 import { accepted } from '@craftops/api-client';
-import { AI_ROLES, isTerminal, KIND_LABELS, PRIORITY_LABELS, repoSlug, taskRef, WORK_LABELS, type AgentAccount, type AgentRole, type Repo, type Run, type Task } from '@craftops/contracts';
+import { AI_ROLES, isTerminal, KIND_LABELS, madeHere, PRIORITY_LABELS, repoSlug, taskRef, WORK_LABELS, type AgentAccount, type AgentRole, type Repo, type Run, type Task } from '@craftops/contracts';
 import { accountName, accountStatus, limitUsed, planName, STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
 import { CircleDashed, ListPlus, Pause, Play } from 'lucide-react';
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
@@ -49,7 +49,7 @@ const PickRow = memo(function PickRow({ task, checked, busy, gate, onToggle, onS
       <span className="w-16 shrink-0 text-muted">{KIND_LABELS[task.kind]}</span>
       <Link href={taskPath(task.id)} className={TASK_LINK}>
         {/* the column before it already says Feature: the number shown is the issue it answers, when there is one */}
-        {(task.kind !== 'feature' || task.closesIssue !== null) && <span className="shrink-0 text-muted">{task.closesIssue === null ? taskRef(task) : `#${task.closesIssue}`}</span>}
+        {(!madeHere(task) || task.closesIssue !== null) && <span className="shrink-0 text-muted">{task.closesIssue === null ? taskRef(task) : `#${task.closesIssue}`}</span>}
         <span className="truncate" title={task.title}>
           {task.title}
         </span>

@@ -148,6 +148,11 @@ describe('work the user picks', () => {
   it('lists what can be started by priority, filters to it, and keeps it out of the upcoming work', () => {
     expect(ids(pickableTasks(found, settings))).toBe('qp');
     expect(ids(filterTasks(found, view({ status: NOT_STARTED }), repos, settings))).toBe('pq');
+    // the list is for work that is going on: what waits to be started is left out until asked for
+    expect(ids(filterTasks(found, view({}), repos, settings))).toBe('rstu');
+    expect(ids(filterTasks(found, view({ backlog: true }), repos, settings))).toBe('pqrstu');
+    expect(parseView(serializeView(view({ backlog: true }))).backlog).toBe(true);
+    expect(serializeView(view({}))).toBe('');
     expect(ids(upcomingTasks(found, settings))).toBe('rst');
   });
 });

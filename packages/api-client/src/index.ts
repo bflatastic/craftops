@@ -11,6 +11,7 @@ import {
   type Device,
   type DeviceRole,
   type EventQuery,
+  type NewTask,
   type PairRequest,
   type PairResponse,
   type PairingCode,
@@ -166,6 +167,7 @@ export function createClient(opts: ClientOptions) {
     pair: (body: PairRequest) => request<PairResponse>('POST', ROUTES.pair, body),
     snapshot: () => request<Snapshot>('GET', ROUTES.snapshot),
     task: (id: string) => request<TaskDetail>('GET', ROUTES.task(id)),
+    createTask: (task: NewTask) => request<ActionResult>('POST', ROUTES.tasks, task),
     taskAction: (id: string, action: TaskAction) => request<ActionResult>('POST', ROUTES.taskActions(id), action),
     sendMessage: (id: string, message: SendMessage) => request<ActionResult>('POST', ROUTES.taskMessages(id), message),
     /** stops the run in progress so the waiting messages are read at once */

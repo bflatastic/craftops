@@ -1,15 +1,16 @@
 import { KIND_LABELS, openedAtOf, PRIORITY_LABELS, TASK_STATES, TaskKind, taskRef, type Task } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, Bookmark, ExternalLink as ExternalIcon, PanelRight, SlidersHorizontal, SquareKanban, Table2, Trash2, X } from 'lucide-react';
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Bookmark, ExternalLink as ExternalIcon, PanelRight, Plus, SlidersHorizontal, SquareKanban, Table2, Trash2, X } from 'lucide-react';
 import { createContext, memo, use, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useSearch } from 'wouter';
 import { PREF, readPref, usePref, writePref } from '../app/prefs';
-import { navigate, taskPath } from '../app/router';
+import { navigate, NEW_TASK_ID, taskPath } from '../app/router';
 import { SnapshotGate } from '../app/Shell';
-import { useGate, useRepoMap, useRepoNames, useRepos, useRunningRun, useTasks } from '../app/store';
+import { useGate, useRepoMap, useRepoNames, useRunningRun, useTasks } from '../app/store';
 import { formatAge, formatDateTime, useNow } from '../lib/format';
 import { DEFAULT_DIR, DEFAULT_VIEW, filterTasks, fullText, groupOf, NEEDS_YOU, NOT_STARTED, parseView, serializeView, sortTasks, toggleSelection, type SortKey, type TaskView } from '../lib/tasks';
 import { Button, Checkbox, cn, EmptyState, IconButton, Money, openLink, Popover, RelativeTime, ROW_SELECTED, RowContextMenu, SearchInput, Select, StateIcon, StatusBadge, TextField, VirtualList, VirtualTable, type Column, type MenuItemDef, type SelectOption } from '../ui';
+import { NewTask } from './NewTask';
 import { ActionOutcomeLine, TaskActionButtons, taskMenuItems, useTaskActions } from './taskActions';
 import { TaskDetail } from './TaskDetail';
 
@@ -158,14 +159,35 @@ function SavedViews({ current, onRestore }: { current: string; onRestore: (searc
   );
 }
 
-/** The filters that are not `done`: showing what is done or set aside is a view choice and survives Clear. */
+/** The filters that are not `done` or `backlog`: showing what is done, set aside or not started is a view choice and survives Clear. */
 const SHOW_SHELVED = 'Show done and set aside';
-const clearFilters = (view: TaskView): TaskView => ({ ...DEFAULT_VIEW, view: view.view, done: view.done, sort: view.sort, dir: view.dir });
+const SHOW_BACKLOG = 'Show not started';
+const clearFilters = (view: TaskView): TaskView => ({ ...DEFAULT_VIEW, view: view.view, done: view.done, backlog: view.backlog, sort: view.sort, dir: view.dir });
+const withCount = (label: string, count: number) => (count ? `${label} (${count})` : label);
 
-function Toolbar({ view, search, setView, restore, shown, total, doneHidden }: { view: TaskView; search: string; setView: (patch: Partial<TaskView>) => void; restore: (search: string) => void; shown: number; total: number; doneHidden: number }) {
-  const repos = useRepos();
-  const repoNames = useRepoNames();
-  const repoOptions = useMemo<SelectOption[]>(() => [{ value: '', label: 'All' }, ...repos.map((r) => ({ value: r.id, label: repoNames.get(r.id) ?? r.id }))], [repos, repoNames]);
+/**
+ * The repositories of the listed work, each with how much of it is theirs: the first cut of the list, one click away.
+ * Not shown while everything listed is in one repository.
+ */
+const RepoStrip = memo(function RepoStrip({ counts, repo, onPick }: { counts: ReadonlyMap<string, number>; repo: string; onPick: (repo: string) => void }) {
+  const names = useRepoNames();
+  const repos = useMemo(() => [...counts].map(([id, count]) => ({ id, count, name: names.get(id) ?? id })).sort((a, b) => a.name.localeCompare(b.name)), [counts, names]);
+  if (repos.length < 2 && !repo) return null;
+  const chip = (id: string, name: string, count: number) => (
+    <Button key={id} variant={repo === id ? 'secondary' : 'ghost'} aria-pressed={repo === id} onClick={() => onPick(id)}>
+      {name} <span className="font-normal text-muted">{count}</span>
+    </Button>
+  );
+  return (
+    <div role="group" aria-label="Repositories" className="flex shrink-0 gap-1 overflow-x-auto border-b border-line px-4 py-1.5">
+      {chip('', 'All repositories', repos.reduce((sum, r) => sum + r.count, 0))}
+      {repos.map((r) => chip(r.id, r.name, r.count))}
+    </div>
+  );
+});
+
+function Toolbar({ view, search, setView, restore, onNew, shown, total, hidden }: { view: TaskView; search: string; setView: (patch: Partial<TaskView>) => void; restore: (search: string) => void; onNew: () => void; shown: number; total: number; hidden: { done: number; backlog: number } }) {
+  const gate = useGate('operator');
   const filtered = serializeView({ ...clearFilters(DEFAULT_VIEW), q: view.q, repo: view.repo, status: view.status, kind: view.kind, priority: view.priority, blocker: view.blocker }) !== '';
   const fewer = Number(!!view.kind) + Number(!!view.priority) + Number(view.blocker);
   // the less used filters: inline when the list is wide, behind one button when it is not, so the toolbar stays one row at the default window
@@ -181,7 +203,6 @@ function Toolbar({ view, search, setView, restore, shown, total, doneHidden }: {
       {/* two groups: filters, then view controls. On a narrow list (the minimum window, or beside the detail pane) each takes its own row: two rows, never four */}
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 @max-5xl:basis-full">
         <SearchInput label="Search tasks" value={view.q} onChange={(q) => setView({ q })} className="w-48! @max-4xl:w-36!" />
-        <Select inline searchable label="Repo" value={view.repo} onChange={(repo) => setView({ repo })} options={repoOptions} className="max-w-48" />
         <Select inline label="Status" value={view.status} onChange={(status) => setView({ status })} options={STATUS_OPTIONS} className="max-w-56" />
         <div className="contents @max-6xl:hidden">{more}</div>
         <div className="hidden @max-6xl:block">
@@ -190,7 +211,8 @@ function Toolbar({ view, search, setView, restore, shown, total, doneHidden }: {
           </Popover>
         </div>
         {/* the count says how much finished work the list leaves out */}
-        <Checkbox label={doneHidden ? `${SHOW_SHELVED} (${doneHidden})` : SHOW_SHELVED} checked={view.done} onChange={(done) => setView({ done })} />
+        <Checkbox label={withCount(SHOW_BACKLOG, hidden.backlog)} checked={view.backlog} onChange={(backlog) => setView({ backlog })} />
+        <Checkbox label={withCount(SHOW_SHELVED, hidden.done)} checked={view.done} onChange={(done) => setView({ done })} />
         {filtered && (
           <Button variant="ghost" icon={<X size={14} aria-hidden />} onClick={() => setView(clearFilters(view))}>
             Clear
@@ -214,6 +236,9 @@ function Toolbar({ view, search, setView, restore, shown, total, doneHidden }: {
             <SquareKanban size={15} aria-hidden />
           </IconButton>
         </span>
+        <Button variant="primary" icon={<Plus size={14} aria-hidden />} disabledReason={gate} onClick={onNew}>
+          New task
+        </Button>
       </div>
     </div>
   );
@@ -281,6 +306,7 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
   const repos = useRepoMap();
   const gate = useGate();
   const actions = useTaskActions((ids) => taskId && ids.includes(taskId) && go(null, search));
+  const creating = taskId === NEW_TASK_ID;
 
   // the URL is the source of truth; a bare #/tasks restores the last used view
   const search = urlSearch || (taskId ? '' : readPref(PREF.taskView, ''));
@@ -296,9 +322,20 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
   };
   const setView = (patch: Partial<TaskView>) => restore(serializeView({ ...view, ...patch }));
 
-  const rows = useMemo(() => sortTasks(filterTasks(tasks, view, repoNames, repos), view.sort, view.dir), [tasks, view, repoNames, repos]);
-  // how much finished work the default view leaves out, so an empty or short list is never a surprise
-  const doneHidden = useMemo(() => (view.done || view.status ? 0 : filterTasks(tasks, { ...view, done: true }, repoNames, repos).length - rows.length), [tasks, view, repoNames, repos, rows.length]);
+  // every filter but the repository: what the repository strip counts, and the rows once it is cut to one
+  const scoped = useMemo(() => filterTasks(tasks, { ...view, repo: '' }, repoNames, repos), [tasks, view, repoNames, repos]);
+  const rows = useMemo(() => sortTasks(view.repo ? scoped.filter((t) => t.repoId === view.repo) : scoped, view.sort, view.dir), [scoped, view.repo, view.sort, view.dir]);
+  const repoCounts = useMemo(() => {
+    // the repository the list is cut to stays in the strip when nothing of it is listed
+    const counts = new Map<string, number>(view.repo ? [[view.repo, 0]] : []);
+    for (const t of scoped) counts.set(t.repoId, (counts.get(t.repoId) ?? 0) + 1);
+    return counts;
+  }, [scoped, view.repo]);
+  // how much the default view leaves out (finished work, and what waits to be started), so an empty or short list is never a surprise
+  const hidden = useMemo(() => {
+    const more = (patch: Partial<TaskView>) => filterTasks(tasks, { ...view, ...patch }, repoNames, repos).length - rows.length;
+    return { done: view.done || view.status ? 0 : more({ done: true }), backlog: view.backlog || view.status ? 0 : more({ backlog: true }) };
+  }, [tasks, view, repoNames, repos, rows.length]);
 
   /* selection: kept as ids, applied to what is visible */
   const [selected, setSelected] = useState<ReadonlySet<string>>(EMPTY_SET);
@@ -337,21 +374,28 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
     : [];
 
   const [expanded, setExpanded] = useState(false);
-  const showList = !taskId || !expanded;
+  const showList = !taskId || !expanded || creating;
 
   return (
     <div className="flex min-h-0 flex-1">
       {showList && (
         <div className={cn('@container flex min-w-0 flex-1 flex-col', taskId && 'max-[1279px]:hidden')}>
-          <Toolbar view={view} search={search} setView={setView} restore={restore} shown={rows.length} total={tasks.length} doneHidden={doneHidden} />
+          <Toolbar view={view} search={search} setView={setView} restore={restore} onNew={() => go(NEW_TASK_ID, search)} shown={rows.length} total={tasks.length} hidden={hidden} />
+          <RepoStrip counts={repoCounts} repo={view.repo} onPick={(repo) => setView({ repo })} />
           <SnapshotGate>
             {rows.length === 0 ? (
               tasks.length === 0 ? (
                 <EmptyState title="No tasks yet. Tasks appear when an enabled repository has eligible issues or pull requests." action={<Button onClick={() => navigate('/repositories')}>Go to Repositories</Button>} />
               ) : (
                 <EmptyState
-                  title={doneHidden ? `No open tasks match these filters. ${doneHidden} that ${doneHidden === 1 ? 'is done or set aside does' : 'are done or set aside do'}.` : 'No tasks match these filters.'}
-                  action={doneHidden ? <Button onClick={() => setView({ done: true })}>{SHOW_SHELVED}</Button> : <Button onClick={() => setView(clearFilters(view))}>Clear filters</Button>}
+                  title={
+                    hidden.backlog
+                      ? `No task that was started matches these filters. ${hidden.backlog} that ${hidden.backlog === 1 ? 'waits to be started does' : 'wait to be started do'}.`
+                      : hidden.done
+                        ? `No open tasks match these filters. ${hidden.done} that ${hidden.done === 1 ? 'is done or set aside does' : 'are done or set aside do'}.`
+                        : 'No tasks match these filters.'
+                  }
+                  action={hidden.backlog ? <Button onClick={() => setView({ backlog: true })}>{SHOW_BACKLOG}</Button> : hidden.done ? <Button onClick={() => setView({ done: true })}>{SHOW_SHELVED}</Button> : <Button onClick={() => setView(clearFilters(view))}>Clear filters</Button>}
                 />
               )
             ) : (
@@ -389,9 +433,13 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
         </div>
       )}
       {taskId && (
-        <aside aria-label="Task detail" className={cn('flex min-h-0 min-w-0 animate-in flex-col border-line', showList ? 'w-(--co-layout-detail-pane-width) shrink-0 border-l max-[1279px]:w-auto max-[1279px]:flex-1 max-[1279px]:border-l-0' : 'flex-1')}>
+        <aside aria-label={creating ? 'New task' : 'Task detail'} className={cn('flex min-h-0 min-w-0 animate-in flex-col border-line', showList ? 'w-(--co-layout-detail-pane-width) shrink-0 border-l max-[1279px]:w-auto max-[1279px]:flex-1 max-[1279px]:border-l-0' : 'flex-1')}>
           {/* keyed by id: a different task starts from a clean pane, never from the previous task's data */}
-          <TaskDetail key={taskId} id={taskId} expanded={expanded} onToggleExpand={() => setExpanded(!expanded)} onClose={() => go(null, search)} />
+          {creating ? (
+            <NewTask repoId={view.repo} onClose={() => go(null, search)} onCreated={(id) => go(id, search, true)} />
+          ) : (
+            <TaskDetail key={taskId} id={taskId} expanded={expanded} onToggleExpand={() => setExpanded(!expanded)} onClose={() => go(null, search)} />
+          )}
         </aside>
       )}
     </div>
