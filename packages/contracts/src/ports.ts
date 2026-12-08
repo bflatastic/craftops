@@ -369,6 +369,8 @@ export interface SchedulerInput {
   freeDiskBytes?: number | null;
   /** task id → epoch ms before which it may not be retried */
   taskNotBefore: Record<string, number>;
+  /** tasks someone asked to run now: they do not wait for an agent slot, and still count against it for the others */
+  runNow?: readonly string[];
 }
 
 export type SchedulerDecision =

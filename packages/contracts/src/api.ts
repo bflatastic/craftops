@@ -165,6 +165,8 @@ export type NewTaskBody = z.infer<typeof NewTask>;
 export const TaskAction = z.discriminatedUnion('action', [
   // work on this task: the go-ahead a repository on "you pick" waits for
   z.object({ action: z.literal('start') }),
+  // work on this task at once, also when every agent allowed at a time is busy; it keeps that right until it is done
+  z.object({ action: z.literal('run_now') }),
   z.object({ action: z.literal('approve') }),
   z.object({ action: z.literal('pause') }),
   z.object({ action: z.literal('resume') }),

@@ -145,6 +145,12 @@ describe('work the user picks', () => {
     // without the repositories nothing can be said, so nothing is offered
     expect(ids(legalTargets(found, 'start'))).toBe('');
   });
+  it('offers Run now for the same tasks, and for a started one that waits for a free agent', () => {
+    const waits = makeTask({ id: 'v', number: 17, state: 'queued', repoId: 'r2', startedAt: '2026-12-01T00:00:00Z', stateReason: 'Waiting for a free agent slot (2 of 2 in use)' });
+    expect(ids(legalTargets([...found, waits], 'run_now', settings))).toBe('pqv');
+    expect(legalActions([found[0]!], settings).slice(0, 2)).toEqual(['start', 'run_now']);
+    expect(ids(legalTargets([...found, waits], 'run_now'))).toBe('');
+  });
   it('lists what can be started by priority, filters to it, and keeps it out of the upcoming work', () => {
     expect(ids(pickableTasks(found, settings))).toBe('qp');
     expect(ids(filterTasks(found, view({ status: NOT_STARTED }), repos, settings))).toBe('pq');

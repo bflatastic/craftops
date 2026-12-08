@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_POLICY, Policy, ZERO_USAGE, canTransition } from '@craftops/contracts';
+import { DEFAULT_POLICY, Policy, ZERO_USAGE, canRunNow, canTransition } from '@craftops/contracts';
 import type { Repo, Run, SchedulerDecision, SchedulerInput, Task } from '@craftops/contracts';
 import { backoffMs, planDispatch, scopesOverlap } from './index';
 
@@ -94,6 +94,28 @@ describe('planDispatch: slots', () => {
     const decisions = plan({ tasks });
     expect(starts(decisions)).toHaveLength(2);
     expect(of(decisions, tasks[2]!)).toEqual({ type: 'explain', taskId: tasks[2]!.id, reason: 'Waiting for a free agent slot (2 of 2 in use)' });
+  });
+
+  it('starts a task someone asked to run now beyond the agent limits, and counts it against them for the others', () => {
+    const [first, waits, now] = [task({ state: 'discovered' }), task({ state: 'discovered' }), task({ state: 'discovered' })];
+    const tight = policy({ concurrency: { global: 1, perRepo: 1, perProvider: { claude: 1 } } });
+    const decisions = plan({ tasks: [first, waits, now], globalPolicy: tight, policies: { r1: tight }, runNow: [now.id] });
+    expect(starts(decisions).map((d) => d.taskId)).toEqual([first.id, now.id]);
+    const waiting = of(decisions, waits);
+    expect(waiting).toMatchObject({ type: 'explain', reason: 'Waiting for a free agent slot (1 of 1 in use)' });
+    // the apps offer "Run now" by this reason, and not for a validation slot, which nothing skips
+    const reasoned = (stateReason: string) => canRunNow({ ...waits, startedAt: new Date(NOW).toISOString(), stateReason }, repo());
+    expect(reasoned(waiting?.type === 'explain' ? waiting.reason : '')).toBe(true);
+    expect(reasoned('Waiting for a free agent slot in acme/app (1 of 1 in use)')).toBe(true);
+    expect(reasoned('Waiting for a free claude slot (1 of 1 in use)')).toBe(true);
+    expect(reasoned('Waiting for a free validation slot (1 of 1 in use)')).toBe(false);
+    expect(reasoned('Daily budget reached ($5.00 of $5.00)')).toBe(false);
+    expect(canRunNow({ ...waits, startedAt: null, stateReason: null }, repo({ autoStart: false }))).toBe(true);
+    expect(canRunNow({ ...waits, startedAt: null, stateReason: null }, repo({ autoStart: false, enabled: false }))).toBe(false);
+
+    // a budget that is spent holds it back like any other task
+    const spent = plan({ tasks: [now], spend: { todayUsd: 1e9, monthUsd: 0 }, runNow: [now.id] });
+    expect(starts(spent)).toHaveLength(0);
   });
 
   it('counts running triage and review against the AI limit', () => {

@@ -3,7 +3,7 @@ import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { backup as sqliteBackup } from 'node:sqlite';
-import { KIND_LABELS, PARKED_STATES, RuleFile, awaitsApproval, awaitsStart, canRetry, canTransition, chatFilesProblem, isTerminal, ownWork, repoSlug, resumeTarget, ruleFilesProblem, taskRef } from '@craftops/contracts';
+import { KIND_LABELS, PARKED_STATES, RuleFile, awaitsApproval, awaitsStart, canRetry, canRunNow, canTransition, chatFilesProblem, isTerminal, ownWork, repoSlug, resumeTarget, ruleFilesProblem, taskRef } from '@craftops/contracts';
 import type { ActionResult, Actor, Change, NewTaskBody, Policy, PolicyDocument, PolicyIssue, PolicyUpdate, Repo, SendMessageBody, ServerStatus, SetupItem, Task, TaskAction, TaskState } from '@craftops/contracts';
 import { DEFAULT_POLICY_YAML, DEFAULT_RULE_FILES, DEFAULT_WORKFLOW_MD, RULE_FILES_VERSION, resolvePolicy, upgradeRuleFiles, upgradeWorkflowMd } from '@craftops/policy';
 import { heldAlone, scopesOverlap } from '@craftops/scheduler';
@@ -207,6 +207,13 @@ export function createCore(opts: CoreOptions): Core {
         if (!awaitsStart(task, store.repo(task.repoId))) return 'This task does not wait to be started';
         store.updateTask(task.id, { ...started, stateReason: null });
         store.event({ type: 'task.started', repoId: task.repoId, taskId: task.id, actor, message: `${taskRef(task)} was started by ${actor.id}` });
+        return null;
+      case 'run_now':
+        if (!canRunNow(task, store.repo(task.repoId))) return 'This task does not wait to be started, or for a free agent';
+        if (paused()) return 'Automation is paused. Resume it first.';
+        store.note.set('run_now', task.id, store.iso());
+        store.updateTask(task.id, { ...started, stateReason: null });
+        store.event({ type: 'task.started', repoId: task.repoId, taskId: task.id, actor, message: `${taskRef(task)} was started by ${actor.id}, ahead of the agent limit` });
         return null;
       case 'approve':
         if (!awaitsApproval(task)) return 'This task does not wait for an approval';
