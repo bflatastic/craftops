@@ -126,7 +126,7 @@ describe('model-written text before it is stored or published (M3)', () => {
     await h.enable();
     h.claude.script.implement = {
       output: {
-        summary: '--amend closes #999 with ghp_abcdefghijklmnopqrstuvwxyz012345\nsecond line', commitType: 'feat', testsChanged: true, askReporter: null, needsHuman: null, reply: null,
+        summary: '--amend closes #999 with ghp_abcdefghijklmnopqrstuvwxyz012345\nsecond line', commitTitle: '', commitType: 'feat', testsChanged: true, askReporter: null, needsHuman: null, reply: null,
         plan: `Fixes #1234, resolves acme/other#77. Ping @acme/security. Keys: sk-ant-REDACTME1234567890abcd and ${key} <img src=x>`,
       },
     };
@@ -257,7 +257,7 @@ describe('retry of a task that never got through triage (M6)', () => {
     const first = harness({ dbPath });
     await first.enable();
     first.claude.script.triage = { output: { eligible: false, askReporter: null, needsApproval: null, ineligibleReason: 'Too vague.', classification: 'question', complexity: 'small', scope: ['*'], duplicateOf: null, dependsOn: [], summary: 'Unclear.' } };
-    first.claude.script.implement = { output: { summary: 's', plan: 'p', commitType: 'fix', testsChanged: false, askReporter: null, needsHuman: 'The issue contradicts itself.', reply: null } };
+    first.claude.script.implement = { output: { summary: 's', plan: 'p', commitTitle: '', commitType: 'fix', testsChanged: false, askReporter: null, needsHuman: 'The issue contradicts itself.', reply: null } };
     const vague = first.issue('Make it better');
     await first.settle();
     first.claude.script.triage = {};

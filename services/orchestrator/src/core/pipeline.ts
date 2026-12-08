@@ -6,7 +6,7 @@ import { RunFailure, errorText } from './engine';
 import type { Ctx, StageContext } from './engine';
 import { attachmentDir, attachmentPath } from './chat';
 import { randomUUID } from 'node:crypto';
-import { MAX_FEATURES, SYSTEM_PROMPT, commitBody, commitSubject,implementPrompt, mustFix, planPrompt, publishable, questionComment, reviewComment, reviewPrompt, thankable, triagePrompt, validationSummary, withoutIssue } from './prompts';
+import { MAX_FEATURES, SYSTEM_PROMPT, commitBody, commitSubject, implementPrompt, mustFix, planPrompt, publishable, questionComment, reviewComment, reviewPrompt, thankable, triagePrompt, validationSummary, withoutIssue } from './prompts';
 import type { FixCommit, OperatorMessage, PullRequestContext } from './prompts';
 import type { EventInput, TaskPatch, TransitionInput } from './store';
 
@@ -536,8 +536,10 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         if (ask) await askReporter(task.id);
         return;
       }
-      subject = renderTemplate(templateFor(task, policy.publishing.commitFormat), { type: output.commitType, summary: commitSubject(output.summary), issue: issueOf(task) });
-      const body = commitBody(output.summary);
+      // the title the agent gave the commit, without a type it repeated in front; where it gave none, the first line of its summary
+      const title = output.commitTitle.replace(/^\s*(?:fix|feat|chore|docs|test|refactor)(?:\([^)]*\))?:\s*/i, '').trim().replace(/\.$/, '');
+      subject = renderTemplate(templateFor(task, policy.publishing.commitFormat), { type: output.commitType, summary: commitSubject(title || output.summary), issue: issueOf(task) });
+      const body = commitBody(output.summary, title !== '');
       await workspace.commitAll(ws.path, body ? `${subject}\n\n${body}` : subject);
     }
     const head = await workspace.headSha(ws.path);

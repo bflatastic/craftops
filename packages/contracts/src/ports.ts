@@ -149,6 +149,9 @@ export const TriageOutput = z.object({
 export type TriageOutput = z.infer<typeof TriageOutput>;
 
 export const ImplementOutput = z.object({
+  /** the title of the commit: what the change is, in a few words. Empty from an agent that gives none; the first line of `summary` then stands in. */
+  commitTitle: z.string(),
+  /** what was changed and why: the description of the commit, the task's plan and, without a `reply`, the answer in its chat */
   summary: z.string(),
   plan: z.string(),
   commitType: z.enum(['fix', 'feat', 'chore', 'docs', 'test', 'refactor']),
