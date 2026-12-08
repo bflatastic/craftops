@@ -326,11 +326,12 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
   const scoped = useMemo(() => filterTasks(tasks, { ...view, repo: '' }, repoNames, repos), [tasks, view, repoNames, repos]);
   const rows = useMemo(() => sortTasks(view.repo ? scoped.filter((t) => t.repoId === view.repo) : scoped, view.sort, view.dir), [scoped, view.repo, view.sort, view.dir]);
   const repoCounts = useMemo(() => {
-    // the repository the list is cut to stays in the strip when nothing of it is listed
+    // every enabled repository, and the one the list is cut to, stays in the strip when nothing of it is listed
     const counts = new Map<string, number>(view.repo ? [[view.repo, 0]] : []);
+    for (const [id, repo] of repos) if (repo.enabled) counts.set(id, 0);
     for (const t of scoped) counts.set(t.repoId, (counts.get(t.repoId) ?? 0) + 1);
     return counts;
-  }, [scoped, view.repo]);
+  }, [scoped, view.repo, repos]);
   // how much the default view leaves out (finished work, and what waits to be started), so an empty or short list is never a surprise
   const hidden = useMemo(() => {
     const more = (patch: Partial<TaskView>) => filterTasks(tasks, { ...view, ...patch }, repoNames, repos).length - rows.length;
