@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { createClaudeAccounts, createClaudeAdapter, createCodexAdapter, createScreenDriver, parseCodexPrices } from '@craftops/agent-adapters';
+import { createClaudeAccounts, createClaudeAdapter, createCodexAdapter, createScreenDriver, parseCodexPrices, startCompilerCache } from '@craftops/agent-adapters';
 import { DEFAULT_POLICY } from '@craftops/contracts';
 import { createGitHubApp, createGitHubUser } from '@craftops/github';
 import { createWorkspaceManager } from '@craftops/worker';
@@ -48,6 +48,7 @@ export function createLivePorts(config: Config): { ports: Ports; secrets: string
   } catch (err) {
     throw new ConfigError([(err as Error).message]);
   }
+  const compilerCache = startCompilerCache();
   // one for the whole server: it is what makes runs take turns at the screen
   const screen = createScreenDriver();
   // a key has no plan limits to show and no second sign-in to move to
@@ -71,6 +72,7 @@ export function createLivePorts(config: Config): { ports: Ports; secrets: string
     notes: [
       `GitHub     ${config.github ? 'GitHub App' : `your gh sign-in: CraftOps acts as you${author ? '' : ' (commits are by "Automation": your GitHub profile could not be read)'}, and checks GitHub on a timer (no webhooks)`}`,
       `Agents     ${cli ? 'the Claude Code and Codex logins on this computer (costs shown are estimates)' : 'API keys from the environment'}`,
+      `Builds     ${compilerCache ? `tasks share the Rust libraries they compile (${compilerCache})` : 'every task compiles its Rust libraries itself (install sccache to share them)'}`,
     ],
   };
 }

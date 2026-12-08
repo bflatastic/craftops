@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { NewTask } from '@craftops/contracts';
+import { DEFAULT_POLICY, NewTask } from '@craftops/contracts';
 import { USER, harness } from './testing';
 
 /** A new task as the HTTP layer hands it over: parsed, defaults filled in. */
@@ -39,6 +39,9 @@ describe('tasks a person writes themselves', () => {
     expect(h.task(1, 'fix')).toMatchObject({ state: 'waiting_ci', branch: 'agent/fix-1-export-crashes-on-an-empty-canvas' });
     const implement = h.claude.calls.find((c) => c.role === 'implement' && c.prompt.startsWith('Bug fix 1 in acme/app'))!;
     expect(implement.system).toContain('## Bug fixes');
+    // the agent's own builds and tests take turns: the rule goes with every run that can write, and with no other
+    expect(implement.builds).toEqual({ slots: DEFAULT_POLICY.concurrency.builds, commands: DEFAULT_POLICY.concurrency.buildCommands });
+    expect(h.claude.calls.filter((c) => c.readOnly).every((c) => c.builds === undefined)).toBe(true);
     expect(implement.system).not.toContain('When building a feature');
     const pr = h.github.publications().filter((c) => c.method === 'createDraftPr').map((c) => c.args[1] as { body: string })[0]!;
     expect(pr.body).not.toMatch(/#\d|Closes/);

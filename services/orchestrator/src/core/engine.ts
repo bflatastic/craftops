@@ -429,6 +429,7 @@ export function createEngine(ctx: Ctx) {
     const entry = live.get(run.id);
     const task = store.mustTask(run.taskId);
     const { budgets, screen } = ctx.policy(task.repoId);
+    const { builds, buildCommands } = ctx.policy(null).concurrency;
     const timeoutMs = budgets.perRunMinutes * 60_000;
 
     const touch = (patch: Partial<Run>) => {
@@ -450,6 +451,8 @@ export function createEngine(ctx: Ctx) {
         {
           runId: run.id, role, model: run.model ?? '', ...(entry?.reasoningEffort && { reasoningEffort: entry.reasoningEffort }), ...input,
           ...(input.cwd !== null && screen.control && { screen: true }),
+          // one queue for the whole computer, so the count is the global rule
+          ...(input.cwd !== null && !input.readOnly && { builds: { slots: builds, commands: buildCommands } }),
           outputSchema: outputSchema(role),
           limits: { maxTurns: budgets.perRunTurns, timeoutMs, maxCostUsd: Math.max(0, budgets.perTaskUsd - task.usage.costUsd) },
         },

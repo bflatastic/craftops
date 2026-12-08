@@ -54,6 +54,11 @@ export const Policy = z.object({
       perRepo: z.number().int().min(1).max(16).default(2).describe('Maximum AI agents running at once in a single repository.'),
       perProvider: z.record(z.string(), z.number().int().min(0)).default({}).describe('Optional cap per provider, e.g. { codex: 1 }.'),
       validation: z.number().int().min(1).max(8).default(1).describe('Deterministic validation jobs (build/test) running at once. These use CPU, not AI slots.'),
+      builds: z.number().int().min(1).max(16).default(2).describe('Build and test commands the agents themselves run at once, across all repositories. The others wait their turn before they start, so a few finish quickly instead of many starving each other. One build is also held to its share of the processor cores.'),
+      buildCommands: z
+        .array(z.string())
+        .default(['cargo build', 'cargo test', 'cargo check', 'cargo clippy', 'cargo run', 'cargo bench', 'cargo doc', 'cargo nextest', 'cargo xtask', 'npm test', 'npm run', 'pnpm test', 'pnpm build', 'pnpm run', 'yarn test', 'yarn build', 'tsc', 'vitest', 'jest', 'go build', 'go test', 'make', 'gradle', 'gradlew', 'mvn', 'dotnet build', 'dotnet test', 'pytest', 'xcodebuild'])
+        .describe('What counts as a build or test command of an agent: a command that starts with one of these waits for a build slot.'),
       shareFiles: z.boolean().default(true).describe('Tasks that touch the same files work at the same time. A pull request that then conflicts with its base branch gets the base merged in and the conflict resolved. When off, a task waits until the other one is merged or closed. The files under paths.coarseLock are changed by one task at a time either way.'),
     })
     .prefault({}),

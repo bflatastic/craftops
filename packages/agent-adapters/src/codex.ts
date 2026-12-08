@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { CodexOptions, ThreadEvent, ThreadOptions, TurnOptions, Usage as CodexUsage } from '@openai/codex-sdk';
 import type { AgentAdapter, Usage } from '@craftops/contracts';
 import { z } from 'zod';
+import { buildEnv } from './build-gate';
 import { agentEnv, classifyFailure, cliLogin, modelOf, runAgent, untilAborted } from './shared';
 import type { AgentAuth } from './shared';
 
@@ -113,7 +114,7 @@ export function createCodexAdapter(opts: CodexAdapterOptions = {}): AgentAdapter
         const codexOptions: CodexOptions = {
           // no key at all under `cli`: the CLI then signs in with its own saved login
           ...(key && { apiKey: key }),
-          env: agentEnv({ CODEX_HOME: process.env.CODEX_HOME }),
+          env: agentEnv({ CODEX_HOME: process.env.CODEX_HOME, ...buildEnv(req.builds) }),
           // the trusted instructions go in as developer instructions; AGENTS.md from the untrusted checkout is not loaded
           config: { developer_instructions: req.system, project_doc_max_bytes: 0 },
         };

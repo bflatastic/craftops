@@ -1,0 +1,117 @@
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
+import { delimiter, join } from 'node:path';
+import type { AgentRunRequest } from '@craftops/contracts';
+import { agentEnv } from './shared';
+
+/**
+ * Build and test commands of all runs take turns. One build from scratch uses every core, so a dozen at once finish
+ * later than the same dozen a few at a time: each is starved until its own time limit ends it, and it starts over.
+ * One queue for the whole server, first come first served.
+ */
+interface Waiter {
+  grant(): void;
+}
+const queue: Waiter[] = [];
+let held = 0;
+let capacity = 1;
+
+const admit = () => {
+  while (held < capacity && queue.length > 0) queue.shift()!.grant();
+};
+
+/** How many builds run now, and how many wait for a slot. */
+export const buildLoad = () => ({ running: held, waiting: queue.length });
+
+/**
+ * Resolves, once one of `slots` is free, to the function that gives it back (calling it twice is harmless).
+ * `onWait` is told when there is none free right now. Rejects when `signal` aborts first; nothing is held then.
+ */
+export function buildSlot(slots: number, signal: AbortSignal, onWait?: (load: ReturnType<typeof buildLoad>) => void): Promise<() => void> {
+  // the newest request carries the current rules
+  capacity = Math.max(1, slots);
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new Error('aborted'));
+    const waiter: Waiter = {
+      grant() {
+        signal.removeEventListener('abort', leave);
+        held++;
+        let mine = true;
+        resolve(() => {
+          if (!mine) return;
+          mine = false;
+          held--;
+          admit();
+        });
+      },
+    };
+    const leave = () => {
+      queue.splice(queue.indexOf(waiter), 1);
+      reject(new Error('aborted'));
+    };
+    signal.addEventListener('abort', leave, { once: true });
+    if (held >= capacity) onWait?.(buildLoad());
+    queue.push(waiter);
+    admit();
+  });
+}
+
+const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+let compiled: { key: string; test: RegExp | null } = { key: '', test: null };
+
+/**
+ * `command` runs one of `phrases` ("cargo test", "pnpm build") as a command of its own: at the start, after `&&`, `;`,
+ * `|` or `(`, or behind `timeout`, `time`, `env`, `nice`, `nohup` and variable assignments. A phrase that is only
+ * mentioned (`git commit -m "make it work"`, `grep "cargo test"`) does not count.
+ */
+export function isBuild(command: string, phrases: readonly string[]): boolean {
+  const key = phrases.join('\n');
+  if (compiled.key !== key) {
+    const names = phrases.map((phrase) => phrase.trim()).filter(Boolean).map((phrase) => literal(phrase).replace(/\s+/g, '\\s+'));
+    const wrapper = String.raw`(?:(?:timeout(?:\s+(?:-\S+|\d[\w.]*))+|time|env|nice|nohup)\s+)*`;
+    const assignments = String.raw`(?:\w+=(?:"[^"]*"|'[^']*'|\S*)\s+)*`;
+    compiled = { key, test: names.length ? new RegExp(String.raw`(?:^|[;&|(\n])\s*${wrapper}${assignments}(?:\.[\\/])?(?:${names.join('|')})(?![\w-])`) : null };
+  }
+  return compiled.test?.test(command) ?? false;
+}
+
+/** What makes the agents' Rust builds go through the compiler cache; empty without one. */
+let cache: Record<string, string> = {};
+
+/**
+ * Uses a compiler cache (sccache) when one is installed: the working copies of tasks then share the libraries they
+ * compile, which each would otherwise build from scratch. Its server is started here, so it belongs to no run and
+ * ending a run's processes never ends it. Returns where the cache program is, or null without one.
+ */
+export function startCompilerCache(): string | null {
+  const program = (process.env.PATH ?? '')
+    .split(delimiter)
+    .flatMap((dir) => ['sccache.exe', 'sccache'].map((name) => join(dir, name)))
+    .find((file) => existsSync(file));
+  if (!program) return null;
+  cache = {
+    RUSTC_WRAPPER: program,
+    // it never stops by itself: one that a run's compiler had to start again would belong to that run
+    SCCACHE_IDLE_TIMEOUT: '0',
+    // a compile the cache cannot serve runs without it instead of failing
+    SCCACHE_IGNORE_SERVER_IO_ERROR: '1',
+    // where the cache is and how large it may get stay the person's to set
+    ...Object.fromEntries(['SCCACHE_DIR', 'SCCACHE_CACHE_SIZE'].flatMap((key) => (process.env[key] ? [[key, process.env[key]]] : []))),
+  };
+  try {
+    // a server that already runs answers "address in use", which is fine
+    spawn(program, ['--start-server'], { env: { ...agentEnv({}), ...cache }, stdio: 'ignore', windowsHide: true }).on('error', () => {});
+  } catch {
+    // not a program that can be started: builds go on without the cache (see SCCACHE_IGNORE_SERVER_IO_ERROR)
+  }
+  return program;
+}
+
+/**
+ * What the build tools an agent starts are told: one build keeps to its share of the cores, so the builds that run at
+ * the same time fit the computer together, and Rust builds use the compiler cache. A tool that does not know a variable
+ * ignores it.
+ */
+export const buildEnv = (builds: AgentRunRequest['builds']): Record<string, string> =>
+  builds ? { ...cache, CARGO_BUILD_JOBS: String(Math.max(1, Math.floor(availableParallelism() / Math.max(1, builds.slots)))) } : {};
