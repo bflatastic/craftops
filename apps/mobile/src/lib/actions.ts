@@ -2,21 +2,22 @@ import { ROLE_RANK, canRetry, isActive, isTerminal, type DeviceRole, type TaskAc
 
 export type ActionId = TaskAction['action'];
 
-export const ACTION_LABELS: Record<ActionId, string> = { start: 'Start', pause: 'Pause', resume: 'Resume', retry: 'Retry', skip_ci: 'Skip CI', reprioritize: 'Change priority', cancel: 'Cancel task', delete: 'Delete task' };
+export const ACTION_LABELS: Record<ActionId, string> = { start: 'Start', approve: 'Approve', pause: 'Pause', resume: 'Resume', retry: 'Retry', skip_ci: 'Skip CI', reprioritize: 'Change priority', cancel: 'Cancel task', delete: 'Delete task' };
 /** Shown from the tap until the server's own update arrives. */
-export const ACTION_PENDING: Record<ActionId, string> = { start: 'Starting…', pause: 'Pausing…', resume: 'Resuming…', retry: 'Retrying…', skip_ci: 'Skipping CI…', reprioritize: 'Saving…', cancel: 'Cancelling…', delete: 'Deleting…' };
+export const ACTION_PENDING: Record<ActionId, string> = { start: 'Starting…', approve: 'Approving…', pause: 'Pausing…', resume: 'Resuming…', retry: 'Retrying…', skip_ci: 'Skipping CI…', reprioritize: 'Saving…', cancel: 'Cancelling…', delete: 'Deleting…' };
 
 /**
  * Actions the task state machine allows from `state`, most useful first. `startable`: the task waits for the user's
  * go-ahead (see `waitsForStart`), which then comes first. `retryable`: see `canRetry`, which needs the task to tell
- * the user's own pull request from someone else's.
+ * the user's own pull request from someone else's. `approvable`: the task waits for the user's approval (see
+ * `awaitsApproval`), which is then offered in place of a retry: both send it to work.
  * Advisory only: the server decides, and answers ok=false with its reason for anything it refuses.
  */
-export function legalActions(state: TaskState, role: DeviceRole = 'admin', startable = false, retryable = canRetry({ state })): ActionId[] {
+export function legalActions(state: TaskState, role: DeviceRole = 'admin', startable = false, retryable = canRetry({ state }), approvable = false): ActionId[] {
   // deleting is an admin's call, and an agent at work has to be stopped first: cancel, then delete
   const remove: ActionId[] = ROLE_RANK[role] >= ROLE_RANK.admin && !isActive(state) ? ['delete'] : [];
   if (isTerminal(state)) return remove;
-  const retry: ActionId[] = retryable ? ['retry'] : [];
+  const retry: ActionId[] = approvable ? ['approve'] : retryable ? ['retry'] : [];
   const start: ActionId[] = startable ? ['start'] : [];
   const skip: ActionId[] = state === 'waiting_ci' ? ['skip_ci'] : [];
   return [...start, ...retry, ...skip, state === 'paused' ? 'resume' : 'pause', 'reprioritize', 'cancel', ...remove];

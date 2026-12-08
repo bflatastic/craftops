@@ -92,8 +92,8 @@ describe('buildDemoSeed', () => {
   it('shows every situation the board can be in', () => {
     const count = Object.fromEntries(TASK_STATES.map((s) => [s, inState(s).length]));
     expect(tasks.length).toBeGreaterThanOrEqual(22);
-    expect(tasks.length).toBeLessThanOrEqual(32);
-    expect(count).toMatchObject({ discovered: 4, implementing: 1, reviewing: 1, revising: 1, waiting_ci: 1, ready_for_merge: 3, changes_requested: 1, waiting_scope_lock: 1, waiting_dependency: 1, rate_limited: 1, blocked: 2, waiting_reporter: 1, set_aside: 1, failed: 1, paused: 1, completed: 4, superseded: 1, closed: 1, cancelled: 1 });
+    expect(tasks.length).toBeLessThanOrEqual(33);
+    expect(count).toMatchObject({ discovered: 4, implementing: 1, reviewing: 1, revising: 1, waiting_ci: 1, ready_for_merge: 3, changes_requested: 1, waiting_scope_lock: 1, waiting_dependency: 1, rate_limited: 1, blocked: 3, waiting_reporter: 1, set_aside: 1, failed: 1, paused: 1, completed: 4, superseded: 1, closed: 1, cancelled: 1 });
     expect(new Set(inState('queued').map((t) => t.priority)).size).toBeGreaterThanOrEqual(3);
     // one repository works by itself; in the other the found work waits to be picked, issues and a pull request alike
     const waiting = tasks.filter((t) => awaitsStart(t, repos.find((r) => r.id === t.repoId)));
@@ -105,6 +105,7 @@ describe('buildDemoSeed', () => {
     for (const t of tasks.filter((t) => needsReason.includes(t.state))) expect(t.stateReason, t.id).toMatch(/\w{3,} \w+/);
     expect(inState('blocked').map((t) => t.stateReason).sort()).toEqual([
       expect.stringMatching(/restricted path \.github\/workflows\/.+needs human review/),
+      expect.stringMatching(/^Needs your approval: .+outside the scope/),
       expect.stringMatching(/^Revision limit reached.+after 2 revisions/),
     ]);
     // what only the reporter can answer waits for them, and what is no work for an agent is set aside: neither asks for the user

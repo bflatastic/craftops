@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ATTENTION_STATES, TASK_STATES, automaticNote, awaitsStart, canRetry, canTransition, enableNote, isTerminal, resumeSummary, resumeTarget, taskRef } from './task';
+import { ATTENTION_STATES, NEEDS_APPROVAL, TASK_STATES, automaticNote, awaitsApproval, awaitsStart, canRetry, canTransition, enableNote, isTerminal, resumeSummary, resumeTarget, taskRef } from './task';
 
 const PICK = ' Nothing else starts until you start it.';
 const AUTOMATIC = ' In the 1 repository set to Automatic, the agents keep taking on every eligible issue and pull request, and spend budget, until you pause.';
@@ -27,6 +27,17 @@ describe('a task that waits for its reporter, or was set aside', () => {
       expect(resumeSummary([{ state, repoId: 'a', startedAt: '2026-01-01T00:00:00Z' }], [{ id: 'a', enabled: true, autoStart: false }])).toContain('No started task is waiting.');
     }
     expect(resumeTarget('blocked')).toBe('queued');
+  });
+});
+
+describe('awaitsApproval', () => {
+  it('is a blocked task whose reason asks for the approval, and nothing else', () => {
+    const stateReason = `${NEEDS_APPROVAL}a feature outside the scope`;
+    expect(awaitsApproval({ state: 'blocked', stateReason })).toBe(true);
+    expect(awaitsApproval({ state: 'blocked', stateReason: 'The agent stopped and asks for a human: no idea' })).toBe(false);
+    expect(awaitsApproval({ state: 'blocked', stateReason: null })).toBe(false);
+    // approved and queued again: the reason of the transition replaced it, and a stale one would not count
+    expect(awaitsApproval({ state: 'queued', stateReason })).toBe(false);
   });
 });
 

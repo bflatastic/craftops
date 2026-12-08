@@ -1,4 +1,4 @@
-import { DEFAULT_POLICY } from '@craftops/contracts';
+import { DEFAULT_POLICY, NEEDS_APPROVAL } from '@craftops/contracts';
 import type { Repo } from '@craftops/contracts';
 import { fakeSha } from '../github';
 import { CODE } from './seed-code';
@@ -450,6 +450,11 @@ export function buildDemoSeed(now: number): DemoSeed {
     at: day(2, 9), labels: ['question'], author: 'mossfield',
     body: 'Other editors have a marketplace for plugins. Is that the direction here? Curious what people think before I write more plugins.',
   }).triage('set_aside', 'Triage: a discussion about direction, with no concrete change to make');
+
+  issue(151, 'Find an icon by drawing it', {
+    at: day(1, 15), labels: ['enhancement'], author: 'mossfield', complexity: 'medium', scope: ['src/panels/icons/'],
+    body: 'I would like to sketch the icon I am looking for and get the closest ones back.',
+  }).triage('blocked', `${NEEDS_APPROVAL}searching icons by drawing is a new feature outside the scope this repository's rules name`);
 
   /* ───── everything that is not one task's story ───── */
 

@@ -136,6 +136,8 @@ export const TriageOutput = z.object({
   ineligibleReason: z.string().nullable(),
   /** set with `ineligibleReason` when only the reporter can supply what is missing: the comment that asks them, as it is posted on the issue */
   askReporter: z.string().nullable(),
+  /** set on an eligible issue when the repository's rules leave taking it on to a person: what they are asked to approve and why, in a sentence or two */
+  needsApproval: z.string().nullable(),
   classification: z.enum(['bug', 'feature', 'chore', 'docs', 'question', 'other']),
   complexity: z.enum(['small', 'medium', 'large']),
   /** path prefixes the change is likely to touch; ["*"] for cross-cutting work */

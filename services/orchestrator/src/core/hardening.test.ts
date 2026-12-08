@@ -239,7 +239,7 @@ describe('retry of a task that never got through triage (M6)', () => {
   it('triages again when triage had refused the issue', async () => {
     const h = harness();
     await h.enable();
-    h.claude.script.triage = [{ output: { eligible: false, askReporter: null, ineligibleReason: 'Too vague.', classification: 'question', complexity: 'small', scope: ['*'], duplicateOf: null, dependsOn: [], summary: 'Unclear.' } }, {}];
+    h.claude.script.triage = [{ output: { eligible: false, askReporter: null, needsApproval: null, ineligibleReason: 'Too vague.', classification: 'question', complexity: 'small', scope: ['*'], duplicateOf: null, dependsOn: [], summary: 'Unclear.' } }, {}];
     const number = h.issue('Make it better');
     await h.settle();
     // turned down, so set aside: no decision of the user's is open, and nobody is told
@@ -256,7 +256,7 @@ describe('retry of a task that never got through triage (M6)', () => {
     const dbPath = tempDb();
     const first = harness({ dbPath });
     await first.enable();
-    first.claude.script.triage = { output: { eligible: false, askReporter: null, ineligibleReason: 'Too vague.', classification: 'question', complexity: 'small', scope: ['*'], duplicateOf: null, dependsOn: [], summary: 'Unclear.' } };
+    first.claude.script.triage = { output: { eligible: false, askReporter: null, needsApproval: null, ineligibleReason: 'Too vague.', classification: 'question', complexity: 'small', scope: ['*'], duplicateOf: null, dependsOn: [], summary: 'Unclear.' } };
     first.claude.script.implement = { output: { summary: 's', plan: 'p', commitType: 'fix', testsChanged: false, askReporter: null, needsHuman: 'The issue contradicts itself.', reply: null } };
     const vague = first.issue('Make it better');
     await first.settle();
@@ -438,7 +438,7 @@ describe('waiting and limits (L1, L2, L7, L8)', () => {
   it('L8: a dependency whose pull request was merged before it was marked ready counts as done', async () => {
     const h = harness();
     await h.enable();
-    h.claude.script.triage = (req) => ({ output: { eligible: true, askReporter: null, ineligibleReason: null, classification: 'feature', complexity: 'small', scope: [`src/issue-${workItemNumberOf(req)}/`], duplicateOf: null, dependsOn: workItemNumberOf(req) === 2 ? [1] : [], summary: 'Fine.' } });
+    h.claude.script.triage = (req) => ({ output: { eligible: true, askReporter: null, needsApproval: null, ineligibleReason: null, classification: 'feature', complexity: 'small', scope: [`src/issue-${workItemNumberOf(req)}/`], duplicateOf: null, dependsOn: workItemNumberOf(req) === 2 ? [1] : [], summary: 'Fine.' } });
     h.issue('Extract geometry module');
     h.issue('Lasso tool');
     await h.settle();

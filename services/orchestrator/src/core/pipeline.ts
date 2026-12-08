@@ -1,4 +1,4 @@
-import { ZERO_USAGE, canTransition, isTerminal, ownWork, taskRef } from '@craftops/contracts';
+import { NEEDS_APPROVAL, ZERO_USAGE, canTransition, isTerminal, ownWork, taskRef } from '@craftops/contracts';
 import type { Actor, AgentRole, AgentRunRequest, AgentRunResult, Check, CiCheck, DiscussionEntry, ImplementOutput, PlanOutput, Policy, PublicationRequest, Repo, RepoRef, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
 import { branchNameFor, checkPublication, contributorBranchRefusals, matchesAny, renderTemplate } from '@craftops/policy';
 import { heldAlone, scopesOverlap } from '@craftops/scheduler';
@@ -396,6 +396,11 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       // never create a cycle: two tasks waiting on each other would wait forever
       const dependsOn = others.filter((t) => output.dependsOn.includes(t.number) && !reaches(t, task.id)).map((t) => t.id);
       const patch: TaskPatch = { scope: withCoarseLocks(cleanScope(output.scope), policy), complexity: output.complexity, dependsOn, plan: output.summary };
+      // What the rules leave to a person waits for them, scoped and ready to go. A task a person already sent to work has its answer.
+      if (output.needsApproval && current.startedAt === null) {
+        agentSays(run, output.needsApproval);
+        return void store.transition(task.id, 'blocked', { runId: run.id, reason: `${NEEDS_APPROVAL}${firstLine(output.needsApproval)}`, patch });
+      }
       // a retried task is triaged where it stands: the scheduler takes it from `queued` once it has a scope
       if (canTransition(current.state, 'triaged')) store.transition(task.id, 'triaged', { runId: run.id, reason: 'Triage complete', data: { classification: output.classification }, patch });
       else store.updateTask(task.id, { ...patch, stateReason: 'Triage complete' });

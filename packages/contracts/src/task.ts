@@ -372,6 +372,11 @@ const NEEDS_MORE_THAN_START: readonly TaskState[] = ['paused', ...PARKED_STATES]
 export const awaitsStart = (task: Pick<Task, 'state' | 'startedAt'> & { kind?: TaskKind }, repo: Pick<Repo, 'autoStart'> | null | undefined): boolean =>
   (repo?.autoStart === false || task.kind === 'feature') && task.startedAt === null && !isTerminal(task.state) && !includes(NEEDS_MORE_THAN_START, task.state);
 
+/** Starts the reason of a task that an agent could do, but that the repository's rules leave to a person to decide on first. */
+export const NEEDS_APPROVAL = 'Needs your approval: ';
+/** A task that waits for that decision. Approving it sends it to work with the scope triage gave it; cancelling it ends it. */
+export const awaitsApproval = (task: Pick<Task, 'state' | 'stateReason'>): boolean => task.state === 'blocked' && (task.stateReason?.startsWith(NEEDS_APPROVAL) ?? false);
+
 /**
  * Whether a person can send the task back to work: it is parked, or it is a pull request of the person CraftOps acts as
  * that was given back to them. A retry starts the fix rounds over.

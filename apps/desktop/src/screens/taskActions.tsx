@@ -1,5 +1,5 @@
 import { DELETE_NOTE, PRIORITY_LABELS, SKIP_CI_NOTE, taskRef, type ActionResult, type Task, type TaskAction } from '@craftops/contracts';
-import { ChevronDown, Pause, Play, RotateCcw, SkipForward, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, Pause, Play, RotateCcw, SkipForward, Trash2, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useSession } from '../app/session';
 import { errorMessage, useGate, useRepoMap } from '../app/store';
@@ -93,9 +93,10 @@ export function useTaskActions(onDeleted?: (ids: string[]) => void) {
 
 export type TaskActions = ReturnType<typeof useTaskActions>;
 
-const BUTTON_ACTIONS = ['start', 'pause', 'resume', 'retry', 'skip_ci', 'cancel', 'delete'] as const;
+const BUTTON_ACTIONS = ['start', 'approve', 'pause', 'resume', 'retry', 'skip_ci', 'cancel', 'delete'] as const;
 const ICON: Record<(typeof BUTTON_ACTIONS)[number], ReactNode> = {
   start: <Play size={14} aria-hidden />,
+  approve: <Check size={14} aria-hidden />,
   pause: <Pause size={14} aria-hidden />,
   resume: <Play size={14} aria-hidden />,
   retry: <RotateCcw size={14} aria-hidden />,
@@ -122,7 +123,7 @@ export function TaskActionButtons({ tasks, actions }: { tasks: readonly Task[]; 
       {BUTTON_ACTIONS.filter((a) => legal.includes(a)).map((a) => {
         const count = legalTargets(tasks, a, actions.repos).length;
         return (
-          <Button key={a} variant={a === 'start' ? 'primary' : isDanger(a) ? 'danger' : 'secondary'} icon={ICON[a]} pending={actions.pending === a} disabled={!!actions.pending} disabledReason={a === 'delete' ? actions.deleteGate : gate} onClick={() => actions.request(tasks, { action: a })}>
+          <Button key={a} variant={a === 'start' || a === 'approve' ? 'primary' : isDanger(a) ? 'danger' : 'secondary'} icon={ICON[a]} pending={actions.pending === a} disabled={!!actions.pending} disabledReason={a === 'delete' ? actions.deleteGate : gate} onClick={() => actions.request(tasks, { action: a })}>
             {ACTION_LABEL[a]}
             {count < tasks.length && ` (${count} of ${tasks.length})`}
           </Button>

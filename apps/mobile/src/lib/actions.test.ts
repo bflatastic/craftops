@@ -28,6 +28,8 @@ describe('legalActions', () => {
     // a pull request waiting for its author: only the user's own can be sent back to be fixed
     expect(legalActions('changes_requested')).not.toContain('retry');
     expect(legalActions('changes_requested', 'operator', false, true)[0]).toBe('retry');
+    // what waits for an approval is approved, not retried
+    expect(legalActions('blocked', 'operator', false, true, true)).toEqual(['approve', 'pause', 'reprioritize', 'cancel']);
   });
 
   it('offers to skip CI only while a task waits for it', () => {

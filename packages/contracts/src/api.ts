@@ -136,6 +136,7 @@ export type SendMessageBody = z.infer<typeof SendMessage>;
 export const TaskAction = z.discriminatedUnion('action', [
   // work on this task: the go-ahead a repository on "you pick" waits for
   z.object({ action: z.literal('start') }),
+  z.object({ action: z.literal('approve') }),
   z.object({ action: z.literal('pause') }),
   z.object({ action: z.literal('resume') }),
   z.object({ action: z.literal('cancel') }),

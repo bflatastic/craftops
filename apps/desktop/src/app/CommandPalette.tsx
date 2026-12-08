@@ -1,7 +1,7 @@
 import { Dialog } from '@base-ui/react/dialog';
 import { isTerminal, taskRef, type Task } from '@craftops/contracts';
 import { STATE_META } from '@craftops/design-tokens';
-import { ExternalLink, Keyboard, type LucideIcon, Pause, Play, RotateCcw, SunMoon, X } from 'lucide-react';
+import { Check, ExternalLink, Keyboard, type LucideIcon, Pause, Play, RotateCcw, SunMoon, X } from 'lucide-react';
 import { useMemo, useState, type KeyboardEvent } from 'react';
 import { fuzzyFilter } from '../lib/fuzzy';
 import { ACTION_DONE, ACTION_LABEL, isLegal, type TaskActionName } from '../lib/tasks';
@@ -25,7 +25,7 @@ interface Command {
   run: () => void | Promise<unknown>;
 }
 
-const TASK_ACTION_ICON: Record<Exclude<TaskActionName, 'reprioritize' | 'delete' | 'skip_ci'>, LucideIcon> = { start: Play, pause: Pause, resume: Play, cancel: X, retry: RotateCcw };
+const TASK_ACTION_ICON: Record<Exclude<TaskActionName, 'reprioritize' | 'delete' | 'skip_ci'>, LucideIcon> = { start: Play, approve: Check, pause: Pause, resume: Play, cancel: X, retry: RotateCcw };
 const icon = (Icon: LucideIcon) => <Icon size={14} aria-hidden className="shrink-0 text-muted" />;
 
 export function CommandPalette({ open, onOpenChange, pause, selectedTask, onShowShortcuts }: { open: boolean; onOpenChange: (open: boolean) => void; pause: PauseState; selectedTask: Task | null; onShowShortcuts: () => void }) {
@@ -59,7 +59,7 @@ function PaletteBody({ close, pause, selectedTask, onShowShortcuts }: { close: (
     const list: Command[] = [];
     if (selectedTask) {
       const name = taskRef(selectedTask);
-      for (const action of ['start', 'pause', 'resume', 'retry', 'cancel'] as const) {
+      for (const action of ['start', 'approve', 'pause', 'resume', 'retry', 'cancel'] as const) {
         if (!isLegal(selectedTask, action, repos)) continue;
         list.push({
           id: `task:${action}`,
