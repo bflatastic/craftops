@@ -109,6 +109,8 @@ export const TaskDetail = z.object({
   diff: z.string().nullable(),
   /** sanitized tail of the latest run's log */
   logTail: z.array(z.string()),
+  /** ids of the runs whose steps were kept and can be read (GET /tasks/:id/runs/:runId/log); empty from a server older than this field */
+  runLogs: z.array(z.string()).default([]),
   /** ids of tasks holding scope this task is waiting on */
   blockedByTaskIds: z.array(z.string()),
   /** true when reviewedSha/validatedSha no longer match headSha */
@@ -294,6 +296,7 @@ export type ServerMessage = z.infer<typeof ServerMessage>;
  *  POST   /tasks/:id/messages/now      operator; stop the run in progress so queued messages are read at once → ActionResult
  *  DELETE /tasks/:id/messages/:messageId   operator; take back a message nobody has read yet → ActionResult
  *  GET    /tasks/:id/messages/:messageId/attachments/:index   → the file
+ *  GET    /tasks/:id/runs/:runId/log   → { lines }: what that run logged (see `runSteps`)
  *  POST   /server/pause | /server/resume   operator; { reason? } → ServerStatus
  *  GET    /events                      EventQuery → ActivityEvent[] (newest first)
  *  GET    /usage?days=30               → UsageReport
@@ -327,6 +330,7 @@ export const ROUTES = {
   taskMessagesNow: (id: string) => `/tasks/${encodeURIComponent(id)}/messages/now`,
   taskMessage: (id: string, messageId: string) => `/tasks/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}`,
   taskAttachment: (id: string, messageId: string, index: number) => `/tasks/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}/attachments/${index}`,
+  taskRunLog: (id: string, runId: string) => `/tasks/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/log`,
   serverPause: '/server/pause',
   serverResume: '/server/resume',
   events: '/events',

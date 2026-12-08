@@ -463,6 +463,34 @@ export function splitChat(messages: readonly ChatMessage[], runningRunId: string
   return { thread, waiting };
 }
 
+/** One entry of a chat's thread: a message, with the run it reports on when that run's steps were kept, or such a run that ended without a word. */
+export interface ChatEntry {
+  key: string;
+  at: string;
+  message: ChatMessage | null;
+  run: Run | null;
+}
+/**
+ * The thread with the work behind it, oldest first. An agent's message carries the finished run it reports on, and a finished
+ * run that reported nothing (it failed, timed out, or only ran the checks) stands where it ended. `kept` are the runs whose steps
+ * the server has; a server older than that list sends none, and the thread is the messages alone.
+ */
+export function chatEntries(thread: readonly ChatMessage[], runs: readonly Run[], kept: readonly string[] = []): ChatEntry[] {
+  const withSteps = new Map(runs.filter((run) => run.endedAt !== null && kept.includes(run.id)).map((run) => [run.id, run]));
+  const shown = new Set<string>();
+  const entries: ChatEntry[] = thread.map((message) => {
+    // a run is shown once, with the first thing it said
+    const run = (message.role === 'agent' && message.runId !== null && !shown.has(message.runId) && withSteps.get(message.runId)) || null;
+    if (run) shown.add(run.id);
+    return { key: message.id, at: message.createdAt, message, run };
+  });
+  for (const run of withSteps.values()) if (!shown.has(run.id)) entries.push({ key: run.id, at: run.endedAt!, message: null, run });
+  // ISO times compare as text; the sort is stable, so entries of one moment keep their order
+  return entries.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+}
+/** How a run stands, in a word, for the line that stands for it in a chat. */
+export const RUN_ENDED: Record<Run['status'], string> = { running: 'working', succeeded: 'finished', failed: 'failed', cancelled: 'stopped', timeout: 'timed out' };
+
 /** How a tool call reads in a run's log, next to the agent's own words: this writes the line, `runSteps` reads it back. */
 export const toolLogLine = (name: string, summary: string): string => `[${name}] ${summary}`;
 // shortcut: a line of the agent's own that starts with one bracketed word reads as a tool call; send typed log entries when that shows

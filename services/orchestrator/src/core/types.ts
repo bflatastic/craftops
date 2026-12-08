@@ -93,6 +93,8 @@ export interface Core {
   removeMessage(id: string, messageId: string): ActionResult;
   /** A file attached to a message, with its place on disk; null when there is none. */
   attachment(id: string, messageId: string, index: number): (ChatAttachment & { path: string }) | null;
+  /** What a run of the task logged, kept after it ended; null when nothing was kept. */
+  runLog(id: string, runId: string): string[] | null;
   /** Global pause/kill switch: stops new dispatch and cancels running runs, keeping their tasks in place. */
   setPaused(paused: boolean, reason: string | null, actor: Actor): ServerStatus;
 

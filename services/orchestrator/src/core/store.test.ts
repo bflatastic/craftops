@@ -146,7 +146,7 @@ describe('migrations', () => {
 
   it('moves stored policies off the names the service used on GitHub, so they still validate', () => {
     const db = openDb(':memory:');
-    migrate(db, 'core', MIGRATIONS.slice(0, -5));
+    migrate(db, 'core', MIGRATIONS.slice(0, -6));
     const old = 'eligibility:\n  trustedLabels:\n    - craftops\nbranches:\n  botPrefix: craftops/\npublishing:\n  prBodyTemplate: "Closes #{issue}\\n\\n_Opened as a draft by CraftOps. A human must review and merge._"\n';
     fillOld(db, (store) => store.saveRepo({ ...repo, policyOverride: 'branches:\n  botPrefix: "craftops/"\n' }));
     db.prepare("INSERT INTO policy_versions (repo_id, version, yaml, workflow_md, author, note, created_at) VALUES (NULL, 1, ?, ?, '{}', NULL, '2026-01-15T12:00:00.000Z')").run(old, 'label `craftops`, branch `craftops/issue-1`');

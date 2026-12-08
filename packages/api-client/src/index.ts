@@ -171,6 +171,8 @@ export function createClient(opts: ClientOptions) {
     /** stops the run in progress so the waiting messages are read at once */
     sendQueuedNow: (id: string) => request<ActionResult>('POST', ROUTES.taskMessagesNow(id), {}),
     removeMessage: (id: string, messageId: string) => request<ActionResult>('DELETE', ROUTES.taskMessage(id, messageId)),
+    /** what a finished run logged, as the lines `runSteps` reads */
+    runLog: (id: string, runId: string) => request<{ lines: string[] }>('GET', ROUTES.taskRunLog(id, runId)).then((log) => log.lines),
     /** the bytes of a file attached to a message */
     attachment: (id: string, messageId: string, index: number) => call('GET', ROUTES.taskAttachment(id, messageId, index)).then((res) => res.blob()),
     /** the same file as an address plus the header that allows reading it, for an image view that loads addresses itself */

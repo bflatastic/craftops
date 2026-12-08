@@ -1,12 +1,12 @@
 import { accepted } from '@craftops/api-client';
-import { CHAT_IMAGE, CHAT_LIMITS, chatFilesProblem, runSteps, splitChat, toolLabel, type ChatAttachment, type ChatMessage, type Run, type Task, type TaskDetail } from '@craftops/contracts';
-import { ArrowUp, FileText, Loader, Paperclip, X, Zap } from 'lucide-react';
+import { CHAT_IMAGE, CHAT_LIMITS, RUN_ENDED, chatEntries, chatFilesProblem, runSteps, splitChat, toolLabel, type ChatAttachment, type ChatEntry, type ChatMessage, type Run, type Task, type TaskDetail } from '@craftops/contracts';
+import { ArrowUp, ChevronDown, ChevronRight, FileText, Loader, Paperclip, X, Zap } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { useSession } from '../app/session';
 import { useAction, useGate, useQuery, useRunLog, useRunningRun } from '../app/store';
-import { formatBytes } from '../lib/format';
+import { formatBytes, formatDuration } from '../lib/format';
 import { ROLE_LABEL } from '../lib/tasks';
-import { ActionError, Button, cn, IconButton, RelativeTime, toast } from '../ui';
+import { ActionError, Button, cn, DataState, IconButton, RelativeTime, toast } from '../ui';
 
 /** An address for a file kept in memory, released when the file or the component goes away. */
 function useObjectUrl(blob: Blob | undefined) {
@@ -71,23 +71,26 @@ const Files = ({ message }: { message: ChatMessage }) =>
 
 /* ───────────── thread ───────────── */
 
-const Message = memo(function Message({ message, reading }: { message: ChatMessage; reading: boolean }) {
-  if (message.role === 'agent') {
+/** One entry of the thread: what an agent reported with the work behind it, a run that ended without a word, or an operator's message. */
+const Entry = memo(function Entry({ entry: { message, run } }: { entry: ChatEntry }) {
+  if (!message || message.role === 'agent') {
     return (
       <li className="flex flex-col gap-1">
         <span className="text-sm text-muted">
-          {message.agent ? ROLE_LABEL[message.agent] : 'Agent'} · {message.author} · <RelativeTime iso={message.createdAt} />
+          {message ? `${message.agent ? ROLE_LABEL[message.agent] : 'Agent'} · ${message.author}` : `${ROLE_LABEL[run!.role]} · ${run!.provider} · ${RUN_ENDED[run!.status]}`} · <RelativeTime iso={message?.createdAt ?? run!.endedAt} />
         </span>
-        <p className="whitespace-pre-wrap break-words leading-relaxed">{message.text}</p>
+        {run && <RunWork run={run} />}
+        {message && <p className="whitespace-pre-wrap break-words leading-relaxed">{message.text}</p>}
       </li>
     );
   }
+  // taken by the run that is working, not answered yet
+  const reading = message.status === 'queued';
   return (
     <li className="flex flex-col items-end gap-1 self-end pl-10">
       <Files message={message} />
       {message.text && <p className="max-w-full whitespace-pre-wrap break-words rounded-lg bg-raised px-3 py-2 leading-relaxed">{message.text}</p>}
       <span className="text-xs text-muted">
-        {/* taken by the run that is working, not answered yet */}
         {reading ? 'Being read · ' : ''}
         <RelativeTime iso={message.createdAt} />
       </span>
@@ -115,13 +118,54 @@ const Step = memo(function Step({ tool, text }: { tool: string | null; text: str
   );
 });
 
-/** The run that is working, as it happens: what the agent says and every tool it uses, the way a coding agent shows its own work. */
-function Working({ run }: { run: Run }) {
-  const log = useRunLog(run.taskId);
-  const lines = log?.runId === run.id ? log.lines : NO_LINES;
+/** What a run logged: what the agent said and every tool it used, the way a coding agent shows its own work. */
+const Steps = memo(function Steps({ run, lines }: { run: Run; lines: readonly string[] }) {
   // a validation run prints what the repository's own commands print: shown as it is
   const output = run.role === 'validate';
   const steps = useMemo(() => (output ? [] : runSteps(lines)), [output, lines]);
+  if (!lines.length) return null;
+  if (output) return <pre className="max-h-64 overflow-auto rounded-md bg-raised px-3 py-2 font-mono text-sm">{lines.slice(-OUTPUT_LINES).join('\n')}</pre>;
+  return (
+    <ol className="flex flex-col gap-2">
+      {steps.map((step, i) => (
+        // steps are only ever added at the end, so the position is the identity
+        <Step key={i} tool={step.kind === 'tool' ? step.name : null} text={step.kind === 'tool' ? step.summary : step.text} />
+      ))}
+    </ol>
+  );
+});
+
+/** The steps of a finished run, read from the server when they are opened. */
+function KeptSteps({ run }: { run: Run }) {
+  const query = useQuery((api) => api.runLog(run.taskId, run.id), [run.taskId, run.id]);
+  return (
+    <div className="border-l border-line pl-3">
+      <DataState query={query} rows={3}>
+        {(lines) => <Steps run={run} lines={lines} />}
+      </DataState>
+    </div>
+  );
+}
+
+/** A finished run in the thread: closed until asked for, so a long task stays readable. */
+function RunWork({ run }: { run: Run }) {
+  const [open, setOpen] = useState(false);
+  const Chevron = open ? ChevronDown : ChevronRight;
+  return (
+    <>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="focus-inset flex min-h-6 items-center gap-1.5 self-start rounded-md pr-1.5 text-sm text-muted hover:bg-raised">
+        <Chevron size={14} aria-hidden className="shrink-0 text-faint" />
+        {open ? 'Hide' : 'Show'} what it did · {formatDuration(Date.parse(run.endedAt ?? run.heartbeatAt) - Date.parse(run.startedAt))}
+      </button>
+      {open && <KeptSteps run={run} />}
+    </>
+  );
+}
+
+/** The run that is working, as it happens. */
+function Working({ run }: { run: Run }) {
+  const log = useRunLog(run.taskId);
+  const lines = log?.runId === run.id ? log.lines : NO_LINES;
   return (
     <section aria-label={`${ROLE_LABEL[run.role]} agent at work`} className="flex flex-col gap-2">
       {!!lines.length && (
@@ -129,16 +173,7 @@ function Working({ run }: { run: Run }) {
           {ROLE_LABEL[run.role]} · {run.provider} · working now
         </span>
       )}
-      {output
-        ? !!lines.length && <pre className="max-h-64 overflow-auto rounded-md bg-raised px-3 py-2 font-mono text-sm">{lines.slice(-OUTPUT_LINES).join('\n')}</pre>
-        : !!steps.length && (
-            <ol className="flex flex-col gap-2">
-              {steps.map((step, i) => (
-                // steps are only ever added at the end, so the position is the identity
-                <Step key={i} tool={step.kind === 'tool' ? step.name : null} text={step.kind === 'tool' ? step.summary : step.text} />
-              ))}
-            </ol>
-          )}
+      <Steps run={run} lines={lines} />
       <p role="status" className="flex items-center gap-2 text-muted">
         <Loader size={14} aria-hidden className="shrink-0 animate-spin" />
         <span className="min-w-0 truncate">
@@ -282,7 +317,11 @@ function Queue({ task, messages, working, disabledReason }: { task: Task; messag
 export function TaskChat({ task, detail }: { task: Task; detail: TaskDetail }) {
   const running = useRunningRun(task.id);
   const gate = useGate('operator');
-  const { thread, waiting } = splitChat(detail.messages, running?.id);
+  const runningId = running?.id;
+  const { thread, waiting } = useMemo(() => {
+    const split = splitChat(detail.messages, runningId);
+    return { thread: chatEntries(split.thread, detail.runs, detail.runLogs), waiting: split.waiting };
+  }, [detail.messages, detail.runs, detail.runLogs, runningId]);
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/* reversed column: the view starts at the newest message and stays there as messages arrive, without measuring */}
@@ -292,8 +331,8 @@ export function TaskChat({ task, detail }: { task: Task; detail: TaskDetail }) {
           {!thread.length && !running && <p className="m-auto max-w-80 text-center text-muted">{detail.chatClosed ?? 'Write to the agent to add details, change direction or ask for more work. It answers here.'}</p>}
           {!!thread.length && (
             <ul aria-label="Chat" className="flex flex-col gap-4">
-              {thread.map((m) => (
-                <Message key={m.id} message={m} reading={m.status === 'queued'} />
+              {thread.map((entry) => (
+                <Entry key={entry.key} entry={entry} />
               ))}
             </ul>
           )}

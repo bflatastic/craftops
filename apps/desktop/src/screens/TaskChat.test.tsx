@@ -2,7 +2,7 @@
 import type { ChatMessage } from '@craftops/contracts';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createHarness, makeDetail, makeTask, NOW, type Harness } from '../test/harness';
+import { createHarness, makeDetail, makeRun, makeTask, NOW, type Harness } from '../test/harness';
 import { TaskChat } from './TaskChat';
 
 const message = (over: Partial<ChatMessage>): ChatMessage => ({ id: 'm1', taskId: 't1', role: 'user', agent: null, author: 'Test device', text: 'Use the new zoom API', attachments: [], status: 'delivered', runId: null, createdAt: NOW, ...over });
@@ -68,6 +68,30 @@ describe('task chat', () => {
     expect(screen.getByText('This task is completed and takes no more messages.')).toBeTruthy();
     expect(screen.queryByRole('textbox')).toBeNull();
   });
+  it('keeps the work of finished runs in the thread: closed at first, read from the server when opened', async () => {
+    const task = makeTask();
+    const ended = { taskId: 't1', status: 'succeeded' as const, startedAt: NOW, endedAt: NOW };
+    const detail = {
+      ...makeDetail(task),
+      runs: [makeRun({ ...ended, id: 'done' }), makeRun({ ...ended, id: 'silent', status: 'timeout', role: 'review', provider: 'codex' })],
+      runLogs: ['done', 'silent'],
+      messages: [message({ id: 'report', role: 'agent', agent: 'implement', author: 'claude', text: 'The zoom snaps to 100 % now.', runId: 'done' })],
+    };
+    let asked = 0;
+    h.routes.set('GET /tasks/t1/runs/done/log', () => (asked++, { lines: ['Looking at the zoom handler.', '[Read] src/zoom.ts'] }));
+    h.render(<TaskChat task={task} detail={detail} />);
+
+    const [report, silent] = within(screen.getByRole('list', { name: 'Chat' })).getAllByRole('listitem');
+    // a run that ended without a word stands in the thread too
+    expect(silent!.textContent).toContain('Review · codex · timed out');
+    expect(within(report!).getByText('The zoom snaps to 100 % now.')).toBeTruthy();
+    expect(asked).toBe(0);
+    fireEvent.click(within(report!).getByRole('button', { name: /Show what it did/ }));
+    await waitFor(() => expect(within(report!).getAllByRole('listitem').map((step) => step.textContent)).toEqual(['Looking at the zoom handler.', 'Readsrc/zoom.ts']));
+    fireEvent.click(within(report!).getByRole('button', { name: /Hide what it did/ }));
+    expect(within(report!).queryByRole('list')).toBeNull();
+  });
+
   it('shows what the working agent says and does as it happens, and only for the run that is working', async () => {
     const task = makeTask({ id: 't2', state: 'implementing' });
     h.render(<TaskChat task={task} detail={makeDetail(task)} />);

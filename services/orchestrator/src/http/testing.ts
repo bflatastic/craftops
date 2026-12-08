@@ -87,13 +87,14 @@ export function createStubCore(): StubCore {
     },
 
     snapshot: (): Snapshot => ({ seq: stub.seq, server: { ...server }, repos: [repo], tasks: [task], runs: [], usage: stub.usageSummary, recentEvents: [], accounts: [] }),
-    taskDetail: (id) => (id === task.id ? { task, timeline: [], runs: [], checks: [], findings: [], changedFiles: [], diff: null, logTail: [], blockedByTaskIds: [], reviewStale: false, messages: [], chatClosed: null } : null),
+    taskDetail: (id) => (id === task.id ? { task, timeline: [], runs: [], checks: [], findings: [], changedFiles: [], diff: null, logTail: [], blockedByTaskIds: [], reviewStale: false, messages: [], chatClosed: null, runLogs: [] } : null),
     sendMessage: async (id, input, _actor, author) => {
       stub.sent.push({ taskId: id, author, text: input.text, now: input.now, files: input.attachments.map((file) => file.name) });
       return { taskId: id, ok: id === task.id, error: id === task.id ? null : 'Task not found' };
     },
     sendQueuedNow: (id) => ({ taskId: id, ok: true, error: null }),
     removeMessage: (id) => ({ taskId: id, ok: true, error: null }),
+    runLog: () => null,
     attachment: () => null,
     taskAction: (id, action) => (id === task.id ? { taskId: id, ok: true, error: null } : { taskId: id, ok: false, error: `Cannot ${action.action}: unknown task` }),
     setPaused(paused, reason, actor) {
