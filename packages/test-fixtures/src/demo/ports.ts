@@ -130,7 +130,7 @@ export function createDemoPorts({ speed = 1, seed = buildDemoSeed(Date.now()), n
       const revision = req.prompt.includes('This is a revision.');
       const output: ImplementOutput = {
         summary: item?.title ?? 'Implement the requested change', plan: files.length ? `Change ${files.map((f) => f.path).join(', ')} and cover it with a test.` : 'Change the module and cover it with a test.',
-        commitTitle: '', commitType: item?.labels.includes('bug') ? 'fix' : 'feat', testsChanged: true, askReporter: null, needsHuman: null,
+        commitTitle: '', description: '', commitType: item?.labels.includes('bug') ? 'fix' : 'feat', testsChanged: true, askReporter: null, needsHuman: null,
         reply: operatorWrote(req) ? 'Understood. I made the change you asked for and added a test for it.' : null,
       };
       return {

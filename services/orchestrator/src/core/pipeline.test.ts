@@ -222,7 +222,7 @@ describe('issue → draft PR pipeline', () => {
     const h = harness();
     await h.enable();
     const summary = 'I added a square constraints widget.\n\nIt sits to the left of the two dropdowns.';
-    h.claude.script.implement = { output: { commitTitle: ' feat: Constraints widget in the Design panel. ', summary, plan: 'p', commitType: 'feat', testsChanged: true, needsHuman: null, askReporter: null, reply: null } };
+    h.claude.script.implement = { output: { commitTitle: ' feat: Constraints widget in the Design panel. ', summary, plan: 'p', description: '', commitType: 'feat', testsChanged: true, needsHuman: null, askReporter: null, reply: null } };
     const number = h.issue('Add a constraints crosshair');
     await h.settle();
     expect(h.workspace.commitMessages.map((c) => c.message)).toEqual([`feat: Constraints widget in the Design panel (#${number})\n\n${summary}`]);
@@ -276,7 +276,7 @@ describe('issue → draft PR pipeline', () => {
   describe('an issue that lacks something only its reporter knows (publishing.askReporters)', () => {
     const ASKING = 'publishing:\n  askReporters: true\n';
     const declined = (askReporter: string | null) => ({ output: { eligible: false, ineligibleReason: 'No steps to reproduce.', askReporter, needsApproval: null, classification: 'bug', complexity: 'small', scope: ['*'], duplicateOf: null, dependsOn: [], summary: 'Unclear.' } });
-    const stuck = (askReporter: string | null) => ({ output: { summary: 's', plan: 'p', commitTitle: '', commitType: 'fix', testsChanged: false, needsHuman: 'I could not reproduce the crash.', askReporter, reply: null } });
+    const stuck = (askReporter: string | null) => ({ output: { summary: 's', plan: 'p', commitTitle: '', description: '', commitType: 'fix', testsChanged: false, needsHuman: 'I could not reproduce the crash.', askReporter, reply: null } });
     const QUESTION = 'Thanks for the report. To look into it I need:\n\n1. Which version are you on?\n2. What did you click before it crashed? Fixes #1 <!-- x --> @someone';
     const calls = (h: ReturnType<typeof harness>, role: 'triage' | 'implement') => h.claude.calls.filter((c) => c.role === role);
     const bodyOf = (call: { args: unknown[] }) => (call.args[2] as { body: string }).body;
@@ -407,7 +407,7 @@ describe('issue → draft PR pipeline', () => {
     await h.enable();
     h.claude.script.implement = (req) => {
       const n = workItemNumberOf(req);
-      if (n === 1) return { output: { summary: 's', plan: 'p', commitTitle: '', commitType: 'fix', testsChanged: false, askReporter: null, needsHuman: 'The issue contradicts itself.', reply: null } };
+      if (n === 1) return { output: { summary: 's', plan: 'p', commitTitle: '', description: '', commitType: 'fix', testsChanged: false, askReporter: null, needsHuman: 'The issue contradicts itself.', reply: null } };
       return n === 3 ? { output: { nonsense: true } } : {};
     };
     h.workspace.changes = ({ branch }) => (branch.includes('issue-2') ? null : ['src/x.ts']);
@@ -506,16 +506,22 @@ describe('merging by itself (publishing.autoMerge)', () => {
     await h.core.stop();
   });
 
-  it('names the squashed commit by the type and first title the agent gave, not by the title of a revision', async () => {
+  it('names the squashed commit by the type and first title the agent gave, and describes the pull request by the whole change, not by a revision', async () => {
     const h = harness();
     await h.enable();
     h.policy(AUTO_MERGE);
-    const titled = (commitTitle: string, commitType: 'feat' | 'fix') => ({ output: { commitTitle, summary: 'I did it.', plan: 'p', commitType, testsChanged: true, needsHuman: null, askReporter: null, reply: null } });
-    h.claude.script.implement = [titled('Zoom reset shortcut', 'feat'), titled('Reset the zoom of an empty canvas', 'fix')];
+    const titled = (commitTitle: string, commitType: 'feat' | 'fix', summary: string, description: string) => ({ output: { commitTitle, summary, description, plan: 'p', commitType, testsChanged: true, needsHuman: null, askReporter: null, reply: null } });
+    h.claude.script.implement = [
+      titled('Zoom reset shortcut', 'feat', 'I did it.', 'Ctrl+0 resets the zoom to 100 %.'),
+      titled('Reset the zoom of an empty canvas', 'fix', 'Fixed the review finding.', 'Ctrl+0 resets the zoom to 100 %, on an empty canvas too.'),
+    ];
     h.codex.script.review = [{ output: changes('Empty input') }, {}];
     const number = h.issue('Add a zoom reset shortcut');
     await h.settle();
     const { prNumber, headSha } = h.task(number);
+    const { body } = h.github.item(REPO, prNumber!);
+    expect(body).toContain(`Closes #${number}\n\nCtrl+0 resets the zoom to 100 %, on an empty canvas too.\n\n## Validation`);
+    expect(body).not.toContain('review finding');
     h.github.setChecks(REPO, headSha!, [{ name: 'build' }]);
     await h.settle();
 
@@ -881,7 +887,7 @@ describe('community pull requests', () => {
 
 describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () => {
   const FIXING = `${VALIDATION}  runContributorCode: host\npublishing:\n  fixReviewedPrs: true\n  postReviewComments: true\n`;
-  const fixer = (over: Record<string, unknown> = {}) => ({ output: { summary: 'Handle the empty case', plan: '', commitTitle: '', commitType: 'fix', testsChanged: true, askReporter: null, needsHuman: null, reply: null, ...over } });
+  const fixer = (over: Record<string, unknown> = {}) => ({ output: { summary: 'Handle the empty case', plan: '', commitTitle: '', description: '', commitType: 'fix', testsChanged: true, askReporter: null, needsHuman: null, reply: null, ...over } });
   const asks = { output: { ...changes('Off by one'), summary: 'Thanks @mika, one thing.' } };
   const approves = { output: { verdict: 'approve', summary: 'Thanks @mika, this works now.', findings: [] } };
   const transitions = (h: ReturnType<typeof harness>, number: number) => h.detail(number, 'pr_review').timeline.filter((e) => e.type === 'task.transition').map((e) => e.data.to);
@@ -1351,7 +1357,7 @@ describe('a waiting pull request that starts to conflict with its base branch', 
     const h = harness();
     h.policy('review:\n  maxRevisions: 0\n');
     const { issue, task, pr } = await published(h);
-    h.claude.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitTitle: '', commitType: 'fix', testsChanged: false, askReporter: null, needsHuman: 'main rewrote the tooltip module since', reply: null } };
+    h.claude.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitTitle: '', description: '', commitType: 'fix', testsChanged: false, askReporter: null, needsHuman: 'main rewrote the tooltip module since', reply: null } };
     pr().mergeable = false;
     h.workspace.conflicts = ['src/tooltip.ts'];
     h.clock.advance(AFTER_A_WHILE);
@@ -1440,7 +1446,7 @@ describe('a waiting pull request that starts to conflict with its base branch', 
     await h.enable();
     // publishing.fixReviewedPrs stays off: what a review asks for is left to the author, a conflict is not
     h.policy(`${VALIDATION}  runContributorCode: host\npublishing:\n  postReviewComments: true\n`);
-    h.claude.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitTitle: '', commitType: 'fix', testsChanged: false, askReporter: null, needsHuman: null, reply: null } };
+    h.claude.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitTitle: '', description: '', commitType: 'fix', testsChanged: false, askReporter: null, needsHuman: null, reply: null } };
     h.workspace.conflicts = ['src/rulers.ts'];
     const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
     const theirs = pr.pr!.headSha;
@@ -1489,7 +1495,7 @@ describe('an approved pull request that cannot be brought up to date', () => {
     const h = harness();
     await h.enable();
     h.policy(`${VALIDATION}  runContributorCode: host\npublishing:\n  postReviewComments: true\n  autoMergeReviewedPrs: true\n`);
-    h.claude.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitTitle: '', commitType: 'fix', testsChanged: false, askReporter: null, needsHuman: 'The branch is two rewrites of the rulers behind main', reply: null } };
+    h.claude.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitTitle: '', description: '', commitType: 'fix', testsChanged: false, askReporter: null, needsHuman: 'The branch is two rewrites of the rulers behind main', reply: null } };
     h.workspace.conflicts = ['src/rulers.ts'];
     h.github.intercept.mergePullRequest = (phase) => {
       if (phase === 'before') throw Object.assign(new Error('Pull Request has merge conflicts'), { status: 405 });

@@ -74,10 +74,16 @@ describe('features from the roadmap documents', () => {
     const listed: PlanOutput = {
       documents: ['docs/parity.md'],
       features: [
-        { title: 'Blend modes', brief: 'Add multiply and screen.', source: 'docs/parity.md', issue: null },
-        { title: '  blend   MODES ', brief: 'The same again.', source: 'docs/parity.md', issue: null },
-        { title: 'No brief', brief: ' ', source: 'docs/parity.md', issue: null },
-        { title: 'Odd source', brief: 'Something.', source: '../../etc/passwd', issue: null },
+        { title: 'Blend modes', brief: 'Add multiply and screen.', source: 'docs/parity.md', milestone: null, issue: null },
+        { title: '  blend   MODES ', brief: 'The same again.', source: 'docs/parity.md', milestone: null, issue: null },
+        { title: 'No brief', brief: ' ', source: 'docs/parity.md', milestone: null, issue: null },
+        { title: 'Odd source', brief: 'Something.', source: '../../etc/passwd', milestone: null, issue: null },
+        // the documents' milestone goes in front of the title, once, and only when it is a short plain name
+        { title: 'Grid rows', brief: 'Rows share the space.', source: 'docs/parity.md', milestone: ' M2 ', issue: null },
+        { title: 'M2: Grid columns', brief: 'Columns too.', source: 'docs/parity.md', milestone: 'M2', issue: null },
+        { title: 'Guides', brief: 'Drag from the rulers.', source: 'docs/parity.md', milestone: 'see the\nroadmap', issue: null },
+        // tracked already, under the title it had before milestones were named
+        { title: 'Blend modes', brief: 'Once more.', source: 'docs/parity.md', milestone: 'M4', issue: null },
       ],
       summary: 'Read docs/parity.md.',
     };
@@ -89,14 +95,18 @@ describe('features from the roadmap documents', () => {
       [1, 'Blend modes', 'https://github.com/acme/app/blob/main/docs/parity.md'],
       // a path that is not a plain path never becomes a link
       [2, 'Odd source', 'https://github.com/acme/app'],
+      [3, 'M2: Grid rows', 'https://github.com/acme/app/blob/main/docs/parity.md'],
+      [4, 'M2: Grid columns', 'https://github.com/acme/app/blob/main/docs/parity.md'],
+      [5, 'Guides', 'https://github.com/acme/app/blob/main/docs/parity.md'],
     ]);
+    expect(features(h)[2]!.brief).toBe('Rows share the space.\n\nMilestone: M2\n\nSource: docs/parity.md');
 
     // read again: what is tracked is named in the request, and comes back as nothing new
     read(h);
     await h.settle();
     expect(h.claude.calls[1]!.prompt).toMatch(/Feature 1 Blend modes\nFeature 2 Odd source/);
     expect(roadmap(h, 2)).toMatchObject({ state: 'closed', stateReason: 'Nothing new was found in docs/parity.md' });
-    expect(features(h)).toHaveLength(2);
+    expect(features(h)).toHaveLength(5);
 
     h.claude.script.plan = { output: { documents: [], features: [], summary: 'There is no such document.' } };
     read(h);
@@ -111,7 +121,7 @@ describe('features from the roadmap documents', () => {
     await h.enable('draft_pr', false);
     const asked = h.issue('Please add PNG export', { body: 'I need PNG files for my slides.' });
     const theirs = h.pr('Zoom shortcuts').number;
-    const feature = (title: string, issue: number | null) => ({ title, brief: `Build: ${title}.`, source: 'ROADMAP.md', issue });
+    const feature = (title: string, issue: number | null) => ({ title, brief: `Build: ${title}.`, source: 'ROADMAP.md', milestone: null, issue });
     h.claude.script.plan = {
       // two steps for one issue, a number that is no open issue, and the number of a pull request
       output: { documents: ['ROADMAP.md'], summary: 'Read ROADMAP.md.', features: [feature('Export the canvas as PNG', asked), feature('Export presets', asked), feature('Rulers', 999), feature('Guides', theirs)] },

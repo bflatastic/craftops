@@ -51,8 +51,8 @@ export const defaultOutput = (req: AgentRunRequest): TriageOutput | ImplementOut
     return {
       documents: ['ROADMAP.md'],
       features: [
-        { title: 'Export the canvas as PNG', brief: 'Add an Export action that saves the current canvas as a PNG file. Done when the file opens in an image viewer.', source: 'ROADMAP.md', issue: null },
-        { title: 'Keyboard shortcuts for zoom', brief: 'Ctrl + and Ctrl - zoom the canvas in steps of 10%. Done when both work and are listed in the shortcuts help.', source: 'ROADMAP.md', issue: null },
+        { title: 'Export the canvas as PNG', brief: 'Add an Export action that saves the current canvas as a PNG file. Done when the file opens in an image viewer.', source: 'ROADMAP.md', milestone: null, issue: null },
+        { title: 'Keyboard shortcuts for zoom', brief: 'Ctrl + and Ctrl - zoom the canvas in steps of 10%. Done when both work and are listed in the shortcuts help.', source: 'ROADMAP.md', milestone: null, issue: null },
       ],
       summary: 'Read ROADMAP.md. Two entries are still open; the rest is already in the code.',
     };
@@ -60,7 +60,7 @@ export const defaultOutput = (req: AgentRunRequest): TriageOutput | ImplementOut
   if (req.role === 'triage') {
     return { eligible: true, askReporter: null, needsApproval: null, ineligibleReason: null, classification: 'feature', complexity: 'small', scope: [n === null ? '*' : `src/${isFeature(req) ? 'feature' : 'issue'}-${n}/`], duplicateOf: null, dependsOn: [], summary: 'Small, self-contained change.' };
   }
-  if (req.role === 'implement') return { summary: 'Implement the requested change', plan: 'Edit the module and add a test.', commitTitle: '', commitType: 'feat', testsChanged: true, askReporter: null, needsHuman: null, reply: operatorWrote(req) ? 'Understood. I made the change you asked for.' : null };
+  if (req.role === 'implement') return { summary: 'Implement the requested change', plan: 'Edit the module and add a test.', commitTitle: '', description: '', commitType: 'feat', testsChanged: true, askReporter: null, needsHuman: null, reply: operatorWrote(req) ? 'Understood. I made the change you asked for.' : null };
   return { verdict: 'approve', summary: 'The change does what the issue asks and is covered by tests.', findings: [] };
 };
 
