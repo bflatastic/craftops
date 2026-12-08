@@ -65,9 +65,12 @@ export const SYSTEM_PROMPT = {
       ...(theirs
         ? [
             'This request is a pull request that someone else wrote, and the checkout is their branch. A review found what must change before it can merge. Fix exactly that: ' +
-              'keep their commits and their approach, change only what the listed findings, failed checks and merge conflicts need, and write `summary` as one plain line saying what you fixed.',
+              'keep their commits and their approach, and change only what the listed findings, failed checks and merge conflicts need.',
           ]
         : []),
+      'The first line of `summary` is the subject of the commit: what the change does to the code, in the imperative, complete in under 60 characters and without a full stop, like "Clamp the corner radius to half the frame height". ' +
+        'It is not a report of your work ("Fixed both review findings", "All tests pass") and not the title of the issue, and that holds for a revision too: name what the revision changes. ' +
+        'Below it, after an empty line, say in a few sentences what you changed and why. That text is the description of the commit.',
       'Stay inside the listed scope unless the change cannot work otherwise. Do not touch CI configuration, secrets or release tooling. Keep the line endings and the encoding each file already has.',
       'Do not commit, push, open pull requests or contact any service: the control plane does that after validation and an independent review.',
       'Work on your own judgment: nobody is available to answer questions. Where the request leaves a choice open, take the most reasonable reading, follow the surrounding code, and state the assumption in your summary.',
@@ -342,9 +345,14 @@ export const publishable = (text: string, max: number): string => neutral(text, 
 export const questionComment = (text: string, reporter: string | null): string => `${reporter ? `@${reporter} ` : ''}${publishable(text.trim(), 3000)}`;
 /** Model-written commit subject: one line, which git cannot read as an option. */
 export const commitSubject = (text: string): string => {
-  const line = (text.split(/\r?\n/, 1)[0] ?? '').replace(/^[\s-]+/, '');
+  const line = (text.trimStart().split(/\r?\n/, 1)[0] ?? '').replace(/^[\s-]+/, '');
   // a long subject ends at a word, not inside one
   return neutral(line.length > 72 ? `${line.slice(0, 72).replace(/\s+\S*$/, '')}…` : line, 73).trim() || 'Update';
+};
+/** What the commit says below that subject: the rest of the summary, or all of it when the subject had to be cut. */
+export const commitBody = (text: string): string => {
+  const [first = '', ...rest] = text.trim().split(/\r?\n/);
+  return neutral((commitSubject(first).endsWith('…') ? text : rest.join('\n')).trim(), 4000);
 };
 
 /** a name someone else chose (a branch, a check), shown as code */

@@ -396,9 +396,9 @@ describe('reads', () => {
 });
 
 describe('publication', () => {
-  it('marks a draft ready, then merges exactly the reviewed commit with a merge commit that keeps its history', async () => {
+  it('marks a draft ready, then squashes exactly the reviewed commit into one commit named and described as the pull request', async () => {
     const { github, calls } = setup({
-      [`GET ${R}/pulls/9`]: { body: { number: 9, draft: true, node_id: 'PR_node', head: { ref: 'fix-rulers', repo: { owner: { login: 'ada' } } } } },
+      [`GET ${R}/pulls/9`]: { body: { number: 9, draft: true, node_id: 'PR_node', title: 'Fix the rulers (#7)', body: 'Closes #7', head: { ref: 'fix-rulers', repo: { owner: { login: 'ada' } } } } },
       'POST /graphql': { body: { data: { markPullRequestReadyForReview: { clientMutationId: null } } } },
       [`PUT ${R}/pulls/9/merge`]: { body: { merged: true } },
     });
@@ -406,8 +406,8 @@ describe('publication', () => {
     const changing = calls.filter((call) => call.route === 'POST /graphql' || call.route.startsWith('PUT'));
     expect(changing.map((call) => call.route)).toEqual(['POST /graphql', `PUT ${R}/pulls/9/merge`]);
     expect(changing[0]!.body.variables).toEqual({ id: 'PR_node' });
-    // never squashed or rebased, whatever else the repository allows
-    expect(changing[1]!.body).toEqual({ sha: SHA, merge_method: 'merge', commit_title: 'Merge pull request #9 from ada/fix-rulers' });
+    // always squashed, whatever else the repository allows
+    expect(changing[1]!.body).toEqual({ sha: SHA, merge_method: 'squash', commit_title: 'Fix the rulers (#7) (#9)', commit_message: 'Closes #7' });
   });
 
   it('deletes a branch only while it is at the given commit and no open pull request needs it', async () => {
