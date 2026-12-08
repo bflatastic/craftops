@@ -362,6 +362,13 @@ describe('change feed and read models', () => {
     expect(lines.join('\n')).not.toContain('ghp_');
     expect(h.detail(issue).logTail.join('\n')).not.toContain('ghp_');
     expect(h.detail(issue).logTail).toEqual(expect.arrayContaining(['$ npm test', 'test: passed']));
+    // every run's own log is kept after it ends, for its steps in the chat; a run of another task is not this task's
+    const { runs, runLogs, task } = h.detail(issue);
+    const validation = runs.find((run) => run.role === 'validate')!;
+    expect(runLogs).toContain(validation.id);
+    expect(h.core.runLog(task.id, validation.id)).toEqual(expect.arrayContaining(['$ npm test', 'test: passed']));
+    expect(h.core.runLog(task.id, validation.id)!.join('\n')).not.toContain('ghp_');
+    expect(h.core.runLog(h.task(pr.number, 'pr_review').id, validation.id)).toBeNull();
 
     // events can be filtered and paged
     const page = h.core.events({ taskId: h.task(issue).id, type: 'task.transition', limit: 3 });

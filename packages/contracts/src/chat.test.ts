@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHAT_LIMITS, chatFilesProblem, runSteps, splitChat, toolLabel, toolLogLine, type ChatMessage } from './task';
+import { CHAT_LIMITS, chatEntries, chatFilesProblem, runSteps, splitChat, toolLabel, toolLogLine, type ChatMessage, type Run } from './task';
 
 const message = (id: string, over: Partial<ChatMessage> = {}): ChatMessage => ({ id, taskId: 't1', role: 'user', agent: null, author: 'phone', text: id, attachments: [], status: 'queued', runId: null, createdAt: '2026-12-05T10:00:00.000Z', ...over });
 
@@ -10,6 +10,24 @@ describe('chat helpers', () => {
     expect(ids(splitChat(messages, 'run1'))).toEqual([['answered', 'reply', 'being read'], ['left by a stopped run', 'new']]);
     // no run is working: every unanswered message waits
     expect(ids(splitChat(messages, undefined))).toEqual([['answered', 'reply'], ['being read', 'left by a stopped run', 'new']]);
+  });
+
+  it('puts the work behind the thread: a run with its report, once, and a run that said nothing where it ended', () => {
+    const run = (id: string, endedAt: string | null) => ({ id, endedAt }) as Run;
+    const said = (id: string, runId: string, createdAt: string) => message(id, { role: 'agent', status: 'delivered', runId, createdAt });
+    const thread = [message('asked', { status: 'delivered', runId: 'r1', createdAt: '2026-12-05T10:00:00.000Z' }), said('report', 'r1', '2026-12-05T10:05:00.000Z'), said('second word', 'r1', '2026-12-05T10:05:01.000Z'), said('old report', 'r0', '2026-12-05T10:20:00.000Z')];
+    const runs = [run('r1', '2026-12-05T10:05:00.000Z'), run('timed out', '2026-12-05T10:10:00.000Z'), run('working', null), run('not kept', '2026-12-05T10:11:00.000Z'), run('r0', '2026-12-05T09:00:00.000Z')];
+    expect(chatEntries(thread, runs, ['r1', 'timed out', 'working']).map((e) => [e.key, e.run?.id ?? null])).toEqual([
+      // the operator's message was read by r1, but is not its report
+      ['asked', null],
+      ['report', 'r1'],
+      ['second word', null],
+      ['timed out', 'timed out'],
+      // a run from before steps were kept is only its report
+      ['old report', null],
+    ]);
+    // a server from before the steps were kept sends no list: the thread is the messages alone
+    expect(chatEntries(thread, runs).map((e) => e.run)).toEqual([null, null, null, null]);
   });
 
   it('refuses too many files and too many bytes, and nothing else', () => {

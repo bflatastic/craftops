@@ -438,9 +438,10 @@ export function createCore(opts: CoreOptions): Core {
         task, timeline: store.events({ taskId: id, limit: TIMELINE_EVENTS }).reverse(), runs: store.runsOf(id), checks: store.checksOf(id), findings: store.findingsOf(id),
         changedFiles: artifact.changedFiles, diff: artifact.diff, logTail: engine.liveTail(id) ?? artifact.logTail, blockedByTaskIds: blockedBy,
         reviewStale: task.headSha !== null && (stale(task.reviewedSha) || stale(task.validatedSha)),
-        messages: store.chat.of(id), chatClosed: chatClosed(task),
+        messages: store.chat.of(id), chatClosed: chatClosed(task), runLogs: store.runLog.kept(id),
       };
     },
+    runLog: (id, runId) => store.runLog.of(id, runId),
     taskAction,
     sendMessage, sendQueuedNow, removeMessage,
     attachment(id, messageId, index) {

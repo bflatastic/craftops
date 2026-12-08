@@ -336,6 +336,19 @@ export function createStore(db: Db, now: () => number) {
     sql('INSERT INTO artifacts (task_id, diff, changed_files, log_tail) VALUES (?, ?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET diff = excluded.diff, changed_files = excluded.changed_files, log_tail = excluded.log_tail')
       .run(taskId, next.diff, JSON.stringify(next.changedFiles), JSON.stringify(next.logTail));
   };
+  /** What a run logged (its tail): the task's latest for the Logs tab, and every run's own for its steps in the chat. */
+  const runLog = {
+    keep: (taskId: string, runId: string, lines: readonly string[]) => {
+      setArtifact(taskId, { logTail: [...lines] });
+      sql('INSERT INTO run_logs (run_id, task_id, lines) VALUES (?, ?, ?) ON CONFLICT(run_id) DO UPDATE SET lines = excluded.lines').run(runId, taskId, JSON.stringify(lines));
+    },
+    of: (taskId: string, runId: string): string[] | null => {
+      const row = sql('SELECT lines FROM run_logs WHERE run_id = ? AND task_id = ?').get(runId, taskId) as { lines: string } | undefined;
+      return row ? JSON.parse(row.lines) : null;
+    },
+    /** ids of the task's runs whose log was kept */
+    kept: (taskId: string): string[] => (sql('SELECT run_id FROM run_logs WHERE task_id = ?').all(taskId) as Array<{ run_id: string }>).map((row) => row.run_id),
+  };
   /** Replaces the checks of one source for one commit, so evidence is never duplicated. */
   const setChecks = (taskId: string, sha: string, source: Check['source'], checks: Array<Omit<Check, 'id' | 'taskId' | 'sha' | 'source'>>): Check[] =>
     write(() => {
@@ -406,7 +419,7 @@ export function createStore(db: Db, now: () => number) {
     /** The task and everything that points at it: runs (so its cost too), evidence, chat, events and notes. */
     deleteTask: (id: string): void =>
       write(() => {
-        for (const name of ['findings', 'checks', 'artifacts', 'publications', 'messages', 'locks', 'events', 'runs']) sql(`DELETE FROM ${name} WHERE task_id = ?`).run(id);
+        for (const name of ['findings', 'checks', 'artifacts', 'run_logs', 'publications', 'messages', 'locks', 'events', 'runs']) sql(`DELETE FROM ${name} WHERE task_id = ?`).run(id);
         sql(`DELETE FROM backoffs WHERE kind = 'task' AND "key" = ?`).run(id);
         // task notes are meta rows keyed "<note>:<task id>"
         sql(`DELETE FROM meta WHERE "key" LIKE '%:' || ?`).run(id);
@@ -443,7 +456,7 @@ export function createStore(db: Db, now: () => number) {
     locks, lock,
     checksOf: (taskId: string): Check[] => select(T.checks, 'WHERE task_id = ? ORDER BY rowid', taskId),
     findingsOf: (taskId: string): Finding[] => select(T.findings, 'WHERE task_id = ? ORDER BY rowid', taskId),
-    setChecks, setFindings, artifact, setArtifact, chat,
+    setChecks, setFindings, artifact, setArtifact, runLog, chat,
     publications, backoffs, policies,
 
     /** false when this delivery was already recorded */

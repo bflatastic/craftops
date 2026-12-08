@@ -130,7 +130,7 @@ export function createEngine(ctx: Ctx) {
     tails.set(run.taskId, tail);
     if (ctx.now() - tail.savedAt >= LOG_SAVE_MS) {
       tail.savedAt = ctx.now();
-      store.setArtifact(run.taskId, { logTail: tail.lines });
+      store.runLog.keep(run.taskId, run.id, tail.lines);
     }
     for (const listener of logListeners) {
       try {
@@ -413,7 +413,7 @@ export function createEngine(ctx: Ctx) {
           }
           const tail = tails.get(run.taskId);
           tails.delete(run.taskId);
-          if (tail?.lines.length && !stopped) store.setArtifact(run.taskId, { logTail: tail.lines });
+          if (tail?.lines.length && !stopped) store.runLog.keep(run.taskId, tail.runId, tail.lines);
         }),
     );
   }

@@ -1,11 +1,11 @@
 import { accepted } from '@craftops/api-client';
-import { CHAT_IMAGE, CHAT_LIMITS, chatFilesProblem, runSteps, splitChat, taskRef, toolLabel, type ChatAttachment, type ChatMessage, type Run, type Task } from '@craftops/contracts';
+import { CHAT_IMAGE, CHAT_LIMITS, RUN_ENDED, chatEntries, chatFilesProblem, runSteps, splitChat, taskRef, toolLabel, type ChatAttachment, type ChatEntry, type ChatMessage, type Run, type Task } from '@craftops/contracts';
 import { layout, radius, space } from '@craftops/design-tokens';
 import { File } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { useMemo, useRef, useState, type ComponentRef } from 'react';
-import { ActivityIndicator, Alert, FlatList, Image, KeyboardAvoidingView, StyleSheet, TextInput, View, type ImageSourcePropType } from 'react-native';
+import { ActivityIndicator, Alert, Image, KeyboardAvoidingView, ScrollView, StyleSheet, TextInput, View, type ImageSourcePropType } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Icon } from '@/components/Icon';
@@ -14,7 +14,7 @@ import { Button, IconButton, ListPlaceholder, Note, T } from '@/components/ui';
 import { controlBlock } from '@/lib/actions';
 import { ROLE_LABELS, formatBytes, formatSyncTime } from '@/lib/format';
 import { confirmed } from '@/lib/perform';
-import { getActive, useRealtime, useRunLog } from '@/lib/session';
+import { errorMessage, getActive, useRealtime, useRunLog } from '@/lib/session';
 import { useTaskDetail } from '@/lib/task-detail';
 import { type, useColors } from '@/lib/theme';
 
@@ -22,9 +22,6 @@ import { type, useColors } from '@/lib/theme';
 interface Picked extends ChatAttachment {
   uri: string;
 }
-
-const keyOf = (message: ChatMessage) => message.id;
-const sentAt = (message: ChatMessage) => formatSyncTime(Date.parse(message.createdAt), Date.now());
 
 /** One attached file: the picture when it is one and there is a source for it, otherwise its name and size. */
 function FileChip({ file, source, onRemove }: { file: ChatAttachment; source?: ImageSourcePropType; onRemove?: () => void }) {
@@ -54,19 +51,23 @@ function FileChip({ file, source, onRemove }: { file: ChatAttachment; source?: I
   );
 }
 
-function Message({ message, reading }: { message: ChatMessage; reading: boolean }) {
+/** One entry of the thread: what an agent reported with the work behind it, a run that ended without a word, or an operator's message. */
+function Entry({ entry: { message, run, at } }: { entry: ChatEntry }) {
   const c = useColors();
-  if (message.role === 'agent') {
+  if (!message || message.role === 'agent') {
     return (
       <View style={styles.agent}>
         <T variant="caption" color="textMuted">
-          {message.agent ? ROLE_LABELS[message.agent] : 'Agent'} · {message.author} · {sentAt(message)}
+          {message ? `${message.agent ? ROLE_LABELS[message.agent] : 'Agent'} · ${message.author}` : `${ROLE_LABELS[run!.role]} · ${run!.provider} · ${RUN_ENDED[run!.status]}`} · {formatSyncTime(Date.parse(at), Date.now())}
         </T>
-        <T selectable>{message.text}</T>
+        {run ? <RunWork run={run} /> : null}
+        {message ? <T selectable>{message.text}</T> : null}
       </View>
     );
   }
   const { api } = getActive().client;
+  // taken by the run that is working, not answered yet
+  const reading = message.status === 'queued';
   return (
     <View style={styles.mine}>
       {message.attachments.map((file, index) => (
@@ -78,26 +79,88 @@ function Message({ message, reading }: { message: ChatMessage; reading: boolean 
         </View>
       ) : null}
       <T variant="caption" color="textMuted">
-        {/* taken by the run that is working, not answered yet */}
         {reading ? 'Being read · ' : ''}
-        {sentAt(message)}
+        {formatSyncTime(Date.parse(at), Date.now())}
       </T>
     </View>
   );
 }
 
 const NO_LINES: readonly string[] = [];
+/** how close to the end of the thread still counts as being at the end, in points */
+const END_SLACK = 80;
 /** how much of a working run a phone shows: its latest steps, or the end of a validation's output */
 const STEPS_SHOWN = 40;
 
-/** The run that is working, as it happens: what the agent says and every tool it uses, the way a coding agent shows its own work. */
+/** What a run logged: what the agent said and every tool it used, the way a coding agent shows its own work. */
+function Steps({ run, lines }: { run: Run; lines: readonly string[] }) {
+  const c = useColors();
+  // a validation run prints what the repository's own commands print: shown as it is
+  const output = run.role === 'validate';
+  const steps = useMemo(() => (output ? [] : runSteps(lines).slice(-STEPS_SHOWN)), [output, lines]);
+  if (output) {
+    return lines.length > 0 ? (
+      <View style={[styles.output, { backgroundColor: c.surfaceRaised }]}>
+        <T variant="mono" selectable>
+          {lines.slice(-STEPS_SHOWN).join('\n')}
+        </T>
+      </View>
+    ) : null;
+  }
+  return steps.map((step, index) =>
+    step.kind === 'tool' ? (
+      <View key={index} accessible accessibilityLabel={`${toolLabel(step.name)} ${step.summary}`} style={styles.tool}>
+        <T variant="secondary" color="textMuted" weight="semibold">
+          {toolLabel(step.name)}
+        </T>
+        <T variant="mono" color="textMuted" numberOfLines={1} style={styles.fill}>
+          {step.summary}
+        </T>
+      </View>
+    ) : (
+      <T key={index} selectable>
+        {step.text}
+      </T>
+    ),
+  );
+}
+
+/** A finished run in the thread: closed until asked for, so a long task stays readable. Its steps are read from the server when it is opened. */
+function RunWork({ run }: { run: Run }) {
+  const c = useColors();
+  const [open, setOpen] = useState(false);
+  const [lines, setLines] = useState<readonly string[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const toggle = () => {
+    setOpen(!open);
+    setError(null);
+    if (open || lines) return;
+    getActive()
+      .client.api.runLog(run.taskId, run.id)
+      .then(setLines, (err: unknown) => setError(errorMessage(err, 'What it did could not be loaded.')));
+  };
+  return (
+    <>
+      <Button label={open ? 'Hide what it did' : 'Show what it did'} pending={open && !lines && !error} onPress={toggle} style={styles.start} />
+      {open && error ? (
+        <Note tone="danger" icon="warning">
+          {error}
+        </Note>
+      ) : null}
+      {open && lines ? (
+        <View style={[styles.steps, { borderLeftColor: c.border }]}>
+          <Steps run={run} lines={lines} />
+        </View>
+      ) : null}
+    </>
+  );
+}
+
+/** The run that is working, as it happens. */
 function Working({ run }: { run: Run }) {
   const c = useColors();
   const log = useRunLog(run.taskId);
   const lines = log?.runId === run.id ? log.lines : NO_LINES;
-  // a validation run prints what the repository's own commands print: shown as it is
-  const output = run.role === 'validate';
-  const steps = useMemo(() => (output ? [] : runSteps(lines).slice(-STEPS_SHOWN)), [output, lines]);
   return (
     <View style={styles.work}>
       {lines.length > 0 ? (
@@ -105,29 +168,7 @@ function Working({ run }: { run: Run }) {
           {ROLE_LABELS[run.role]} · {run.provider} · working now
         </T>
       ) : null}
-      {output && lines.length > 0 ? (
-        <View style={[styles.output, { backgroundColor: c.surfaceRaised }]}>
-          <T variant="mono" selectable>
-            {lines.slice(-STEPS_SHOWN).join('\n')}
-          </T>
-        </View>
-      ) : null}
-      {steps.map((step, index) =>
-        step.kind === 'tool' ? (
-          <View key={index} accessible accessibilityLabel={`${toolLabel(step.name)} ${step.summary}`} style={styles.tool}>
-            <T variant="secondary" color="textMuted" weight="semibold">
-              {toolLabel(step.name)}
-            </T>
-            <T variant="mono" color="textMuted" numberOfLines={1} style={styles.fill}>
-              {step.summary}
-            </T>
-          </View>
-        ) : (
-          <T key={index} selectable>
-            {step.text}
-          </T>
-        ),
-      )}
+      <Steps run={run} lines={lines} />
       <View style={styles.working} accessible accessibilityRole="progressbar" accessibilityLabel={`${ROLE_LABELS[run.role]} is working`}>
         <ActivityIndicator size="small" color={c.textMuted} />
         <T variant="secondary" color="textMuted" numberOfLines={2} style={styles.fill}>
@@ -252,6 +293,8 @@ export default function ChatScreen() {
   // where this screen starts below the header: the keyboard padding is measured from the top of the window
   const root = useRef<ComponentRef<typeof View>>(null);
   const [top, setTop] = useState(0);
+  const list = useRef<ComponentRef<typeof ScrollView>>(null);
+  const atEnd = useRef(true);
 
   if (!task || !detail) {
     return (
@@ -263,34 +306,45 @@ export default function ChatScreen() {
   }
 
   const { thread, waiting } = splitChat(detail.messages, running?.id);
-  // newest first: the list is inverted, so it opens at the newest message and stays there
-  const newestFirst = [...thread].reverse();
+  const entries = chatEntries(thread, detail.runs, detail.runLogs);
+  // The view opens at the newest entry and follows it while the reader is at the end; it stays put while they read further up.
+  const follow = () => {
+    if (atEnd.current) list.current?.scrollToEnd({ animated: false });
+  };
   return (
     <View ref={root} style={styles.fill} onLayout={() => root.current?.measureInWindow((_x, y) => setTop(y))}>
       <Stack.Screen options={{ title: `Chat · ${taskRef(task)}` }} />
       <KeyboardAvoidingView style={styles.fill} behavior="padding" keyboardVerticalOffset={top}>
         <StatusStrip />
-        {newestFirst.length === 0 && !running ? (
+        {entries.length === 0 && !running ? (
           <View style={styles.empty}>
             <T variant="secondary" color="textMuted" style={styles.center}>
               {detail.chatClosed ?? 'Write to the agent to add details, change direction or ask for more work. It answers here.'}
             </T>
           </View>
         ) : (
-          <FlatList
-            inverted
-            data={newestFirst}
-            keyExtractor={keyOf}
-            renderItem={({ item }) => <Message message={item} reading={item.status === 'queued'} />}
+          // a plain scroll view, as the task screen has: a thread is a few dozen entries, and their steps stay closed until asked for
+          <ScrollView
+            ref={list}
+            onContentSizeChange={follow}
+            onLayout={follow}
+            onScroll={({ nativeEvent: { contentSize, contentOffset, layoutMeasurement } }) => {
+              atEnd.current = contentSize.height - contentOffset.y - layoutMeasurement.height < END_SLACK;
+            }}
+            scrollEventThrottle={64}
             keyboardDismissMode="interactive"
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={styles.thread}
-            ListHeaderComponent={running ? <Working run={running} /> : undefined}
-          />
+          >
+            {entries.map((entry) => (
+              <Entry key={entry.key} entry={entry} />
+            ))}
+            {running ? <Working run={running} /> : null}
+          </ScrollView>
         )}
         <SafeAreaView edges={['bottom', 'left', 'right']} style={{ backgroundColor: c.bg }}>
           {detail.chatClosed ? (
-            newestFirst.length > 0 || running ? (
+            entries.length > 0 || running ? (
               <View style={[styles.controls, { borderTopColor: c.border }]}>
                 <Note quiet>{detail.chatClosed}</Note>
               </View>
@@ -315,6 +369,8 @@ const styles = StyleSheet.create({
   bubble: { paddingHorizontal: space[5], paddingVertical: space[4], borderRadius: radius.lg },
   working: { flexDirection: 'row', alignItems: 'center', gap: space[4] },
   work: { gap: space[4] },
+  steps: { gap: space[4], paddingLeft: space[5], borderLeftWidth: StyleSheet.hairlineWidth },
+  start: { alignSelf: 'flex-start' },
   tool: { flexDirection: 'row', alignItems: 'baseline', gap: space[3] },
   output: { paddingHorizontal: space[5], paddingVertical: space[4], borderRadius: radius.md },
   chip: { flexDirection: 'row', alignItems: 'center', maxWidth: '100%', borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.md, overflow: 'hidden' },

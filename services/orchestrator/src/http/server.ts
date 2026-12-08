@@ -271,6 +271,8 @@ export function createServer(core: Core, opts: ServerOptions): FastifyInstance {
           .send(createReadStream(file.path));
       });
 
+      api.get<{ Params: { id: string; runId: string } }>(decodeURIComponent(ROUTES.taskRunLog(':id', ':runId')), (req) => ({ lines: found(core.runLog(req.params.id, req.params.runId), 'Run log') }));
+
       api.post(ROUTES.serverPause, operator, (req) => core.setPaused(true, parse(PauseBody, req.body).reason?.trim() || null, actorOf(req)));
       api.post(ROUTES.serverResume, operator, (req) => core.setPaused(false, null, actorOf(req)));
 

@@ -120,4 +120,9 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE tasks ADD COLUMN finished_at TEXT;
   UPDATE tasks SET finished_at = updated_at WHERE state IN ('completed', 'cancelled', 'superseded', 'closed');
   `,
+  // What each run did, step by step (the tail of its log), kept after it ends: the chat shows it with what the agent reported.
+  `
+  CREATE TABLE run_logs (run_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, lines TEXT NOT NULL);
+  CREATE INDEX run_logs_task ON run_logs (task_id);
+  `,
 ];
