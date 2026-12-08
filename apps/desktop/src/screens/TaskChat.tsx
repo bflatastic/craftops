@@ -56,6 +56,67 @@ function FileChip({ file, blob, onRemove }: { file: ChatAttachment; blob: Blob |
   );
 }
 
+/** Files picked, pasted or dropped for a message that is not sent yet. Shared by the chat's composer and a new task. */
+export function useFiles() {
+  const [files, setFiles] = useState<readonly File[]>([]);
+  const picker = useRef<HTMLInputElement>(null);
+  const attach = (incoming: readonly File[]) => {
+    if (!incoming.length) return;
+    const next = [...files, ...incoming];
+    const problem = chatFilesProblem(next);
+    if (problem) toast.error('These files were not attached', problem);
+    else setFiles(next);
+  };
+  return {
+    files,
+    clear: () => setFiles([]),
+    remove: (file: File) => setFiles(files.filter((x) => x !== file)),
+    /** as the server takes them */
+    encoded: () => Promise.all(files.map(async (f) => ({ name: f.name, mime: f.type || 'application/octet-stream', data: await base64(f) }))),
+    open: () => picker.current?.click(),
+    /** for the text box: a pasted file is attached, pasted text is left to the box */
+    onPaste: (e: ClipboardEvent) => {
+      if (!e.clipboardData.files.length) return;
+      e.preventDefault();
+      attach([...e.clipboardData.files]);
+    },
+    /** for the box files are dropped on */
+    drop: {
+      onDrop: (e: DragEvent) => {
+        e.preventDefault();
+        attach([...e.dataTransfer.files]);
+      },
+      onDragOver: (e: DragEvent) => e.preventDefault(),
+    },
+    /** the hidden file input `open` clicks */
+    input: (
+      <input
+        ref={picker}
+        type="file"
+        multiple
+        hidden
+        onChange={(e: ChangeEvent<HTMLInputElement>) => {
+          attach([...(e.target.files ?? [])]);
+          // so picking the same file again is a change
+          e.target.value = '';
+        }}
+      />
+    ),
+  };
+}
+
+/** The files of `useFiles`, each removable. */
+export function FileTray({ files }: { files: Pick<ReturnType<typeof useFiles>, 'files' | 'remove'> }) {
+  if (!files.files.length) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {files.files.map((f, i) => (
+        <FileChip key={`${f.name}:${f.lastModified}:${i}`} file={{ name: f.name, mime: f.type, size: f.size }} blob={f} onRemove={() => files.remove(f)} />
+      ))}
+    </div>
+  );
+}
+
 /** A picture of a sent message, fetched from the server. Other files show their name only: the sender has them. */
 function SentImage({ message, index }: { message: ChatMessage; index: number }) {
   const query = useQuery((api) => api.attachment(message.taskId, message.id, index), [message.taskId, message.id, index]);
@@ -191,26 +252,15 @@ function Composer({ task, working, disabledReason }: { task: Task; working: bool
   const { api } = useSession().client;
   const action = useAction();
   const [text, setText] = useState('');
-  const [files, setFiles] = useState<readonly File[]>([]);
-  const picker = useRef<HTMLInputElement>(null);
-  const empty = !text.trim() && !files.length;
-
-  const attach = (incoming: readonly File[]) => {
-    if (!incoming.length) return;
-    const next = [...files, ...incoming];
-    const problem = chatFilesProblem(next);
-    if (problem) toast.error('These files were not attached', problem);
-    else setFiles(next);
-  };
+  const files = useFiles();
+  const empty = !text.trim() && !files.files.length;
 
   const send = async (now: boolean) => {
     if (empty || action.pending || disabledReason) return;
-    const sent = await action.run(now ? 'now' : 'send', async () =>
-      accepted(await api.sendMessage(task.id, { text: text.trim(), now, attachments: await Promise.all(files.map(async (f) => ({ name: f.name, mime: f.type || 'application/octet-stream', data: await base64(f) }))) })),
-    );
+    const sent = await action.run(now ? 'now' : 'send', async () => accepted(await api.sendMessage(task.id, { text: text.trim(), now, attachments: await files.encoded() })));
     if (!sent) return;
     setText('');
-    setFiles([]);
+    files.clear();
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -218,31 +268,11 @@ function Composer({ task, working, disabledReason }: { task: Task; working: bool
     e.preventDefault();
     void send(working && (e.ctrlKey || e.metaKey));
   };
-  const pick = (e: ChangeEvent<HTMLInputElement>) => {
-    attach([...(e.target.files ?? [])]);
-    // so picking the same file again is a change
-    e.target.value = '';
-  };
-  const onPaste = (e: ClipboardEvent) => {
-    if (!e.clipboardData.files.length) return;
-    e.preventDefault();
-    attach([...e.clipboardData.files]);
-  };
-  const onDrop = (e: DragEvent) => {
-    e.preventDefault();
-    attach([...e.dataTransfer.files]);
-  };
 
   return (
     <div className="shrink-0 px-4 pb-3">
-      <div onDrop={onDrop} onDragOver={(e) => e.preventDefault()} className="flex flex-col gap-2 rounded-lg border border-faint bg-raised p-2 focus-within:border-muted">
-        {!!files.length && (
-          <div className="flex flex-wrap gap-1.5">
-            {files.map((f, i) => (
-              <FileChip key={`${f.name}:${f.lastModified}:${i}`} file={{ name: f.name, mime: f.type, size: f.size }} blob={f} onRemove={() => setFiles(files.filter((x) => x !== f))} />
-            ))}
-          </div>
-        )}
+      <div {...files.drop} className="flex flex-col gap-2 rounded-lg border border-faint bg-raised p-2 focus-within:border-muted">
+        <FileTray files={files} />
         <textarea
           aria-label="Message to the agent"
           placeholder={working ? 'Write to the agent — it reads this when its turn ends' : 'Write to the agent'}
@@ -250,13 +280,13 @@ function Composer({ task, working, disabledReason }: { task: Task; working: bool
           maxLength={CHAT_LIMITS.textChars}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
-          onPaste={onPaste}
+          onPaste={files.onPaste}
           rows={1}
           className="field-sizing-content max-h-48 min-h-6 resize-none bg-transparent px-1 leading-relaxed outline-none placeholder:text-muted"
         />
         <div className="flex items-center gap-1.5">
-          <input ref={picker} type="file" multiple hidden onChange={pick} />
-          <IconButton label="Attach files" onClick={() => picker.current?.click()}>
+          {files.input}
+          <IconButton label="Attach files" onClick={files.open}>
             <Paperclip size={15} aria-hidden />
           </IconButton>
           <span className="min-w-0 flex-1 truncate text-xs text-muted">Paste or drop photos and files here</span>

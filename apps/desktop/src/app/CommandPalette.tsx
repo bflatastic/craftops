@@ -1,14 +1,14 @@
 import { Dialog } from '@base-ui/react/dialog';
 import { isTerminal, taskRef, type Task } from '@craftops/contracts';
 import { STATE_META } from '@craftops/design-tokens';
-import { Check, ExternalLink, Keyboard, type LucideIcon, Pause, Play, RotateCcw, SunMoon, X } from 'lucide-react';
+import { Check, ExternalLink, Keyboard, type LucideIcon, Pause, Play, Plus, RotateCcw, SunMoon, X } from 'lucide-react';
 import { useMemo, useState, type KeyboardEvent } from 'react';
 import { fuzzyFilter } from '../lib/fuzzy';
 import { ACTION_DONE, ACTION_LABEL, isLegal, type TaskActionName } from '../lib/tasks';
 import { platform } from '../platform';
 import { cn, ConfirmDialog, FLOAT, Kbd, StateIcon, toast } from '../ui';
 import type { PauseState } from './pause';
-import { NAV, navigate, taskPath } from './router';
+import { NAV, navigate, NEW_TASK_ID, taskPath } from './router';
 import { useSession } from './session';
 import { errorMessage, sendTaskAction, useGate, useRepoMap, useRepoNames, useTasks } from './store';
 import { nextTheme, setTheme, useTheme } from './theme';
@@ -74,6 +74,7 @@ function PaletteBody({ close, pause, selectedTask, onShowShortcuts }: { close: (
       const url = selectedTask.prUrl ?? selectedTask.url;
       list.push({ id: 'task:github', label: `Open ${name} on GitHub`, hint: selectedTask.title, icon: icon(ExternalLink), run: () => platform.openExternal(url) });
     }
+    list.push({ id: 'new-task', label: 'New task', hint: 'A feature, a bug fix or an issue, in your own words', icon: icon(Plus), keys: 'n', blocked: gate, run: () => navigate(taskPath(NEW_TASK_ID)) });
     list.push({
       id: 'pause-toggle',
       label: pause.paused ? 'Resume automation' : 'Pause automation',

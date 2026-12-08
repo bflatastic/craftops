@@ -92,6 +92,7 @@ export function createStubCore(): StubCore {
       stub.sent.push({ taskId: id, author, text: input.text, now: input.now, files: input.attachments.map((file) => file.name) });
       return { taskId: id, ok: id === task.id, error: id === task.id ? null : 'Task not found' };
     },
+    createTask: async (input) => ({ taskId: input.repoId === repo.id ? 'made-1' : '', ok: input.repoId === repo.id, error: input.repoId === repo.id ? null : 'Repository not found' }),
     sendQueuedNow: (id) => ({ taskId: id, ok: true, error: null }),
     removeMessage: (id) => ({ taskId: id, ok: true, error: null }),
     runLog: () => null,

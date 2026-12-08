@@ -19,6 +19,7 @@ export default function RootLayout() {
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
           <Stack.Screen name="tasks/[id]" options={{ title: 'Task' }} />
           <Stack.Screen name="chat/[id]" options={{ title: 'Chat' }} />
+          <Stack.Screen name="new-task" options={{ title: 'New task' }} />
           <Stack.Screen name="repositories" options={{ title: 'Repositories' }} />
           <Stack.Screen name="rules" options={{ title: 'Rules' }} />
           <Stack.Screen name="accounts" options={{ title: 'Claude accounts' }} />

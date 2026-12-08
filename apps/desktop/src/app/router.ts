@@ -53,4 +53,6 @@ export const NAV: readonly NavItem[] = [
 /** `/tasks/abc` belongs to Tasks; `/` only matches itself. */
 export const navForPath = (path: string) => NAV.find((n) => (n.path === '/' ? path === '/' : path === n.path || path.startsWith(`${n.path}/`))) ?? NAV[0]!;
 
+/** In place of a task's id: the pane where a new task is written. */
+export const NEW_TASK_ID = 'new';
 export const taskPath = (id: string, search = '') => `/tasks/${encodeURIComponent(id)}${search ? `?${search}` : ''}`;

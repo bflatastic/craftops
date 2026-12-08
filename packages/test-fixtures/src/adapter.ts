@@ -33,9 +33,9 @@ export interface FakeAdapter extends AgentAdapter {
   maxActive: number;
 }
 
-/** The work item the core named in the prompt header ("Issue #12 in owner/name" / "Pull request #12 in owner/name"). */
+/** The work item the core named in the prompt header ("Issue #12 in owner/name", "Pull request #12 in owner/name", "Feature 3 in owner/name", "Bug fix 3 in owner/name"). */
 export const workItemRefOf = (req: Pick<AgentRunRequest, 'prompt'>): { number: number; repo: string } | null => {
-  const match = /^(?:Issue #|Pull request #|Feature )(\d+) in (\S+)/m.exec(req.prompt);
+  const match = /^(?:Issue #|Pull request #|Feature |Bug fix )(\d+) in (\S+)/m.exec(req.prompt);
   return match ? { number: Number(match[1]), repo: match[2]! } : null;
 };
 /** true for a feature task, whose number is its own count and not a GitHub item's */

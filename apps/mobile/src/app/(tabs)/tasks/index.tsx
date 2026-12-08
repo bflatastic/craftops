@@ -13,7 +13,7 @@ import { filterTasks, groupCounts, isGroupFilter, repoLabel, selectLive, selectP
 import { getActive, resync, useRealtime } from '@/lib/session';
 import { useColors } from '@/lib/theme';
 
-/** The default list: everything that still needs work. Finished tasks are one tap away, under Done. */
+/** The default list: work that is going on or coming up. What nobody started yet is under Backlog, finished tasks under Done. */
 const DEFAULT_GROUP: GroupFilter = 'open';
 const keyOf = (task: Task) => task.id;
 
@@ -38,8 +38,8 @@ export default function TasksScreen() {
   const repo = repos.find((r) => r.id === params.repo) ?? null;
   const repoId = repo?.id ?? null;
   const reposById = useMemo(() => new Map(repos.map((r) => [r.id, r])), [repos]);
-  const counts = useMemo(() => groupCounts(tasks, repoId), [tasks, repoId]);
-  const visible = useMemo(() => filterTasks(tasks, { group, repoId, query: deferredQuery }), [tasks, group, repoId, deferredQuery]);
+  const counts = useMemo(() => groupCounts(tasks, repoId, repos), [tasks, repoId, repos]);
+  const visible = useMemo(() => filterTasks(tasks, { group, repoId, query: deferredQuery }, repos), [tasks, group, repoId, deferredQuery, repos]);
   const repoOptions = useMemo<ChipOption<string>[]>(() => [{ id: '', label: 'All repositories' }, ...repos.map((r) => ({ id: r.id, label: repoLabel(r) }))], [repos]);
   const groupOptions = useMemo<ChipOption<GroupFilter>[]>(() => [{ id: DEFAULT_GROUP, label: 'Open', count: counts.open }, ...STATE_GROUPS.map((g) => ({ id: g.id, label: g.label, count: counts[g.id] }))], [counts]);
 
@@ -63,6 +63,7 @@ export default function TasksScreen() {
       <Stack.SearchBar ref={searchBar} placeholder="Title or number" autoCapitalize="none" hideWhenScrolling={false} onChangeText={(event) => setQuery(event.nativeEvent.text)} onCancelButtonPress={() => setQuery('')} />
       <Stack.Toolbar placement="right">
         {/* a searchable sheet, not a menu: there can be hundreds of repositories */}
+        <Stack.Toolbar.Button icon="plus" accessibilityLabel="New task" accessibilityHint="Writes a feature or a bug fix for an agent, or sends an open issue to work." onPress={() => router.push({ pathname: '/new-task', params: repoId ? { repo: repoId } : {} })} />
         <Stack.Toolbar.Button icon="line.3.horizontal.decrease.circle" accessibilityLabel={`Repository: ${repo ? repoLabel(repo) : 'all'}`} accessibilityHint="Chooses which repository's tasks are listed." onPress={() => setPickingRepo(true)} />
       </Stack.Toolbar>
       {pickingRepo ? <PickerSheet title="Repository" options={repoOptions} value={repoId ?? ''} onChange={(id) => router.setParams({ repo: id || undefined })} onClose={() => setPickingRepo(false)} /> : null}
@@ -100,7 +101,7 @@ export default function TasksScreen() {
             phase={phase}
             error={error}
             onRetry={() => getActive().client.realtime.retryNow()}
-            title={filtered ? 'No tasks match these filters.' : counts.all > 0 ? 'No open tasks. Finished work is under Done.' : 'No tasks yet. They appear when CraftOps finds issues or pull requests in an enabled repository.'}
+            title={filtered ? 'No tasks match these filters.' : counts.all > 0 ? 'No open tasks. What nobody started yet is under Backlog, finished work under Done.' : 'No tasks yet. They appear when CraftOps finds issues or pull requests in an enabled repository.'}
             actionLabel={filtered ? 'Clear filters' : undefined}
             onAction={clearFilters}
           />

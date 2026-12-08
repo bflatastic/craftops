@@ -189,6 +189,35 @@ describe('navigation', () => {
     expect(screen.queryByRole('complementary', { name: 'Task detail' })).toBeNull();
   });
 
+  it('writes a new task in the detail pane, sends it, and opens the task that was made', async () => {
+    h.dispose();
+    const going = makeTask({ id: 'q1', number: 204, title: 'Already going', state: 'implementing', startedAt: '2026-12-01T00:00:00Z' });
+    h = createHarness(makeSnapshot({ repos: [makeRepo({ autoStart: false }), makeRepo({ id: 'r2', name: 'docs-site', enabled: false })], tasks: [makeTask({ id: 'p1', number: 201, title: 'Crash on paste', state: 'discovered', startedAt: null }), going] }));
+    const sent: unknown[] = [];
+    h.routes.set('POST /tasks', (body) => (sent.push(body), { taskId: 'q1', ok: true, error: null }));
+    await h.connect();
+    h.render(<Shell />, '#/tasks');
+    // what nobody started is not in the list until asked for, and the toolbar says how much that is
+    expect(screen.getByRole('checkbox', { name: 'Show not started (1)' })).toBeTruthy();
+    expect(screen.queryByText('Crash on paste')).toBeNull();
+
+    fireEvent.keyDown(document.body, { key: 'n' });
+    const pane = within(await screen.findByRole('complementary', { name: 'New task' }));
+    // nothing to send yet, and the button says why
+    expect(pane.getByRole('button', { name: /^Create task/ }).textContent).toContain('Give the task a title');
+    fireEvent.click(pane.getByRole('button', { name: 'Bug fix' }));
+    fireEvent.change(pane.getByLabelText('Title'), { target: { value: 'Export crashes on an empty canvas' } });
+    fireEvent.change(pane.getByLabelText('Instructions'), { target: { value: ' Export with nothing on the canvas throws. ' } });
+    // Esc in a field does not throw the task away
+    fireEvent.keyDown(pane.getByLabelText('Title'), { key: 'Escape' });
+    expect(location.hash).toBe('#/tasks/new');
+    fireEvent.click(pane.getByRole('button', { name: 'Create task' }));
+    // the only enabled repository is the one it goes to
+    await waitFor(() => expect(sent).toEqual([{ repoId: 'r1', type: 'fix', title: 'Export crashes on an empty canvas', issue: null, text: 'Export with nothing on the canvas throws.', attachments: [] }]));
+    await waitFor(() => expect(location.hash).toBe('#/tasks/q1'));
+    expect(screen.queryByRole('complementary', { name: 'New task' })).toBeNull();
+  });
+
   it('navigates with a g-chord and opens the palette with the platform modifier', async () => {
     await h.connect();
     h.render(<Shell />);

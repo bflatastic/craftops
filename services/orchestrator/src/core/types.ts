@@ -9,6 +9,7 @@ import type {
   EventQuery,
   GitHubEvent,
   GitHubPort,
+  NewTaskBody,
   PolicyDocument,
   PolicyUpdate,
   PolicyValidation,
@@ -87,6 +88,8 @@ export interface Core {
    * with `now`, which stops that run. A refused message returns ok=false with the reason in plain words.
    */
   sendMessage(id: string, input: SendMessageBody, actor: Actor, author: string): Promise<ActionResult>;
+  /** Work a person asks for themselves: a feature or a fix in their own words, or an open issue sent to work. `taskId` is the task. `author` is the name of the device it comes from. */
+  createTask(input: NewTaskBody, actor: Actor, author: string): Promise<ActionResult>;
   /** Stops the run in progress so the messages that wait are read at once. */
   sendQueuedNow(id: string, actor: Actor): ActionResult;
   /** Takes back a message no agent has started to read. */

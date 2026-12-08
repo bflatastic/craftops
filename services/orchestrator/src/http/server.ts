@@ -13,6 +13,7 @@ import {
   CHAT_IMAGE,
   DeviceRole,
   EventQuery,
+  NewTask,
   PairRequest,
   PolicyIssue,
   PolicyUpdate,
@@ -237,6 +238,7 @@ export function createServer(core: Core, opts: ServerOptions): FastifyInstance {
       });
 
       api.get(ROUTES.snapshot, () => core.snapshot());
+      api.post(ROUTES.tasks, { ...operator, bodyLimit: CHAT_BODY_LIMIT }, (req) => core.createTask(parse(NewTask, req.body), actorOf(req), deviceOf(req).name));
       api.get<Id>(pattern(ROUTES.task), (req) => found(core.taskDetail(req.params.id), 'Task'));
       api.post<Id>(pattern(ROUTES.taskActions), operator, (req) => {
         const action = adminIfDelete(req, parse(TaskAction, req.body));

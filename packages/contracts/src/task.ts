@@ -100,17 +100,20 @@ export function resumeTarget(pausedFrom: TaskState | null): TaskState {
 
 /**
  * `issue` and `pr_review` come from GitHub. A `roadmap` task reads a repository's planning documents and lists what is still
- * to build; each entry becomes a `feature` task, which exists only here until its pull request opens.
+ * to build; each entry becomes a `feature` task, which exists only here until its pull request opens. A person can also
+ * write a `feature` themselves, or a `fix`: a defect described in their own words, worked on by the rules for issues.
  */
-export const TaskKind = z.enum(['issue', 'pr_review', 'feature', 'roadmap']);
+export const TaskKind = z.enum(['issue', 'pr_review', 'feature', 'fix', 'roadmap']);
 export type TaskKind = z.infer<typeof TaskKind>;
+/** Work with no item on GitHub until its pull request opens: what it is to do is kept with the task (`brief`, and its chat). */
+export const madeHere = (task: { kind?: TaskKind }): boolean => task.kind === 'feature' || task.kind === 'fix';
 /** Work that is implemented here and gets its own pull request, as opposed to looking at someone else's. */
-export const ownWork = (task: { kind: TaskKind }): boolean => task.kind === 'issue' || task.kind === 'feature';
-export const KIND_LABELS: Record<TaskKind, string> = { issue: 'Issue', pr_review: 'PR review', feature: 'Feature', roadmap: 'Roadmap' };
+export const ownWork = (task: { kind: TaskKind }): boolean => task.kind === 'issue' || madeHere(task);
+export const KIND_LABELS: Record<TaskKind, string> = { issue: 'Issue', pr_review: 'PR review', feature: 'Feature', fix: 'Bug fix', roadmap: 'Roadmap' };
 /** What a task's `url` opens on GitHub. */
-export const KIND_SOURCE: Record<TaskKind, string> = { issue: 'Issue', pr_review: 'Pull request', feature: 'Source document', roadmap: 'Repository' };
+export const KIND_SOURCE: Record<TaskKind, string> = { issue: 'Issue', pr_review: 'Pull request', feature: 'Source', fix: 'Repository', roadmap: 'Repository' };
 /** How a task is named in a line of text: GitHub's number for what comes from there, its own count for the rest. */
-export const taskRef = (task: { kind: TaskKind; number: number }): string => (task.kind === 'feature' || task.kind === 'roadmap' ? `${KIND_LABELS[task.kind]} ${task.number}` : `#${task.number}`);
+export const taskRef = (task: { kind: TaskKind; number: number }): string => (madeHere(task) || task.kind === 'roadmap' ? `${KIND_LABELS[task.kind]} ${task.number}` : `#${task.number}`);
 
 /** 0 = urgent … 3 = low. */
 export const Priority = z.number().int().min(0).max(3);
@@ -143,7 +146,7 @@ export const Task = z.object({
   /** GitHub issue or PR number this task tracks; a feature or roadmap task counts for itself within its repository */
   number: z.number().int(),
   title: z.string(),
-  /** what a feature task is to build, as the roadmap documents say it; null for everything else */
+  /** what a feature or fix task is to do, as the roadmap documents or the person who wrote it say it; null for everything else */
   brief: z.string().nullable(),
   /** the open issue a feature answers, when there is one: its pull request closes that issue; null for everything else */
   closesIssue: z.number().int().nullable(),
