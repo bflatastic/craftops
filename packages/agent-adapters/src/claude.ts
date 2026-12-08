@@ -1,8 +1,10 @@
+import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { Options, SDKAssistantMessageError, SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { HookCallback, Options, SDKAssistantMessageError, SDKMessage, SDKResultMessage, SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentAdapter, AgentRunRequest, AgentRunResult, FailureClass, ScreenPort, Usage } from '@craftops/contracts';
 import { ScreenAction, ZERO_USAGE } from '@craftops/contracts';
+import { buildEnv, buildSlot, isBuild } from './build-gate';
 import { claudeEnv } from './claude-accounts';
 import type { ClaudeAccounts } from './claude-accounts';
 import { SCREEN_PROMPT } from './screen';
@@ -64,6 +66,46 @@ function summarize(input: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
+/** how much of what the CLI wrote to stderr is kept for the reason a run failed */
+const STDERR_KEPT = 2000;
+
+/**
+ * Starts the CLI so that stopping a run ends everything the run started. Windows ends only the process it is told to:
+ * a build or test run the agent had going would carry on, with nobody left to read it. `stopped` aborts the moment the
+ * run is stopped; `spawned.signal` only after the CLI had its chance to end by itself.
+ * shortcut: a command the agent detached from its shell (`cmd &`) whose shell has ended is no longer in the tree and
+ * runs on. Upgrade to a job object if such leftovers show up again.
+ */
+const spawnWithTree =
+  (stopped: AbortSignal, onStderr: (text: string) => void) =>
+  (spawned: SpawnOptions): SpawnedProcess => {
+    const child = spawn(spawned.command, spawned.args, { cwd: spawned.cwd, env: spawned.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const endTree = () => {
+      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill());
+    };
+    for (const signal of [stopped, spawned.signal]) {
+      if (signal.aborted) endTree();
+      else signal.addEventListener('abort', endTree, { once: true });
+    }
+    child.once('exit', () => {
+      stopped.removeEventListener('abort', endTree);
+      spawned.signal.removeEventListener('abort', endTree);
+    });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', onStderr);
+    return child;
+  };
+
+/** What the CLI wrote to stderr says why it gave up (not signed in, an option it does not know): it belongs in the reason a run failed. */
+async function* withStderr<T>(source: AsyncIterable<T>, stderr: () => string): AsyncGenerator<T> {
+  try {
+    yield* source;
+  } catch (err) {
+    throw stderr() && err instanceof Error ? new Error(`${err.message} ${stderr()}`) : err;
+  }
+}
+
 export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapter {
   const cli = opts.auth === 'cli';
   // `||`: a variable that is set but empty counts as not set
@@ -74,11 +116,31 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
   const once = (req: AgentRunRequest, ctx: Parameters<AgentAdapter['run']>[1], dir: string | undefined): Promise<AgentRunResult> => {
     const key = apiKey();
     const screen = req.screen && req.cwd !== null && opts.screen?.available().ok ? opts.screen : null;
+    /**
+     * The run's build commands that are waiting or running, and the one slot they share: a run never waits for a slot
+     * it holds itself, whatever order the CLI asks about its commands in. Null once the run was stopped while waiting.
+     */
+    const building = new Set<string>();
+    let slot: Promise<(() => void) | null> | null = null;
+    const freeSlot = async () => {
+      const held = slot;
+      slot = null;
+      (await held)?.();
+    };
+    const giveBack: HookCallback = async (input) => {
+      if ('tool_use_id' in input && building.delete(input.tool_use_id) && building.size === 0) await freeSlot();
+      return {};
+    };
     return runAgent(req, ctx, key, async (run) => {
       // without a key the CLI would fall back to a personal login stored on this machine; that only happens when `cli` asks for it
       if (!cli && !key) return run.fail('auth', 'ANTHROPIC_API_KEY is not set on the server.');
 
       const tools = req.cwd === null ? [] : req.readOnly ? READ_TOOLS : WRITE_TOOLS;
+      let stderr = '';
+      // aborts when the run is stopped before it has its answer: a run that ends by itself lets the CLI close its session first
+      const cut = new AbortController();
+      let over = false;
+      run.controller.signal.addEventListener('abort', () => void (over || cut.abort()), { once: true });
       const decide = (tool: string, input: unknown): ToolDecision => {
         try {
           // the screen has rules of its own, applied to every action by the driver
@@ -118,15 +180,30 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
                 async (input) => {
                   if (input.hook_event_name !== 'PreToolUse') return {};
                   const decision = decide(input.tool_name, input.tool_input);
-                  return decision.allow ? {} : { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: decision.reason } };
+                  if (!decision.allow) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: decision.reason } };
+                  const command = (input.tool_input as { command?: unknown } | null)?.command;
+                  if (req.builds && input.tool_name === 'Bash' && typeof command === 'string' && isBuild(command, req.builds.commands)) {
+                    building.add(input.tool_use_id);
+                    // waiting here is before the command starts, so it costs the command none of its own time limit
+                    slot ??= buildSlot(req.builds.slots, run.controller.signal, ({ running, waiting }) =>
+                      run.log(`Waiting for a build slot: ${running} ${running === 1 ? 'build is' : 'builds are'} running${waiting ? `, ${waiting} ahead in the queue` : ''}.`),
+                    ).catch(() => null);
+                    await slot;
+                  }
+                  return {};
                 },
               ],
+              // the wait for a slot may take as long as the run may
+              timeout: Math.ceil(req.limits.timeoutMs / 1000),
             },
           ],
+          PostToolUse: [{ hooks: [giveBack] }],
+          PostToolUseFailure: [{ hooks: [giveBack] }],
         },
         // the allowlist carries no key of its own, so `cli` can never be billed to a key that happens to be in the server's environment
         // No background commands: the run ends with its answer, so the agent could never read what one that ends later printed.
-        env: { ...(cli ? claudeEnv(dir) : agentEnv({ ANTHROPIC_API_KEY: key })), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' },
+        env: { ...(cli ? claudeEnv(dir) : agentEnv({ ANTHROPIC_API_KEY: key })), ...buildEnv(req.builds), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' },
+        ...(process.platform === 'win32' && { spawnClaudeCodeProcess: spawnWithTree(cut.signal, (text) => void (stderr = (stderr + text).slice(-STDERR_KEPT))) }),
         // sessions are only resumed for workspace runs
         persistSession: req.cwd !== null,
       };
@@ -150,7 +227,7 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
       let final: SDKResultMessage | null = null;
       let apiError: SDKAssistantMessageError | undefined;
 
-      for await (const message of untilAborted(query({ prompt: req.prompt, options }), run.controller.signal)) {
+      for await (const message of withStderr(untilAborted(query({ prompt: req.prompt, options }), run.controller.signal), () => stderr)) {
         if ('session_id' in message && message.session_id) run.state.sessionRef = message.session_id;
         if (message.type === 'assistant') {
           apiError = message.error ?? apiError;
@@ -184,6 +261,7 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
         }
       }
 
+      over = true;
       if (!final) return run.fail('provider_error', 'Claude ended without a result.');
       if (final.subtype === 'success' && !final.is_error) return run.succeed(final.structured_output ?? final.result);
       if (final.subtype === 'error_max_structured_output_retries') return run.fail('invalid_output', 'Claude could not produce an answer matching the output schema.');
@@ -192,7 +270,12 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
       const detail = final.subtype === 'success' ? final.result : final.errors.join('; ');
       const classified = classifyFailure(detail, final.subtype === 'success' ? final.api_error_status : null);
       return run.fail((apiError && API_ERRORS[apiError]) ?? classified.failureClass, detail || final.subtype, classified.retryAfterMs);
-    }).finally(() => screen?.release(req.runId));
+    }).finally(async () => {
+      building.clear();
+      screen?.release(req.runId);
+      // the run's stop signal has aborted by now, so a slot it was still waiting for is refused, never held
+      await freeSlot();
+    });
   };
 
   return {

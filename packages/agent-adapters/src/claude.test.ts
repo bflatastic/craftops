@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, readdirSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import type { HookInput, Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentEvent, AgentRunRequest, ScreenPort } from '@craftops/contracts';
+import { buildLoad, buildSlot } from './build-gate';
 import { createClaudeAdapter } from './claude';
 import type { ClaudeAdapterOptions } from './claude';
 
@@ -437,6 +439,84 @@ describe('claude adapter', () => {
     expect(existsSync(seen.cwd)).toBe(false);
     expect(h.options()).toMatchObject({ tools: [], persistSession: false, settingSources: [] });
     expect(await h.options().canUseTool!('Read', { file_path: 'x' }, { signal: h.controller.signal, toolUseID: 't', requestId: 'r' })).toMatchObject({ behavior: 'deny' });
+  });
+
+  it('makes a build command wait for a slot, lets the run share it among its own commands, and gives it back at the end', async () => {
+    const order: string[] = [];
+    // a build of another run
+    const other = await buildSlot(1, new AbortController().signal);
+    const h = harness(async function* (options) {
+      const call = (event: 'PreToolUse' | 'PostToolUse' | 'PostToolUseFailure', id: string, command: string) =>
+        options.hooks![event]![0]!.hooks[0]!({ hook_event_name: event, tool_name: 'Bash', tool_input: { command }, tool_use_id: id, session_id: 's', transcript_path: '', cwd: CWD } as HookInput, id, { signal: new AbortController().signal });
+      const first = call('PreToolUse', 'a', 'timeout 590 cargo test -p engine').then(() => order.push('a starts'));
+      // not a build: it does not wait
+      await call('PreToolUse', 'c', 'git status');
+      order.push('git status ran');
+      other();
+      await first;
+      // the run's second build does not wait behind its first
+      await call('PreToolUse', 'b', 'cargo test --lib');
+      order.push('b starts');
+      await call('PostToolUseFailure', 'a', 'timeout 590 cargo test -p engine');
+      order.push(`${buildLoad().running} running after a ended`);
+      // the answer comes while `b` still holds the slot
+      yield result({ structured_output: {} });
+    });
+    expect(await h.run(request({ builds: { slots: 1, commands: ['cargo test'] } }))).toMatchObject({ status: 'succeeded' });
+    expect(order).toEqual(['git status ran', 'a starts', 'b starts', '1 running after a ended']);
+    expect(h.events).toContainEqual({ type: 'log', line: 'Waiting for a build slot: 1 build is running.' });
+    expect(buildLoad()).toEqual({ running: 0, waiting: 0 });
+    expect(h.options().env).toMatchObject({ CARGO_BUILD_JOBS: String(availableParallelism()) });
+    // the wait may take as long as the run may
+    expect(h.options().hooks!.PreToolUse![0]!.timeout).toBe(5);
+  });
+
+  it('a run stopped while it waits for a slot holds none', async () => {
+    const other = await buildSlot(1, new AbortController().signal);
+    const h = harness(async function* (options) {
+      void hook(options, 'Bash', { command: 'cargo test' });
+      yield assistant([{ type: 'text', text: 'running the tests' }]);
+      h.controller.abort();
+      await never;
+    });
+    expect(await h.run(request({ builds: { slots: 1, commands: ['cargo test'] } }))).toMatchObject({ status: 'cancelled' });
+    expect(buildLoad()).toEqual({ running: 1, waiting: 0 });
+    other();
+    expect(buildLoad()).toEqual({ running: 0, waiting: 0 });
+  });
+
+  it('a run without the build rule never waits', async () => {
+    const h = harness(async function* (options) {
+      await hook(options, 'Bash', { command: 'cargo test' });
+      await hook(options, 'Bash', { command: 'cargo test' });
+      yield result({ structured_output: {} });
+    });
+    expect(await h.run(request())).toMatchObject({ status: 'succeeded' });
+    expect(h.options().env).not.toHaveProperty('CARGO_BUILD_JOBS');
+  });
+
+  it.runIf(process.platform === 'win32')('on Windows, stopping a run ends every process the CLI had started', async () => {
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    // stands in for the CLI with a command running under it
+    const cli = "const c = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); console.log(c.pid); setInterval(() => {}, 1000);";
+    let started = 0;
+    const h = harness(async function* (options) {
+      const child = options.spawnClaudeCodeProcess!({ command: process.execPath, args: ['-e', cli], env: process.env, signal: new AbortController().signal });
+      started = Number(await new Promise<string>((resolve) => child.stdout.once('data', (chunk) => resolve(String(chunk)))));
+      yield assistant([{ type: 'text', text: 'running the tests' }]);
+      h.controller.abort();
+      await never;
+    });
+    expect(await h.run(request())).toMatchObject({ status: 'cancelled' });
+    expect(started).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(alive(started)).toBe(false), { timeout: 15_000, interval: 200 });
   });
 
   it('masks the provider key in log lines and tool summaries', async () => {
