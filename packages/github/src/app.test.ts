@@ -396,18 +396,21 @@ describe('reads', () => {
 });
 
 describe('publication', () => {
-  it('marks a draft ready, then squashes exactly the reviewed commit into one commit named and described as the pull request', async () => {
+  it('marks a draft ready, then squashes exactly the reviewed commit into one commit named and described as the pull request, or named by the title it is given', async () => {
     const { github, calls } = setup({
       [`GET ${R}/pulls/9`]: { body: { number: 9, draft: true, node_id: 'PR_node', title: 'Fix the rulers (#7)', body: 'Closes #7', head: { ref: 'fix-rulers', repo: { owner: { login: 'ada' } } } } },
       'POST /graphql': { body: { data: { markPullRequestReadyForReview: { clientMutationId: null } } } },
       [`PUT ${R}/pulls/9/merge`]: { body: { merged: true } },
     });
-    await github.mergePullRequest(repo, 9, SHA);
+    await github.mergePullRequest(repo, 9, SHA, null);
     const changing = calls.filter((call) => call.route === 'POST /graphql' || call.route.startsWith('PUT'));
     expect(changing.map((call) => call.route)).toEqual(['POST /graphql', `PUT ${R}/pulls/9/merge`]);
     expect(changing[0]!.body.variables).toEqual({ id: 'PR_node' });
     // always squashed, whatever else the repository allows
     expect(changing[1]!.body).toEqual({ sha: SHA, merge_method: 'squash', commit_title: 'Fix the rulers (#7) (#9)', commit_message: 'Closes #7' });
+
+    await github.mergePullRequest(repo, 9, SHA, 'fix: Ruler labels at high zoom');
+    expect(calls.at(-1)!.body).toMatchObject({ commit_title: 'fix: Ruler labels at high zoom (#9)', commit_message: 'Closes #7' });
   });
 
   it('deletes a branch only while it is at the given commit and no open pull request needs it', async () => {

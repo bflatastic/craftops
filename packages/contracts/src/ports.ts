@@ -111,10 +111,11 @@ export interface GitHubPort {
   /** Takes the bot's own pull request out of draft. Does nothing when it is not a draft. */
   markReadyForReview(repo: RepoRef, number: number): Promise<void>;
   /**
-   * Marks the pull request ready and merges it, only while its head is still `sha` (the reviewed commit). Rejects when
+   * Marks the pull request ready and squashes it into one commit, only while its head is still `sha` (the reviewed commit).
+   * The commit is named by `title`, or as the pull request is when there is none. Rejects when
    * GitHub refuses: a 4xx `status` (other than 408 and 429) is a refusal that will not go away by itself (branch rules, a conflict, a moved head, missing permission).
    */
-  mergePullRequest(repo: RepoRef, number: number, sha: string): Promise<void>;
+  mergePullRequest(repo: RepoRef, number: number, sha: string, title: string | null): Promise<void>;
   /**
    * Deletes a branch of this repository whose pull request was merged, only while it still points at `sha` (the merged
    * commit) and no open pull request builds on it or comes from it. False when it was left alone, or is gone already.
