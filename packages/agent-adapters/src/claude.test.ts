@@ -6,6 +6,7 @@ import type { AgentEvent, AgentRunRequest, ScreenPort } from '@craftops/contract
 import { buildLoad, buildSlot } from './build-gate';
 import { createClaudeAdapter } from './claude';
 import type { ClaudeAdapterOptions } from './claude';
+import { runJobs } from './run-jobs';
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -495,7 +496,7 @@ describe('claude adapter', () => {
     expect(h.options().env).not.toHaveProperty('CARGO_BUILD_JOBS');
   });
 
-  it.runIf(process.platform === 'win32')('on Windows, stopping a run ends every process the CLI had started', async () => {
+  it.runIf(process.platform === 'win32')('on Windows, stopping a run ends what the CLI started, also what Windows no longer links to it', async () => {
     const alive = (pid: number) => {
       try {
         process.kill(pid, 0);
@@ -504,20 +505,25 @@ describe('claude adapter', () => {
         return false;
       }
     };
-    // stands in for the CLI with a command running under it
-    const cli = "const c = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); console.log(c.pid); setInterval(() => {}, 1000);";
+    // the way Git Bash runs a command: the process in between ends, and the command is left without a parent
+    const between = "const c = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' }); console.log(c.pid); c.unref();";
+    // stands in for the CLI: runs the command when told to
+    const cli = `process.stdin.once('data', () => require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(between)}], { stdio: ['ignore', 'inherit', 'ignore'] })); setInterval(() => {}, 1000);`;
     let started = 0;
     const h = harness(async function* (options) {
       const child = options.spawnClaudeCodeProcess!({ command: process.execPath, args: ['-e', cli], env: process.env, signal: new AbortController().signal });
+      await runJobs.settled();
+      child.stdin.write('go');
       started = Number(await new Promise<string>((resolve) => child.stdout.once('data', (chunk) => resolve(String(chunk)))));
       yield assistant([{ type: 'text', text: 'running the tests' }]);
       h.controller.abort();
       await never;
     });
-    expect(await h.run(request())).toMatchObject({ status: 'cancelled' });
+    // the helper compiles as it starts: that takes seconds on a busy computer
+    expect(await h.run(request({ limits: { ...request().limits, timeoutMs: 50_000 } }))).toMatchObject({ status: 'cancelled' });
     expect(started).toBeGreaterThan(0);
     await vi.waitFor(() => expect(alive(started)).toBe(false), { timeout: 15_000, interval: 200 });
-  });
+  }, 60_000);
 
   it('masks the provider key in log lines and tool summaries', async () => {
     const h = harness(async function* () {
