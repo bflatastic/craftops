@@ -7,6 +7,7 @@ import { ScreenAction, ZERO_USAGE } from '@craftops/contracts';
 import { buildEnv, buildSlot, isBuild } from './build-gate';
 import { claudeEnv } from './claude-accounts';
 import type { ClaudeAccounts } from './claude-accounts';
+import { runJobs } from './run-jobs';
 import { SCREEN_PROMPT } from './screen';
 import { agentEnv, classifyFailure, cliLogin, modelOf, runAgent, untilAborted } from './shared';
 import type { AgentAuth } from './shared';
@@ -70,19 +71,20 @@ function summarize(input: unknown): string {
 const STDERR_KEPT = 2000;
 
 /**
- * Starts the CLI so that stopping a run ends everything the run started. Windows ends only the process it is told to:
- * a build or test run the agent had going would carry on, with nobody left to read it. `stopped` aborts the moment the
- * run is stopped; `spawned.signal` only after the CLI had its chance to end by itself.
- * shortcut: a command the agent detached from its shell (`cmd &`) whose shell has ended is no longer in the tree and
- * runs on. Upgrade to a job object if such leftovers show up again.
+ * Starts the CLI so that a run that ends leaves nothing running. Windows ends only the process it is told to: a build
+ * or test run the agent had going would carry on, with nobody left to read it. `stopped` aborts the moment the run is
+ * stopped; `spawned.signal` only after the CLI had its chance to end by itself.
  */
 const spawnWithTree =
   (stopped: AbortSignal, onStderr: (text: string) => void) =>
   (spawned: SpawnOptions): SpawnedProcess => {
     const child = spawn(spawned.command, spawned.args, { cwd: spawned.cwd, env: spawned.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    if (child.pid !== undefined) runJobs.add(child.pid);
     const endTree = () => {
-      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill());
+      if (child.pid === undefined) return;
+      runJobs.end(child.pid);
+      // for a computer where the job helper cannot run: reaches what Windows still links to the CLI
+      if (child.exitCode === null && child.signalCode === null) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill());
     };
     for (const signal of [stopped, spawned.signal]) {
       if (signal.aborted) endTree();
@@ -91,6 +93,8 @@ const spawnWithTree =
     child.once('exit', () => {
       stopped.removeEventListener('abort', endTree);
       spawned.signal.removeEventListener('abort', endTree);
+      // what the CLI left behind when it ended by itself
+      endTree();
     });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', onStderr);
