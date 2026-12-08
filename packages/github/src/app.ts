@@ -324,14 +324,14 @@ function createPort(identity: Identity): GitHubPort {
       await undraft(gh, (await gh.rest.pulls.get({ ...at, pull_number: number })).data);
     },
 
-    async mergePullRequest(repo, number, sha) {
+    async mergePullRequest(repo, number, sha, title) {
       const { gh, at } = await on(repo);
       const { data: pr } = await gh.rest.pulls.get({ ...at, pull_number: number });
       // a draft cannot be merged
       await undraft(gh, pr);
-      // always squashed: the base branch gets one commit per pull request, named and described as the pull request is; a
-      // repository that allows no squash refuses. `sha` makes GitHub refuse when the head is no longer the reviewed commit.
-      await gh.rest.pulls.merge({ ...at, pull_number: number, sha, merge_method: 'squash', commit_title: `${pr.title} (#${number})`, commit_message: pr.body ?? '' });
+      // always squashed: the base branch gets one commit per pull request, named by `title` or else as the pull request is, and
+      // described as it is; a repository that allows no squash refuses. `sha` makes GitHub refuse when the head is no longer the reviewed commit.
+      await gh.rest.pulls.merge({ ...at, pull_number: number, sha, merge_method: 'squash', commit_title: `${title ?? pr.title} (#${number})`, commit_message: pr.body ?? '' });
     },
 
     async findOpenPrByHead(repo, headBranch) {

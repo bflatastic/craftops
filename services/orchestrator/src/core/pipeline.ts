@@ -538,9 +538,12 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       }
       // the title the agent gave the commit, without a type it repeated in front; where it gave none, the first line of its summary
       const title = output.commitTitle.replace(/^\s*(?:fix|feat|chore|docs|test|refactor)(?:\([^)]*\))?:\s*/i, '').trim().replace(/\.$/, '');
-      subject = renderTemplate(templateFor(task, policy.publishing.commitFormat), { type: output.commitType, summary: commitSubject(title || output.summary), issue: issueOf(task) });
+      const named = { type: output.commitType, summary: commitSubject(title || output.summary), issue: issueOf(task) };
+      subject = renderTemplate(templateFor(task, policy.publishing.commitFormat), named);
       const body = commitBody(output.summary, title !== '');
       await workspace.commitAll(ws.path, body ? `${subject}\n\n${body}` : subject);
+      // the first title names the one commit the pull request becomes on the base branch (see `autoMerge`); a revision's does not replace it
+      if (!fixing && title && store.note.get('commit_title', task.id) === null) store.note.set('commit_title', task.id, renderTemplate(withoutIssue(policy.publishing.commitFormat), named));
     }
     const head = await workspace.headSha(ws.path);
     const diff = await workspace.diff(ws.path, baseSha);
@@ -1034,7 +1037,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       const { reasons } = checkPublication(theirFiles ? { ...request, changedFiles: theirFiles } : request);
       if (reasons.length) return leaveToHuman(reasons.join(' '), { gate: 'denied', reasons });
 
-      await github.mergePullRequest(repo, prNumber, head);
+      // its own pull request is named by what it changes; someone else's keeps the title its author gave it
+      await github.mergePullRequest(repo, prNumber, head, own ? store.note.get('commit_title', taskId) : null);
       store.write(() => {
         store.event({ type: 'publication.merged', repoId: repo.id, taskId, message: `Merged pull request #${prNumber}${own ? ` for ${taskRef(task)}` : ''} at ${short(head)}`, data: { prNumber, sha: head } });
         // a crash before this line is repaired by reconciliation, which sees the pull request as merged

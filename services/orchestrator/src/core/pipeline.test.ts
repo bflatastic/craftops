@@ -495,7 +495,7 @@ describe('merging by itself (publishing.autoMerge)', () => {
 
     h.github.setChecks(REPO, headSha!, [{ name: 'build' }]);
     await h.settle();
-    expect(merges(h)).toEqual([[prNumber, headSha]]);
+    expect(merges(h)).toEqual([[prNumber, headSha, null]]);
     expect(h.github.item(REPO, prNumber!)).toMatchObject({ merged: true, state: 'closed' });
     expect(h.task(number)).toMatchObject({ state: 'completed', stateReason: `Pull request #${prNumber} was merged by CraftOps` });
     expect(h.detail(number).timeline.map((e) => e.type)).toEqual(expect.arrayContaining(['publication.merged', 'publication.branch_deleted']));
@@ -503,6 +503,24 @@ describe('merging by itself (publishing.autoMerge)', () => {
     // the community pull request is ready too, and stays for a maintainer
     expect(h.task(community.number, 'pr_review').state).toBe('ready_for_merge');
     expect(h.github.item(REPO, community.number).merged).toBe(false);
+    await h.core.stop();
+  });
+
+  it('names the squashed commit by the type and first title the agent gave, not by the title of a revision', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy(AUTO_MERGE);
+    const titled = (commitTitle: string, commitType: 'feat' | 'fix') => ({ output: { commitTitle, summary: 'I did it.', plan: 'p', commitType, testsChanged: true, needsHuman: null, askReporter: null, reply: null } });
+    h.claude.script.implement = [titled('Zoom reset shortcut', 'feat'), titled('Reset the zoom of an empty canvas', 'fix')];
+    h.codex.script.review = [{ output: changes('Empty input') }, {}];
+    const number = h.issue('Add a zoom reset shortcut');
+    await h.settle();
+    const { prNumber, headSha } = h.task(number);
+    h.github.setChecks(REPO, headSha!, [{ name: 'build' }]);
+    await h.settle();
+
+    expect(h.workspace.commitMessages.map((c) => c.message.split('\n')[0])).toEqual([`feat: Zoom reset shortcut (#${number})`, `fix: Reset the zoom of an empty canvas (#${number})`]);
+    expect(merges(h)).toEqual([[prNumber, headSha, 'feat: Zoom reset shortcut']]);
     await h.core.stop();
   });
 
@@ -550,7 +568,7 @@ describe('merging by itself (publishing.autoMerge)', () => {
     expect(merges(h)).toEqual([]);
     h.policy(AUTO_MERGE);
     await h.settle();
-    expect(merges(h)).toEqual([[prNumber, headSha]]);
+    expect(merges(h)).toEqual([[prNumber, headSha, null]]);
     expect(h.task(number).state).toBe('completed');
     // nothing to skip for a task that does not wait for CI
     expect(h.core.taskAction(id, { action: 'skip_ci' }, USER)).toMatchObject({ ok: false, error: 'Only a task that waits for CI can skip it' });
@@ -586,7 +604,7 @@ describe('merging a reviewed pull request by itself (publishing.autoMergeReviewe
     await h.settle();
     await h.round();
 
-    expect(merges(h)).toEqual([[fix.number, fix.pr!.headSha]]);
+    expect(merges(h)).toEqual([[fix.number, fix.pr!.headSha, null]]);
     expect(h.github.item(REPO, fix.number)).toMatchObject({ merged: true, state: 'closed' });
     expect(h.task(fix.number, 'pr_review')).toMatchObject({ state: 'completed', stateReason: `Pull request #${fix.number} was merged by CraftOps` });
     expect(h.detail(fix.number, 'pr_review').timeline.map((e) => e.type)).toContain('publication.merged');
@@ -650,7 +668,7 @@ describe('merging a reviewed pull request by itself (publishing.autoMergeReviewe
 
     h.core.setPaused(false, null, USER);
     await h.settle();
-    expect(merges(h)).toEqual([[fix.number, fix.pr!.headSha]]);
+    expect(merges(h)).toEqual([[fix.number, fix.pr!.headSha, null]]);
     await h.core.stop();
   });
 });
