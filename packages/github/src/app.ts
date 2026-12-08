@@ -329,10 +329,9 @@ function createPort(identity: Identity): GitHubPort {
       const { data: pr } = await gh.rest.pulls.get({ ...at, pull_number: number });
       // a draft cannot be merged
       await undraft(gh, pr);
-      // always a merge commit under GitHub's usual title, so the pull request's commits stay in the history; a repository
-      // that allows none refuses. `sha` makes GitHub refuse when the head is no longer the reviewed commit.
-      const from = pr.head.repo?.owner.login ?? pr.head.user?.login;
-      await gh.rest.pulls.merge({ ...at, pull_number: number, sha, merge_method: 'merge', ...(from && { commit_title: `Merge pull request #${number} from ${from}/${pr.head.ref}` }) });
+      // always squashed: the base branch gets one commit per pull request, named and described as the pull request is; a
+      // repository that allows no squash refuses. `sha` makes GitHub refuse when the head is no longer the reviewed commit.
+      await gh.rest.pulls.merge({ ...at, pull_number: number, sha, merge_method: 'squash', commit_title: `${pr.title} (#${number})`, commit_message: pr.body ?? '' });
     },
 
     async findOpenPrByHead(repo, headBranch) {

@@ -6,7 +6,7 @@ import { RunFailure, errorText } from './engine';
 import type { Ctx, StageContext } from './engine';
 import { attachmentDir, attachmentPath } from './chat';
 import { randomUUID } from 'node:crypto';
-import { MAX_FEATURES, SYSTEM_PROMPT, commitSubject, implementPrompt, mustFix, planPrompt, publishable, questionComment, reviewComment, reviewPrompt, thankable, triagePrompt, validationSummary, withoutIssue } from './prompts';
+import { MAX_FEATURES, SYSTEM_PROMPT, commitBody, commitSubject,implementPrompt, mustFix, planPrompt, publishable, questionComment, reviewComment, reviewPrompt, thankable, triagePrompt, validationSummary, withoutIssue } from './prompts';
 import type { FixCommit, OperatorMessage, PullRequestContext } from './prompts';
 import type { EventInput, TaskPatch, TransitionInput } from './store';
 
@@ -532,7 +532,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         return;
       }
       subject = renderTemplate(templateFor(task, policy.publishing.commitFormat), { type: output.commitType, summary: commitSubject(output.summary), issue: issueOf(task) });
-      await workspace.commitAll(ws.path, subject);
+      const body = commitBody(output.summary);
+      await workspace.commitAll(ws.path, body ? `${subject}\n\n${body}` : subject);
     }
     const head = await workspace.headSha(ws.path);
     const diff = await workspace.diff(ws.path, baseSha);

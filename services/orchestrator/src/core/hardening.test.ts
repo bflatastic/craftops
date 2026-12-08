@@ -142,7 +142,7 @@ describe('model-written text before it is stored or published (M3)', () => {
     const pr = h.github.item(REPO, task.prNumber!);
     const stored = JSON.stringify([task, h.detail(number).timeline, pr, h.workspace.commitMessages]);
     for (const secret of ['ghp_', 'sk-ant-', key]) expect(stored).not.toContain(secret);
-    expect(h.workspace.commitMessages.map((c) => c.message)).toEqual([`feat: amend #999 with [REDACTED] (#${number})`]);
+    expect(h.workspace.commitMessages.map((c) => c.message)).toEqual([`feat: amend #999 with [REDACTED] (#${number})\n\nsecond line`]);
     // only the task's own issue is closed by the pull request
     expect(pr.pr!.linkedIssues).toEqual([number]);
     expect(pr.body).toContain(`Closes #${number}`);
