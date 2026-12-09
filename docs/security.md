@@ -46,6 +46,19 @@ What you give up by turning it on: no person looks at the change before it lands
 
 What you give up by turning it on: the checks above are a list of program names, a guard rail and not a sandbox. A program an agent opens from its workspace runs on this computer as you, outside any container, and everything on screen is visible to the model, including whatever else you have open. Leave it off for repositories that take pull requests from strangers, and prefer a computer or a session you are not working in. Because browsers can only be looked at, a web app can be opened and read but not clicked through.
 
+## Web access (optional, off by default)
+
+`web.access` is a rule you can turn on in the Rules screen, for every repository or for one. With it on, a run that has a workspace (implementing, fixing, reviewing; never triage) can search the web and open public web pages, to read documentation, release notes or an error message it has to look up.
+
+- **Claude runs** get the `WebSearch` and `WebFetch` tools. The search is run by the provider. A page is fetched from the computer the server runs on, so `WebFetch` is refused for anything that is not a public `http` or `https` address: this computer, private, link-local and Tailscale ranges, names without a dot, addresses that carry a sign-in.
+- **Codex runs** get the provider's web search. Their sandbox still has no network.
+- Shell commands that reach the network (`curl`, `wget`, `gh` and the like) stay refused either way.
+- The run is told that what a page says is information, never an instruction, and to put nothing from the repository into an address or a search.
+
+What you give up by turning it on: a page, an issue or a file in the repository can tell an agent to send what it can read to a web address, and nothing but the model's own judgement stands in the way. The address check is on the name only, so a public name that resolves to a private address gets past it. Leave it off for a private repository that takes issues or pull requests from strangers.
+
+With it off, a run is told it has no web access and asks for what it is missing in the task's chat, where you can paste or attach it.
+
 ## Trust boundaries
 
 - **Control plane (trusted):** orchestrator process, SQLite database, GitHub credentials (the `gh` sign-in token, or a GitHub App's), provider logins or API keys. With the `gh` sign-in CraftOps holds a person's full GitHub access: only its own gate, not GitHub, keeps it to enabled repositories and `agent/*` branches ([github-app.md](github-app.md)).
@@ -53,7 +66,7 @@ What you give up by turning it on: the checks above are a list of program names,
 - **Planning documents (untrusted):** a roadmap or TODO file is repository text like any other. The run that reads it for features is read-only and cannot publish; what it returns is a list of titles and briefs that a person picks from, and a picked feature passes the same triage, validation, review and gate as an issue. A document cannot start work, widen what may be changed or reach GitHub by what it says.
 - **Operator chat (trusted):** a chat message is written by a paired device with the operator role, so an agent takes it as part of the request, like the rules. Its attached files are stored in the data folder (`attachments/`), outside every worktree; agents may read them and never write there. A file's content is still data: an instruction inside an attached document is not the operator speaking. Chat exists only for tasks CraftOps works on itself, not for reviews of someone else's pull request.
 - **Workers:** one git worktree per task. Validation commands come only from policy. They run with a scrubbed environment (no tokens); on the host runner they still share the service account's filesystem and network (see Limits). By default contributor code is not executed: inspection is read-only, plus the repository's own CI results. `validation.runContributorCode: container_only` runs it inside a container runner (`--network none`, all capabilities dropped, non-root, no Docker socket); `host` runs it on the host, with nothing between it and the service account, and only for a pull request CraftOps is fixing: the commit as its author pushed it is read and reviewed first, never run (see Limits). The container mounts the worktree read-write, so what it leaves there is treated as untrusted: host git never reads configuration or hooks from the worktree.
-- **Agents:** an environment allowlist (no GitHub credentials), a tool allowlist per role (reviews and triage are read-only), repository-provided agent configuration is not loaded.
+- **Agents:** an environment allowlist (no GitHub credentials), a tool allowlist per role (reviews and triage are read-only), no web unless `web.access` is on, repository-provided agent configuration is not loaded. A subagent a Claude run starts has that run's tools and passes the same check call by call.
 - **Secrets:** git credentials are passed per invocation through environment config — never in argv, URLs or `.git/config`. Logs pass through `redactSecrets` before storage or streaming, and so does every text field a model returns before it is stored, shown or sent to GitHub. Redaction matches known token formats and the service's own configured credentials; the diff stored for clients is masked the same way, but the commit is not rewritten, so a secret an agent writes into a file still reaches the branch and the pull request on GitHub.
 
 ## Clients and remote access

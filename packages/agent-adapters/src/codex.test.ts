@@ -96,7 +96,7 @@ describe('codex adapter', () => {
       webSearchMode: 'disabled',
       approvalPolicy: 'never',
     });
-    expect(h.seen.codex).toMatchObject({ apiKey: KEY, config: { developer_instructions: 'You are the reviewer.', project_doc_max_bytes: 0 } });
+    expect(h.seen.codex).toMatchObject({ apiKey: KEY, config: { developer_instructions: expect.stringMatching(/^You are the reviewer\.\n\nThis run has no web access/), project_doc_max_bytes: 0 } });
     expect(h.seen.resumed).toBeUndefined();
   });
 
@@ -106,11 +106,14 @@ describe('codex adapter', () => {
       yield answer('{"verdict":"ok"}');
       yield completed;
     });
-    const res = await h.run(request({ role: 'implement', readOnly: false, model: 'gpt-test-model', reasoningEffort: undefined, resumeSession: 'thread-0' }));
+    const res = await h.run(request({ role: 'implement', readOnly: false, model: 'gpt-test-model', reasoningEffort: undefined, resumeSession: 'thread-0', web: true }));
 
     expect(res).toMatchObject({ status: 'succeeded', sessionRef: 'thread-0', usage: { inputTokens: 600_000, cacheReadTokens: 400_000, estimated: true } });
     expect(h.seen.resumed).toBe('thread-0');
     expect(h.seen.thread).toMatchObject({ model: 'gpt-test-model', modelReasoningEffort: undefined, sandboxMode: 'workspace-write', networkAccessEnabled: false, approvalPolicy: 'never' });
+    // the rules let it search the web: the provider searches, the sandbox still has no network
+    expect(h.seen.thread).toMatchObject({ webSearchMode: 'live', networkAccessEnabled: false });
+    expect(h.seen.codex!.config).toMatchObject({ developer_instructions: expect.stringContaining('You can search the web') });
     expect(h.events[0]).toEqual({ type: 'tool', name: 'apply_patch', summary: 'update src/a.ts, add src/b.ts' });
   });
 
@@ -332,9 +335,10 @@ describe('codex adapter', () => {
       yield answer('{"eligible":true}');
       yield completed;
     });
-    expect((await h.run(request({ role: 'triage', cwd: null }))).status).toBe('succeeded');
+    expect((await h.run(request({ role: 'triage', cwd: null, web: true }))).status).toBe('succeeded');
     expect(dir.entries).toEqual([]);
     expect(existsSync(dir.path)).toBe(false);
-    expect(h.seen.thread).toMatchObject({ sandboxMode: 'read-only', skipGitRepoCheck: true, networkAccessEnabled: false });
+    expect(h.seen.thread).toMatchObject({ sandboxMode: 'read-only', skipGitRepoCheck: true, networkAccessEnabled: false, webSearchMode: 'disabled' });
+    expect(h.seen.codex!.config).toMatchObject({ developer_instructions: 'You are the reviewer.' });
   });
 });

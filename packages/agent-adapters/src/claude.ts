@@ -9,9 +9,9 @@ import { claudeEnv } from './claude-accounts';
 import type { ClaudeAccounts } from './claude-accounts';
 import { runJobs } from './run-jobs';
 import { SCREEN_PROMPT } from './screen';
-import { agentEnv, classifyFailure, cliLogin, modelOf, runAgent, untilAborted } from './shared';
+import { agentEnv, classifyFailure, cliLogin, modelOf, runAgent, untilAborted, webPrompt } from './shared';
 import type { AgentAuth } from './shared';
-import { checkToolUse } from './tool-policy';
+import { checkToolUse, TASK_LIST_TOOLS } from './tool-policy';
 import type { ToolDecision } from './tool-policy';
 
 /** The part of the Claude Agent SDK's `query` the adapter uses; injectable so tests need no network or credentials. */
@@ -29,8 +29,10 @@ export interface ClaudeAdapterOptions {
   accounts?: Pick<ClaudeAccounts, 'pick' | 'out'>;
 }
 
-const READ_TOOLS = ['Read', 'Grep', 'Glob'];
-const WRITE_TOOLS = [...READ_TOOLS, 'Edit', 'Write', 'Bash'];
+// a subagent (Agent) has the tools of the run that started it, checked call by call like its own; it is also how a page is opened (the web-fetch subagent)
+const READ_TOOLS = ['Read', 'Grep', 'Glob', ...TASK_LIST_TOOLS, 'Agent'];
+const WRITE_TOOLS = [...READ_TOOLS, 'Edit', 'Write', 'NotebookEdit', 'Bash'];
+const WEB_TOOLS = ['WebSearch', 'WebFetch'];
 const SCREEN_TOOL = 'mcp__screen__';
 
 const API_ERRORS: Partial<Record<SDKAssistantMessageError, FailureClass>> = {
@@ -63,7 +65,7 @@ function summarize(input: unknown): string {
   const fields = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
   // never `content`, `old_string` or `new_string`: summaries must not carry file contents
   // of the screen tools only what is opened and which keys: never typed text
-  const value = fields.command ?? fields.file_path ?? fields.pattern ?? fields.path ?? fields.target ?? fields.keys;
+  const value = fields.command ?? fields.file_path ?? fields.notebook_path ?? fields.pattern ?? fields.path ?? fields.target ?? fields.keys ?? fields.url ?? fields.query ?? fields.subject ?? fields.description;
   return typeof value === 'string' ? value : '';
 }
 
@@ -139,7 +141,7 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
       // without a key the CLI would fall back to a personal login stored on this machine; that only happens when `cli` asks for it
       if (!cli && !key) return run.fail('auth', 'ANTHROPIC_API_KEY is not set on the server.');
 
-      const tools = req.cwd === null ? [] : req.readOnly ? READ_TOOLS : WRITE_TOOLS;
+      const tools = req.cwd === null ? [] : [...(req.readOnly ? READ_TOOLS : WRITE_TOOLS), ...(req.web ? WEB_TOOLS : [])];
       let stderr = '';
       // aborts when the run is stopped before it has its answer: a run that ends by itself lets the CLI close its session first
       const cut = new AbortController();
@@ -164,7 +166,7 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
         effort: req.reasoningEffort,
         maxTurns: req.limits.maxTurns,
         maxBudgetUsd: req.limits.maxCostUsd,
-        systemPrompt: screen ? `${req.system}\n\n${SCREEN_PROMPT}` : req.system,
+        systemPrompt: [req.system, screen && SCREEN_PROMPT, req.cwd !== null && webPrompt(req.web)].filter(Boolean).join('\n\n'),
         resume: req.resumeSession ?? undefined,
         outputFormat: { type: 'json_schema', schema: req.outputSchema },
         // nothing from the untrusted checkout or the operator's own Claude setup: no settings files, CLAUDE.md, hooks, plugins or MCP servers

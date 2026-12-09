@@ -96,12 +96,12 @@ describe('claude adapter', () => {
       effort: 'high',
       maxTurns: 12,
       maxBudgetUsd: 2,
-      systemPrompt: 'You are the implementer.',
+      systemPrompt: expect.stringMatching(/^You are the implementer\.\n\nThis run has no web access/),
       resume: undefined,
       outputFormat: { type: 'json_schema', schema: request().outputSchema },
       settingSources: [],
       strictMcpConfig: true,
-      tools: ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash'],
+      tools: ['Read', 'Grep', 'Glob', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'Agent', 'Edit', 'Write', 'NotebookEdit', 'Bash'],
       permissionMode: 'default',
       persistSession: true,
     });
@@ -361,7 +361,7 @@ describe('claude adapter', () => {
     });
     await h.run(request({ role: 'review', readOnly: true }));
     const options = h.options();
-    expect(options.tools).toEqual(['Read', 'Grep', 'Glob']);
+    expect(options.tools).toEqual(['Read', 'Grep', 'Glob', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'Agent']);
 
 
     expect(await ask(options, 'Read', { file_path: 'src/a.ts' })).toEqual({ behavior: 'allow', updatedInput: { file_path: 'src/a.ts' } });
@@ -422,8 +422,37 @@ describe('claude adapter', () => {
       const plain = harness(script, { apiKey: KEY, screen: port });
       await plain.run(req);
       expect(plain.options().mcpServers).toBeUndefined();
-      expect(plain.options().systemPrompt).toBe('You are the implementer.');
+      expect(plain.options().systemPrompt).not.toContain('You can see and use the screen');
       expect(await hook(plain.options(), 'mcp__screen__click', { x: 1, y: 2 })).toEqual(DENIED);
+    }
+  });
+
+  it('lets a run search the web and open public pages only where the rules say so, and tells it which it is', async () => {
+    const script = async function* () {
+      yield result({ structured_output: {} });
+    };
+    const search = ['WebSearch', { query: 'release notes' }] as const;
+    const page = ['WebFetch', { url: 'https://example.com/releases', prompt: 'What is new?' }] as const;
+
+    const on = harness(script);
+    await on.run(request({ role: 'review', readOnly: true, web: true }));
+    expect(on.options().tools).toEqual(['Read', 'Grep', 'Glob', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'Agent', 'WebSearch', 'WebFetch']);
+    expect(on.options().systemPrompt).toMatch(/^You are the implementer\.\n\nYou can search the web/);
+    for (const [tool, input] of [search, page]) expect(await hook(on.options(), tool, input), tool).toEqual({});
+    expect(await ask(on.options(), ...page)).toMatchObject({ behavior: 'allow' });
+    // this computer is not the web
+    expect(await hook(on.options(), 'WebFetch', { url: 'http://localhost:7420/api/v1/health' })).toEqual(DENIED);
+    // a subagent works here, with the same checks: no copy of the workspace of its own
+    expect(await hook(on.options(), 'Agent', { description: 'Look', prompt: 'Where is it?' })).toEqual({});
+    expect(await hook(on.options(), 'Agent', { description: 'Look', prompt: 'Where is it?', isolation: 'worktree' })).toEqual(DENIED);
+
+    // the rules did not ask for it, or the run has no workspace
+    for (const req of [request(), request({ web: true, cwd: null })]) {
+      const off = harness(script);
+      await off.run(req);
+      expect(off.options().tools).not.toContain('WebSearch');
+      expect(off.options().systemPrompt).not.toContain('You can search the web');
+      for (const [tool, input] of [search, page]) expect(await hook(off.options(), tool, input), tool).toEqual(DENIED);
     }
   });
 
