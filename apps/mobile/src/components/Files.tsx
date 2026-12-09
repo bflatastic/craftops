@@ -3,7 +3,7 @@ import { layout, radius, space } from '@craftops/design-tokens';
 import { File } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { useState } from 'react';
-import { Alert, Image, StyleSheet, View, type ImageSourcePropType } from 'react-native';
+import { Alert, Image, Modal, Pressable, StyleSheet, View, type ImageSourcePropType } from 'react-native';
 
 import { Icon } from './Icon';
 import { IconButton, T } from './ui';
@@ -40,6 +40,24 @@ export function FileChip({ file, source, onRemove }: { file: ChatAttachment; sou
       </View>
       {onRemove ? <IconButton icon="close" label={`Remove ${file.name}`} onPress={onRemove} /> : null}
     </View>
+  );
+}
+
+/** A picture of a sent message: large enough to make out in the thread, whole over the screen on a tap. */
+export function Picture({ file, source }: { file: ChatAttachment; source: ImageSourcePropType }) {
+  const c = useColors();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Pressable accessibilityRole="imagebutton" accessibilityLabel={`${file.name}, ${formatBytes(file.size)}`} accessibilityHint="Shows the whole picture." onPress={() => setOpen(true)}>
+        <Image source={source} resizeMode="cover" accessibilityIgnoresInvertColors style={[styles.picture, { backgroundColor: c.surfaceRaised }]} />
+      </Pressable>
+      <Modal visible={open} transparent animationType="fade" statusBarTranslucent onRequestClose={() => setOpen(false)}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Close the picture" onPress={() => setOpen(false)} style={styles.viewer}>
+          <Image source={source} resizeMode="contain" accessibilityIgnoresInvertColors style={styles.whole} />
+        </Pressable>
+      </Modal>
+    </>
   );
 }
 
@@ -91,4 +109,8 @@ const styles = StyleSheet.create({
   chipBody: { flexDirection: 'row', alignItems: 'center', gap: space[3], flexShrink: 1, minHeight: layout.touchTarget, paddingHorizontal: space[4] },
   thumb: { width: 96, height: 72, marginHorizontal: -space[4] },
   files: { flexDirection: 'row', flexWrap: 'wrap', gap: space[3] },
+  picture: { width: 160, height: 160, borderRadius: radius.lg },
+  // a picture is looked at on black, in either theme
+  viewer: { flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.92)' },
+  whole: { width: '100%', height: '100%' },
 });

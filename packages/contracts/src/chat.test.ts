@@ -1,9 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { CHAT_LIMITS, chatEntries, chatFilesProblem, runSteps, splitChat, toolLabel, toolLogLine, type ChatMessage, type Run } from './task';
+import { CHAT_LIMITS, chatEntries, chatFilesProblem, choiceAnswer, openChoices, runSteps, splitChat, toolLabel, toolLogLine, type ChatMessage, type Run } from './task';
 
-const message = (id: string, over: Partial<ChatMessage> = {}): ChatMessage => ({ id, taskId: 't1', role: 'user', agent: null, author: 'phone', text: id, attachments: [], status: 'queued', runId: null, createdAt: '2026-12-05T10:00:00.000Z', ...over });
+const message = (id: string, over: Partial<ChatMessage> = {}): ChatMessage => ({ id, taskId: 't1', role: 'user', agent: null, author: 'phone', text: id, attachments: [], choices: [], status: 'queued', runId: null, createdAt: '2026-12-05T10:00:00.000Z', ...over });
 
 describe('chat helpers', () => {
+  it('offers the courses of a question while the task waits on it and nothing was said since', () => {
+    const choices = [{ label: 'Embed the font (Recommended)', description: 'Shows in every build.' }, { label: 'Use craft-fonts', description: 'Needs a change there first.' }];
+    const asked = [message('first'), message('question', { role: 'agent', status: 'delivered', choices })];
+    expect(openChoices({ state: 'blocked' }, asked)).toEqual(choices);
+    // answered, or started again some other way: there is nothing left to pick
+    expect(openChoices({ state: 'blocked' }, [...asked, message('my answer')])).toEqual([]);
+    expect(openChoices({ state: 'implementing' }, asked)).toEqual([]);
+    expect(openChoices({ state: 'blocked' }, [])).toEqual([]);
+    // the answer is the course as the agent named it, without its mark
+    expect(choices.map(choiceAnswer)).toEqual(['Embed the font', 'Use craft-fonts']);
+  });
+
   it('keeps in the thread what was answered or is being read, and lists the rest as waiting', () => {
     const messages = [message('answered', { status: 'delivered', runId: 'old' }), message('reply', { role: 'agent', status: 'delivered' }), message('being read', { runId: 'run1' }), message('left by a stopped run', { runId: 'old' }), message('new')];
     const ids = ({ thread, waiting }: ReturnType<typeof splitChat>) => [thread.map((m) => m.id), waiting.map((m) => m.id)];

@@ -437,6 +437,10 @@ export const CHAT_LIMITS = { textChars: 20_000, files: 10, bytes: 25 * 1024 * 10
 export const ChatAttachment = z.object({ name: z.string(), mime: z.string(), size: z.number().int() });
 export type ChatAttachment = z.infer<typeof ChatAttachment>;
 
+/** One course an agent offers with a question it puts to the operator: `label` names it in a few words, `description` says what it leads to. */
+export const ChatChoice = z.object({ label: z.string(), description: z.string() });
+export type ChatChoice = z.infer<typeof ChatChoice>;
+
 /**
  * One entry of a task's chat. A `user` message stays `queued` until an implement run has answered it; `runId` is the
  * run that took it (still `queued` while that run works). An `agent` message is what an agent reported when its run ended.
@@ -451,11 +455,18 @@ export const ChatMessage = z.object({
   author: z.string(),
   text: z.string(),
   attachments: z.array(ChatAttachment),
+  /** the courses an agent's question offers to choose from; empty on every other message, and from a server older than this */
+  choices: z.array(ChatChoice).default([]),
   status: z.enum(['queued', 'delivered']),
   runId: z.string().nullable(),
   createdAt: z.string(),
 });
 export type ChatMessage = z.infer<typeof ChatMessage>;
+
+/** The choice a task waits on now: the courses of the question its agent stopped with. None once anything was said after it, or the task moved on. */
+export const openChoices = (task: Pick<Task, 'state'>, messages: readonly ChatMessage[]): ChatChoice[] => (task.state === 'blocked' ? (messages.at(-1)?.choices ?? []) : []);
+/** What picking a course says back to the agent: its label, without the mark of the one the agent recommends. */
+export const choiceAnswer = (choice: ChatChoice): string => choice.label.replace(/\s*\(recommended\)\s*$/i, '');
 
 /** The picture types a client shows inline; every other file is shown by name and downloaded as plain bytes. */
 export const CHAT_IMAGE = /^image\/(png|jpeg|gif|webp)$/;

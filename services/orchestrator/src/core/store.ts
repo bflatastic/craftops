@@ -59,7 +59,7 @@ const T = {
   checks: table<Check>('checks', { id: 'v', taskId: 'v', sha: 'v', name: 'v', source: 'v', required: 'bool', status: 'v', command: 'v', durationMs: 'v', outputTail: 'v', url: 'v', finishedAt: 'v' }),
   findings: table<Finding>('findings', { id: 'v', taskId: 'v', runId: 'v', sha: 'v', severity: 'v', file: 'v', line: 'v', title: 'v', rationale: 'v', suggestion: 'v', status: 'v' }),
   // seq is NULL on insert, so SQLite assigns the next one
-  messages: table<ChatMessage>('messages', { id: 'v', taskId: 'v', role: 'v', agent: 'v', author: 'v', text: 'v', attachments: 'json', status: 'v', runId: 'v', createdAt: 'v' }),
+  messages: table<ChatMessage>('messages', { id: 'v', taskId: 'v', role: 'v', agent: 'v', author: 'v', text: 'v', attachments: 'json', choices: 'json', status: 'v', runId: 'v', createdAt: 'v' }),
   events: table<Omit<ActivityEvent, 'seq'> & { seq: number | null }>('events', { seq: 'v', id: 'v', ts: 'v', type: 'v', level: 'v', repoId: 'v', taskId: 'v', runId: 'v', actor: 'json', message: 'v', data: 'json', correlationId: 'v' }, 'seq'),
 };
 
@@ -272,9 +272,9 @@ export function createStore(db: Db, now: () => number) {
     queued: (taskId: string): ChatMessage[] => select(T.messages, "WHERE task_id = ? AND status = 'queued' ORDER BY rowid", taskId),
     /** ids of the tasks that have one */
     waiting: (): string[] => (sql("SELECT DISTINCT task_id FROM messages WHERE status = 'queued'").all() as Array<{ task_id: string }>).map((row) => row.task_id),
-    add: (input: Omit<ChatMessage, 'id' | 'createdAt'> & { id?: string }): ChatMessage =>
+    add: (input: Omit<ChatMessage, 'id' | 'createdAt' | 'choices'> & { id?: string; choices?: ChatMessage['choices'] }): ChatMessage =>
       write(() => {
-        const message: ChatMessage = { id: randomUUID(), createdAt: iso(), ...input };
+        const message: ChatMessage = { id: randomUUID(), createdAt: iso(), choices: [], ...input };
         put(T.messages, message);
         touch(message.taskId);
         return message;

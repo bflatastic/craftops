@@ -1,23 +1,25 @@
 import { accepted } from '@craftops/api-client';
-import { CHAT_LIMITS, RUN_ENDED, chatEntries, runSteps, splitChat, taskRef, toolLabel, type ChatEntry, type ChatMessage, type Run, type Task } from '@craftops/contracts';
+import { CHAT_IMAGE, CHAT_LIMITS, RUN_ENDED, chatEntries, choiceAnswer, openChoices, runSteps, splitChat, taskRef, toolLabel, type ChatChoice, type ChatEntry, type ChatMessage, type Run, type Task } from '@craftops/contracts';
 import { layout, radius, space } from '@craftops/design-tokens';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { useMemo, useRef, useState, type ComponentRef } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { FileChip, FileTray, useFiles } from '@/components/Files';
+import { FileChip, FileTray, Picture, useFiles } from '@/components/Files';
+import { Markdown } from '@/components/Markdown';
 import { StatusStrip } from '@/components/StatusStrip';
 import { Button, IconButton, ListPlaceholder, Note, T } from '@/components/ui';
 import { controlBlock } from '@/lib/actions';
 import { ROLE_LABELS, formatSyncTime } from '@/lib/format';
 import { confirmed } from '@/lib/perform';
+import { repoLabel } from '@/lib/selectors';
 import { errorMessage, getActive, useRealtime, useRunLog } from '@/lib/session';
 import { useTaskDetail } from '@/lib/task-detail';
 import { type, useColors } from '@/lib/theme';
 
 /** One entry of the thread: what an agent reported with the work behind it, a run that ended without a word, or an operator's message. */
-function Entry({ entry: { message, run, at } }: { entry: ChatEntry }) {
+function Entry({ entry: { message, run, at }, repo }: { entry: ChatEntry; repo: string | undefined }) {
   const c = useColors();
   if (!message || message.role === 'agent') {
     return (
@@ -26,7 +28,7 @@ function Entry({ entry: { message, run, at } }: { entry: ChatEntry }) {
           {message ? `${message.agent ? ROLE_LABELS[message.agent] : 'Agent'} · ${message.author}` : `${ROLE_LABELS[run!.role]} · ${run!.provider} · ${RUN_ENDED[run!.status]}`} · {formatSyncTime(Date.parse(at), Date.now())}
         </T>
         {run ? <RunWork run={run} /> : null}
-        {message ? <T selectable>{message.text}</T> : null}
+        {message ? <Markdown repo={repo}>{message.text}</Markdown> : null}
       </View>
     );
   }
@@ -35,17 +37,65 @@ function Entry({ entry: { message, run, at } }: { entry: ChatEntry }) {
   const reading = message.status === 'queued';
   return (
     <View style={styles.mine}>
-      {message.attachments.map((file, index) => (
-        <FileChip key={index} file={file} source={api.attachmentSource(message.taskId, message.id, index)} />
-      ))}
+      {message.attachments.map((file, index) =>
+        CHAT_IMAGE.test(file.mime) ? <Picture key={index} file={file} source={api.attachmentSource(message.taskId, message.id, index)} /> : <FileChip key={index} file={file} />,
+      )}
       {message.text ? (
-        <View style={[styles.bubble, { backgroundColor: c.surfaceRaised }]}>
+        <View style={[styles.bubble, { backgroundColor: c.accentSubtle }]}>
           <T selectable>{message.text}</T>
         </View>
       ) : null}
       <T variant="caption" color="textMuted">
         {reading ? 'Being read · ' : ''}
         {formatSyncTime(Date.parse(at), Date.now())}
+      </T>
+    </View>
+  );
+}
+
+/** The courses an agent's question offers, under the question: one is picked and sent back as the operator's answer, which starts the task again. */
+function Choices({ task, choices, block }: { task: Task; choices: readonly ChatChoice[]; block: string | null }) {
+  const c = useColors();
+  const [picked, setPicked] = useState<ChatChoice | null>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const send = async (choice: ChatChoice) => {
+    setPending(true);
+    setError(await confirmed(async () => accepted(await getActive().client.api.sendMessage(task.id, { text: choiceAnswer(choice) }))));
+    setPending(false);
+  };
+  return (
+    <View style={[styles.choices, { borderColor: c.borderStrong }]}>
+      <View accessibilityRole="radiogroup" accessibilityLabel="Choose how to go on" style={styles.choiceList}>
+        {choices.map((choice, index) => {
+          const on = picked === choice;
+          return (
+            <Pressable
+              key={index}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: on, disabled: pending }}
+              disabled={pending}
+              onPress={() => setPicked(choice)}
+              style={[styles.choice, { borderColor: on ? c.accent : c.border, backgroundColor: on ? c.accentSubtle : 'transparent' }]}
+            >
+              <T weight="semibold">{choice.label}</T>
+              {choice.description ? (
+                <T variant="secondary" color="textMuted">
+                  {choice.description}
+                </T>
+              ) : null}
+            </Pressable>
+          );
+        })}
+      </View>
+      {error ? (
+        <Note tone="danger" icon="warning">
+          {error}
+        </Note>
+      ) : null}
+      <Button variant="primary" label="Send answer" hint="Sends the course you picked to the agent, which then goes on." pending={pending} disabled={!picked || block !== null} onPress={() => picked && void send(picked)} />
+      <T variant="caption" color="textMuted" style={styles.center}>
+        Or answer in your own words below.
       </T>
     </View>
   );
@@ -232,6 +282,7 @@ export default function ChatScreen() {
   const c = useColors();
   const { live, task, detail, loadError, load } = useTaskDetail(id);
   const running = useRealtime((s) => s.snapshot?.runs.find((run) => run.taskId === id && run.status === 'running') ?? null);
+  const repo = useRealtime((s) => s.snapshot?.repos.find((r) => r.id === task?.repoId));
   // where this screen starts below the header: the keyboard padding is measured from the top of the window
   const root = useRef<ComponentRef<typeof View>>(null);
   const [top, setTop] = useState(0);
@@ -249,6 +300,9 @@ export default function ChatScreen() {
 
   const { thread, waiting } = splitChat(detail.messages, running?.id);
   const entries = chatEntries(thread, detail.runs, detail.runLogs);
+  const block = controlBlock(getActive().session.device.role, live);
+  const choices = detail.chatClosed ? [] : openChoices(task, detail.messages);
+  const slug = repo && repoLabel(repo);
   // The view opens at the newest entry and follows it while the reader is at the end; it stays put while they read further up.
   const follow = () => {
     if (atEnd.current) list.current?.scrollToEnd({ animated: false });
@@ -279,8 +333,9 @@ export default function ChatScreen() {
             contentContainerStyle={styles.thread}
           >
             {entries.map((entry) => (
-              <Entry key={entry.key} entry={entry} />
+              <Entry key={entry.key} entry={entry} repo={slug} />
             ))}
+            {choices.length > 0 ? <Choices task={task} choices={choices} block={block} /> : null}
             {running ? <Working run={running} /> : null}
           </ScrollView>
         )}
@@ -292,7 +347,7 @@ export default function ChatScreen() {
               </View>
             ) : null
           ) : (
-            <Controls task={task} waiting={waiting} working={running !== null} block={controlBlock(getActive().session.device.role, live)} />
+            <Controls task={task} waiting={waiting} working={running !== null} block={block} />
           )}
         </SafeAreaView>
       </KeyboardAvoidingView>
@@ -306,8 +361,11 @@ const styles = StyleSheet.create({
   empty: { flex: 1, justifyContent: 'center', paddingHorizontal: space[9] },
   thread: { gap: space[6], paddingHorizontal: space[6], paddingVertical: space[6] },
   agent: { gap: space[2] },
-  mine: { alignItems: 'flex-end', gap: space[2], paddingLeft: space[10] },
-  bubble: { paddingHorizontal: space[5], paddingVertical: space[4], borderRadius: radius.lg },
+  mine: { alignSelf: 'flex-end', alignItems: 'flex-end', gap: space[2], maxWidth: '86%' },
+  bubble: { paddingHorizontal: space[6], paddingVertical: space[4], borderRadius: 20, borderCurve: 'continuous' },
+  choices: { gap: space[4], padding: space[4], borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.lg },
+  choiceList: { gap: space[3] },
+  choice: { gap: space[1], minHeight: layout.touchTarget, justifyContent: 'center', paddingHorizontal: space[5], paddingVertical: space[4], borderWidth: 1, borderRadius: radius.md },
   working: { flexDirection: 'row', alignItems: 'center', gap: space[4] },
   work: { gap: space[4] },
   steps: { gap: space[4], paddingLeft: space[5], borderLeftWidth: StyleSheet.hairlineWidth },

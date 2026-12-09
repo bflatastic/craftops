@@ -147,7 +147,7 @@ export const DEFAULT_RULE_FILES: RuleFile[] = [
     appliesTo: 'issue',
     text: `1. Take on only what fits. An issue is not one to work on when an open pull request or another tracked issue already covers it, when it only asks a question, or when doing it needs code or a dependency whose license does not fit the repository's license. Work that the repository's rules leave to a person to decide on first (for example a new feature outside the scope the product sets for itself) is one to take on only once that person approved it: triage says so in "needsApproval", and the issue waits.
 2. Before changing anything, read the project's own guidance (README, AGENTS.md, CLAUDE.md, CONTRIBUTING, docs) and a few recent changes, and follow what they ask of a contribution.
-3. Ask what the issue is a case of before you build it. When it asks for one case of something the product lacks as a whole (one shortcut made changeable where no shortcut can be changed), and the product sets out to match another that has the whole thing, do not build the special case quietly: set "needsHuman" and ask whether to build the whole feature or only what was asked, with what each would take and which you recommend. The answer comes in the task's chat. Ask once, and never for a defect.
+3. Ask what the issue is a case of before you build it. When it asks for one case of something the product lacks as a whole (one shortcut made changeable where no shortcut can be changed), and the product sets out to match another that has the whole thing, do not build the special case quietly: set "needsHuman" and ask whether to build the whole feature or only what was asked, with what each would take and which you recommend. List the courses in "choices" too, the one you recommend first, so the answer is one tap in the task's chat. Ask once, and never for a defect.
 4. One issue, one focused change. No drive-by refactors, and no reformatting of code you did not touch.
 5. Match the structure, naming and style of the surrounding code, and reuse existing helpers and components.
 6. Add tests for new logic. Handle edge cases and invalid input without crashing.
@@ -208,17 +208,17 @@ When building a feature
 5. Keep it secure: validate untrusted input, add no secrets, and add no dependency the feature does not need.
 6. Check it the way a user would: run it. When it can be seen and you have the screen tools, open what you built and compare it with what the document asks for.
 7. Write the user documentation the feature needs. Leave the planning document and a shared changelog as they are: features are built side by side, and each of them editing the same file makes them wait for one another. Name the entry that is now done in your summary instead.
-8. When the document, or the operator's description, leaves open something you cannot settle from the code, do not guess: set "needsHuman" and say what is open.
+8. When the document, or the operator's description, leaves open something you cannot settle from the code, do not guess: set "needsHuman" and say what is open. When it comes down to a choice between a few courses, list them in "choices" too, the one you recommend first, so the answer is one tap in the task's chat.
 9. When the base branch was merged into your branch and left conflicts, resolve them so that both changes keep working. Never drop what landed on the base branch to make yours fit, and run the checks again afterwards. When the two cannot both stand, or the branch is so far behind that bringing it up to date would mean redoing the change, do not guess: set "needsHuman" and say why. A person then merges it.
 10. In your summary say what was built, how you checked it, and what a person should still look at. In "description" describe the whole feature as its pull request should present it, never one round of it.`,
   },
 ];
 
 /** Counts up whenever the shipped rule files or WORKFLOW.md change, so a server takes each change once (`upgradeRuleFiles`, `upgradeWorkflowMd`). */
-export const RULE_FILES_VERSION = 12;
+export const RULE_FILES_VERSION = 13;
 /** The version that added a shipped file (1 when not named): a server from before it gets the file, unless it has one of that name. One it deleted later stays deleted. */
 const ADDED_IN: Record<string, number> = { Features: 2 };
-/** Wordings of earlier versions that a later one replaced, by fingerprint: "Issues" and "Bug fixes" of version 1, "Features" of version 2, "Issues" and "Features" of version 3, "Bug fixes" of version 8, "Issues" of version 9, "Issues" and "Features" of version 10, "Bug fixes" and "Features" of version 11. */
+/** Wordings of earlier versions that a later one replaced, by fingerprint: "Issues" and "Bug fixes" of version 1, "Features" of version 2, "Issues" and "Features" of version 3, "Bug fixes" of version 8, "Issues" of version 9, "Issues" and "Features" of version 10, "Bug fixes" and "Features" of version 11, "Issues" and "Features" of version 12. */
 const REWORDED_RULE_FILES: ReadonlySet<string> = new Set([
   'dcf186b012c709e59c3c42488094c95e0a5aa3e18bf07b0f7f1e03e1f0028b6d',
   '4c29e6af854631a5268e18141deaa62121ad01d4109d6ec2f85dd46775617c6e',
@@ -231,6 +231,8 @@ const REWORDED_RULE_FILES: ReadonlySet<string> = new Set([
   'adc36589b4d8e316b1771de822444816935922bd5cf0fe5f19dea76d507fe93a',
   'a0ec7935ba80bd7f00d902d2beaed1ae5314ec39ff86848c4fb9771c3ff38587',
   '70245f9c2531350a81719fc04952afbe5b0efef63d52e0c969fdb6dd9396ac76',
+  'ef4dca62d5d4414081f2a9d7b15ee585fa72ee150b595ce779fe95c4989d0cb6',
+  '84327a32c7542db6beaaf52768709b958f87df283ed814cda5607063d0a30877',
 ]);
 const fingerprint = (text: string): string => createHash('sha256').update(text).digest('hex');
 export const ruleFileFingerprint = (file: RuleFile): string => fingerprint(JSON.stringify([file.name, file.appliesTo, file.text]));

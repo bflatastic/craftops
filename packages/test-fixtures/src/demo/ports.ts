@@ -130,9 +130,18 @@ export function createDemoPorts({ speed = 1, seed = buildDemoSeed(Date.now()), n
       const revision = req.prompt.includes('This is a revision.');
       const output: ImplementOutput = {
         summary: item?.title ?? 'Implement the requested change', plan: files.length ? `Change ${files.map((f) => f.path).join(', ')} and cover it with a test.` : 'Change the module and cover it with a test.',
-        commitTitle: '', description: '', commitType: item?.labels.includes('bug') ? 'fix' : 'feat', testsChanged: true, askReporter: null, needsHuman: null,
+        commitTitle: '', description: '', commitType: item?.labels.includes('bug') ? 'fix' : 'feat', choices: [], testsChanged: true, askReporter: null, needsHuman: null,
         reply: operatorWrote(req) ? 'Understood. I made the change you asked for and added a test for it.' : null,
       };
+      // a new message that leaves a choice open ("this or that?") is put back to the operator with courses to pick from, as a real agent does
+      if (/\[new\] [^\n]*\bor\b[^\n]*\?/.test(req.prompt)) {
+        output.needsHuman = `Your message leaves a choice open, and I would rather ask than guess.\n\n1. **The small change**: only what ${label} needs, in one pull request. See \`${files[0]?.path ?? 'src/'}\`.\n2. **The whole feature**: everything the request is a case of, in two or three pull requests.\n\nI recommend the small change: it is useful by itself and the rest can follow.`;
+        output.choices = [
+          { label: 'The small change (Recommended)', description: 'One pull request with only what was asked for.' },
+          { label: 'The whole feature', description: 'Two or three pull requests that cover every case.' },
+        ];
+        return { delayMs: ms(4), output, usage: { inputTokens: 42_000, outputTokens: 900, costUsd: 0.08, estimated }, logs: [`Reading the request for ${label}`, 'The request can be read two ways. Asking before changing code'] };
+      }
       return {
         delayMs: ms(revision ? 7 : 10), output, usage: { inputTokens: 184_000, outputTokens: 9_200, cacheReadTokens: 120_000, costUsd: revision ? 0.21 : 0.42, estimated },
         tools: files.slice(0, 2).map((f) => ({ name: 'Read', summary: f.path })),

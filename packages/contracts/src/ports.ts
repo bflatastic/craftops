@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { AgentRole, ChangedFile, FailureClass, Provider, Repo, Run, Task, TaskState, Usage } from './task';
-import { Severity } from './task';
+import { ChatChoice, Severity } from './task';
 import type { Policy, PolicyIssue } from './policy';
 import type { AccountSignIn, AgentAccount } from './api';
 
@@ -161,6 +161,8 @@ export const ImplementOutput = z.object({
   testsChanged: z.boolean(),
   /** set when the agent stopped because the task is ambiguous, out of scope or unsafe; the task is parked */
   needsHuman: z.string().nullable(),
+  /** set with `needsHuman` when it asks the operator to choose between a few courses: one entry each, the recommended one first. Empty otherwise. */
+  choices: z.array(ChatChoice),
   /** set with `needsHuman` when only the issue's reporter can supply what is missing: the comment that asks them, as it is posted on the issue */
   askReporter: z.string().nullable(),
   /** the answer to new operator messages, shown in the task's chat; null when there were none */

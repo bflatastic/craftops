@@ -125,4 +125,6 @@ export const MIGRATIONS: readonly string[] = [
   CREATE TABLE run_logs (run_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, lines TEXT NOT NULL);
   CREATE INDEX run_logs_task ON run_logs (task_id);
   `,
+  // The courses an agent's question offers the operator to choose from, as JSON.
+  "ALTER TABLE messages ADD COLUMN choices TEXT NOT NULL DEFAULT '[]';",
 ];
