@@ -105,6 +105,8 @@ export function checkToolUse(tool: string, input: unknown, cwd: string, readDirs
   if (tool === 'StructuredOutput') return ALLOW;
   // the agent's own list of what it is doing, and a search run by the provider: neither touches this computer
   if (TASK_LIST_TOOLS.includes(tool) || tool === 'WebSearch') return ALLOW;
+  // a skill is instructions the run was started with: the operator's own, or the checkout's while they are its base branch's
+  if (tool === 'Skill') return ALLOW;
   if (tool === 'WebFetch') return checkAddress(fields.url);
   // a subagent's own calls pass through this check too; a worktree or a cloud copy of its own would be outside it
   if (tool === 'Agent') return fields.isolation === undefined ? ALLOW : deny('A subagent works in this workspace: "isolation" is not available.');

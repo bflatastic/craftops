@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_POLICY, Policy } from '@craftops/contracts';
 import type { Repo, WorkItem } from '@craftops/contracts';
-import { branchNameFor, checkEligibility, isBotBranch, isProtectedBranch, matchesAny, priorityFor, renderTemplate } from './index';
+import { branchNameFor, checkEligibility, isBotBranch, isProtectedBranch, isRestricted, matchesAny, priorityFor, renderTemplate } from './index';
 
 const repo = (over: Partial<Repo> = {}): Repo => ({
   id: 'r1', owner: 'acme', name: 'app', defaultBranch: 'main', enabled: true, mode: 'draft_pr', autoStart: true, priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null,
@@ -18,6 +18,18 @@ const pullRequest = (over: Partial<WorkItem> = {}, pr: Partial<NonNullable<WorkI
     pr: { headRef: 'fix-zoom', headSha: 'abc', headRepo: 'contributor/app', baseRef: 'main', baseSha: 'def', isFork: true, maintainerCanModify: false, mergeable: true, linkedIssues: [], reviewRequested: [], ...pr },
     ...over,
   });
+
+describe('isRestricted', () => {
+  it('is what the rules name, and always the agent setup, in any folder and any spelling', () => {
+    const none = { ...DEFAULT_POLICY, paths: { ...DEFAULT_POLICY.paths, restricted: [] } };
+    for (const path of ['CLAUDE.md', 'claude.MD', 'docs/CLAUDE.local.md', '.claude/settings.json', '.claude', 'pkg/.Claude/skills/x/SKILL.md', 'pkg\\.claude\\hooks\\run.ps1', '.mcp.json', 'apps/web/.MCP.json']) {
+      expect(isRestricted(path, none), path).toBe(true);
+    }
+    for (const path of ['src/CLAUDE.md.ts', 'docs/claude.md.bak', 'src/claude/settings.json', 'my.claude/x', 'src/mcp.json', 'README.md']) expect(isRestricted(path, none), path).toBe(false);
+    expect(isRestricted('.github/workflows/ci.yml', DEFAULT_POLICY)).toBe(true);
+    expect(isRestricted('.github/workflows/ci.yml', none)).toBe(false);
+  });
+});
 
 describe('matchesAny', () => {
   it('treats a trailing slash as a directory prefix anchored at the root', () => {

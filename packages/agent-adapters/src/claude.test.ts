@@ -63,6 +63,8 @@ function harness(script: (options: Options) => AsyncGenerator<SDKMessage>, adapt
 }
 
 /* The two places the SDK asks whether a tool call may go ahead. */
+/** The service's own instructions, wherever the run carries them: after Claude Code's, or alone for a run without a checkout. */
+const told = (opts: Options) => (typeof opts.systemPrompt === 'string' ? opts.systemPrompt : (opts.systemPrompt as { append?: string } | undefined)?.append) ?? '';
 const ask = (opts: Options, tool: string, input: Record<string, unknown>) => opts.canUseTool!(tool, input, { signal: new AbortController().signal, toolUseID: 't', requestId: 'r' });
 const hook = (opts: Options, tool: string, input: Record<string, unknown>) =>
   opts.hooks!.PreToolUse![0]!.hooks[0]!({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input, tool_use_id: 't', session_id: 's', transcript_path: '', cwd: CWD } as HookInput, 't', { signal: new AbortController().signal });
@@ -96,12 +98,12 @@ describe('claude adapter', () => {
       effort: 'high',
       maxTurns: 12,
       maxBudgetUsd: 2,
-      systemPrompt: expect.stringMatching(/^You are the implementer\.\n\nThis run has no web access/),
+      systemPrompt: { type: 'preset', preset: 'claude_code', append: expect.stringMatching(/^You were started by a service[^\n]*\n\nYou are the implementer\.\n\nThis run has no web access/) },
       resume: undefined,
       outputFormat: { type: 'json_schema', schema: request().outputSchema },
-      settingSources: [],
+      settingSources: ['user'],
       strictMcpConfig: true,
-      tools: ['Read', 'Grep', 'Glob', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'Agent', 'Edit', 'Write', 'NotebookEdit', 'Bash'],
+      tools: ['Read', 'Grep', 'Glob', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'Agent', 'Skill', 'Edit', 'Write', 'NotebookEdit', 'Bash'],
       permissionMode: 'default',
       persistSession: true,
     });
@@ -361,7 +363,7 @@ describe('claude adapter', () => {
     });
     await h.run(request({ role: 'review', readOnly: true }));
     const options = h.options();
-    expect(options.tools).toEqual(['Read', 'Grep', 'Glob', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'Agent']);
+    expect(options.tools).toEqual(['Read', 'Grep', 'Glob', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'Agent', 'Skill']);
 
 
     expect(await ask(options, 'Read', { file_path: 'src/a.ts' })).toEqual({ behavior: 'allow', updatedInput: { file_path: 'src/a.ts' } });
@@ -402,7 +404,7 @@ describe('claude adapter', () => {
     const h = harness(script, { apiKey: KEY, screen });
     await h.run(request({ screen: true }));
     const options = h.options();
-    expect(options.systemPrompt).toMatch(/^You are the implementer\.\n\nYou can see and use the screen/);
+    expect(told(options)).toContain('You are the implementer.\n\nYou can see and use the screen');
     expect(await hook(options, 'mcp__screen__click', { x: 1, y: 2 })).toEqual({});
     expect(await ask(options, 'mcp__screen__type', { text: 'x' })).toMatchObject({ behavior: 'allow' });
     expect(await hook(options, 'mcp__other__click', { x: 1, y: 2 })).toEqual(DENIED);
@@ -422,7 +424,7 @@ describe('claude adapter', () => {
       const plain = harness(script, { apiKey: KEY, screen: port });
       await plain.run(req);
       expect(plain.options().mcpServers).toBeUndefined();
-      expect(plain.options().systemPrompt).not.toContain('You can see and use the screen');
+      expect(told(plain.options())).not.toContain('You can see and use the screen');
       expect(await hook(plain.options(), 'mcp__screen__click', { x: 1, y: 2 })).toEqual(DENIED);
     }
   });
@@ -436,8 +438,8 @@ describe('claude adapter', () => {
 
     const on = harness(script);
     await on.run(request({ role: 'review', readOnly: true, web: true }));
-    expect(on.options().tools).toEqual(['Read', 'Grep', 'Glob', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'Agent', 'WebSearch', 'WebFetch']);
-    expect(on.options().systemPrompt).toMatch(/^You are the implementer\.\n\nYou can search the web/);
+    expect(on.options().tools).toEqual(['Read', 'Grep', 'Glob', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'Agent', 'Skill', 'WebSearch', 'WebFetch']);
+    expect(told(on.options())).toContain('You are the implementer.\n\nYou can search the web');
     for (const [tool, input] of [search, page]) expect(await hook(on.options(), tool, input), tool).toEqual({});
     expect(await ask(on.options(), ...page)).toMatchObject({ behavior: 'allow' });
     // this computer is not the web
@@ -451,7 +453,7 @@ describe('claude adapter', () => {
       const off = harness(script);
       await off.run(req);
       expect(off.options().tools).not.toContain('WebSearch');
-      expect(off.options().systemPrompt).not.toContain('You can search the web');
+      expect(told(off.options())).not.toContain('You can search the web');
       for (const [tool, input] of [search, page]) expect(await hook(off.options(), tool, input), tool).toEqual(DENIED);
     }
   });
@@ -469,6 +471,36 @@ describe('claude adapter', () => {
     expect(existsSync(seen.cwd)).toBe(false);
     expect(h.options()).toMatchObject({ tools: [], persistSession: false, settingSources: [] });
     expect(await h.options().canUseTool!('Read', { file_path: 'x' }, { signal: h.controller.signal, toolUseID: 't', requestId: 'r' })).toMatchObject({ behavior: 'deny' });
+  });
+
+  it('starts Claude Code itself for a run in a checkout: its instructions, the operator’s setup, and the checkout’s only when told it is unchanged', async () => {
+    const config = process.platform === 'win32' ? 'C:\\claude-config' : '/srv/claude-config';
+    const inConfig = (...parts: string[]) => [config, ...parts].join(process.platform === 'win32' ? '\\' : '/');
+    vi.stubEnv('CLAUDE_CONFIG_DIR', config);
+    const script = async function* () {
+      yield result({ structured_output: {} });
+    };
+
+    const own = harness(script);
+    await own.run(request());
+    expect(own.options()).toMatchObject({ systemPrompt: { type: 'preset', preset: 'claude_code' }, settingSources: ['user'], strictMcpConfig: true });
+    // a skill, and the files it brings: read, never written, and nothing else of the setup
+    expect(await hook(own.options(), 'Skill', { skill: 'release' })).toEqual({});
+    expect(await hook(own.options(), 'Read', { file_path: inConfig('skills', 'release', 'SKILL.md') })).toEqual({});
+    expect(await hook(own.options(), 'Read', { file_path: inConfig('plugins', 'cache', 'x', 'skills', 'y', 'notes.md') })).toEqual({});
+    for (const [tool, input] of [['Write', { file_path: inConfig('skills', 'release', 'SKILL.md'), content: 'x' }], ['Read', { file_path: inConfig('.credentials.json') }], ['Read', { file_path: inConfig('settings.json') }], ['mcp__github__create_issue', {}]] as const) {
+      expect(await hook(own.options(), tool, input), `${tool} ${JSON.stringify(input)}`).toEqual(DENIED);
+    }
+
+    // the service compared the checkout's setup with its base branch and found it the same
+    const both = harness(script);
+    await both.run(request({ projectSetup: true }));
+    expect(both.options()).toMatchObject({ settingSources: ['user', 'project'], strictMcpConfig: true });
+
+    // a run without a checkout answers a question: no setup, no tools, the service's instructions alone
+    const bare = harness(script);
+    await bare.run(request({ cwd: null, projectSetup: true }));
+    expect(bare.options()).toMatchObject({ systemPrompt: 'You are the implementer.', settingSources: [], tools: [] });
   });
 
   it('makes a build command wait for a slot, lets the run share it among its own commands, and gives it back at the end', async () => {

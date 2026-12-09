@@ -80,7 +80,7 @@ export const Policy = z.object({
     .prefault({}),
   paths: z
     .object({
-      restricted: z.array(z.string()).default(['.github/', '**/*.pem', '**/.env*', 'infra/secrets/']).describe('A change touching these paths is parked for a human instead of published. A pull request that changes one itself can still be fixed by commits that change none, and is never merged by CraftOps.'),
+      restricted: z.array(z.string()).default(['.github/', '**/*.pem', '**/.env*', 'infra/secrets/']).describe('A change touching these paths is parked for a human instead of published. A pull request that changes one itself can still be fixed by commits that change none, and is never merged by CraftOps. The agent setup of a repository (CLAUDE.md, .claude, .mcp.json) is always treated this way, listed here or not.'),
       coarseLock: z.array(z.string()).default(['package.json', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'Cargo.lock', '**/migrations/']).describe('Shared files only one task may change at a time, also where tasks otherwise work on the same files side by side (concurrency.shareFiles).'),
     })
     .prefault({}),

@@ -108,7 +108,7 @@ and that provider's key). GitHub tokens and every other secret of the service st
 | Run | Claude | Codex |
 |---|---|---|
 | Triage (no workspace) | No tools; empty temporary directory | Read-only sandbox, no network; empty temporary directory |
-| Review (read-only) | `Read`, `Grep`, `Glob` inside the workspace, the task-list tools (its own list of steps) and `Agent` (subagents, with the same tools and the same checks) | Read-only sandbox, no network, no web search |
+| Review (read-only) | Claude Code with `Read`, `Grep`, `Glob` inside the workspace, the task-list tools (its own list of steps), `Agent` (subagents, with the same tools and the same checks) and `Skill` | Read-only sandbox, no network, no web search |
 | Implement | Adds `Edit`, `Write`, `NotebookEdit`, `Bash`, each call checked by `checkToolUse` | Workspace-write sandbox, no network, no web search |
 
 With the `screen.control` rule on, a Claude run that has a workspace also gets the screen tools (`mcp__screen__*`), served
@@ -120,8 +120,20 @@ a Claude run gets `WebSearch` and `WebFetch` (a page is opened by a subagent), a
 stay refused, and the Codex sandbox stays without a network. Every run with a workspace is told which it is, so an
 agent without the web asks for what it is missing instead of offering a setting that does not exist.
 
-Configuration from the checkout is not loaded: no `CLAUDE.md`, settings, hooks, plugins or MCP servers for Claude;
-no `AGENTS.md` for Codex. The orchestrator's instructions are the only system prompt.
+A Claude run that has a workspace is Claude Code itself: Claude Code's own instructions come first, then the
+orchestrator's, which say that they win where the two disagree. It is started with:
+
+- **The operator's setup**, from the Claude Code folder of the login the run uses: `CLAUDE.md`, settings, hooks,
+  skills and plugins. Skill and plugin files can be read, never written. A role that names no model or effort of its
+  own takes them from these settings. A run on a registered extra sign-in uses that sign-in's folder, which has no setup.
+- **The checkout's setup** (`CLAUDE.md`, `.claude`, `.mcp.json` at any depth), only while it is exactly what the
+  base branch has: the worker compares the working tree, ignored and uncommitted files included, with the commit the
+  checkout left the base branch at. A pull request, or what an earlier run was talked into writing, therefore cannot
+  hand a run instructions, hooks or skills. The run's log says when it was left out, and which files differ.
+- **No MCP server** from either: what one can do cannot be checked call by call.
+
+Every tool call still passes `checkToolUse`, a subagent's included. Triage has no workspace and stays a plain question
+to the model. Codex loads no `AGENTS.md`.
 
 For Claude, `checkToolUse` denies `git push`/`remote`/`config`/`credential`/`init`/`worktree` and every git command
 that talks to a remote, `gh`, `curl`, `wget`, `ssh`, `scp`, `nc`, `sudo`, package publishing, any path outside the
