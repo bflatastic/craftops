@@ -157,6 +157,7 @@ describe('checkToolUse: the web, subagents and the agent’s own list', () => {
     ['TaskCreate', { subject: 'Read the parser', description: 'x' }],
     ['TaskUpdate', { taskId: '1', status: 'completed' }],
     ['TaskList', {}],
+    ['Skill', { skill: 'release' }],
     ['Agent', { description: 'Find the callers', prompt: 'Where is parse() called?' }],
     ['NotebookEdit', { notebook_path: 'notes/a.ipynb', new_source: 'x' }],
   ])('allows %s %j', (tool, input) => {

@@ -34,6 +34,9 @@ const assertRef = (kind: string, v: string) => assertMatch(kind, v, /^(?![-+])(?
 const assertUrl = (v: string) => assertMatch('repository URL', v, /^[^-\s][^\s]*$/);
 const assertSha = (v: string) => assertMatch('commit sha', v, /^[0-9a-f]{7,64}$/i);
 
+/** The files `isAgentSetup` of the contracts names, as git path patterns. */
+const AGENT_SETUP = ['**/.claude', '**/.claude/**', '**/CLAUDE.md', '**/CLAUDE.local.md', '**/.mcp.json'].map((pattern) => `:(glob,icase)${pattern}`);
+
 /** A prepared worktree as the manager recorded it at `prepare` time; nothing here is read back from the checkout. */
 interface Tree {
   path: string;
@@ -325,6 +328,18 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
     },
 
     headSha: async (path) => head(await open(path)),
+
+    async setupChanges(path, baseSha) {
+      assertSha(baseSha);
+      const tree = await open(path);
+      const [changed, untracked] = await Promise.all([
+        // against the commit the checkout left the base branch at: an older setup of the base branch is still the base branch's
+        git(tree, ['diff', '--name-only', '-z', '--no-renames', '--merge-base', baseSha, '--', ...AGENT_SETUP]),
+        // without the ignore rules: a settings file git ignores is loaded all the same
+        git(tree, ['ls-files', '--others', '-z', '--', ...AGENT_SETUP]),
+      ]);
+      return [...new Set(`${changed}${untracked}`.split('\0').filter(Boolean))];
+    },
 
     async validate(path, commands, { runner, signal, onLog }) {
       if (runner === 'container') {

@@ -1,3 +1,4 @@
+import { isAgentSetup } from '@craftops/contracts';
 import type { ChangedFile, ValidationCommand, ValidationResult, WorkspacePort } from '@craftops/contracts';
 import { fakeSha } from './github';
 
@@ -136,6 +137,7 @@ export function createFakeWorkspace(): FakeWorkspace {
       return { patch: task.patch, files: structuredClone(task.files) };
     },
     headSha: async (path) => at(path).headSha,
+    setupChanges: async (path) => at(path).files.map((file) => file.path).filter(isAgentSetup),
     async validate(path, commands, { runner, signal, onLog }) {
       const task = at(path);
       if (runner === 'container' && !ws.container) throw new Error('No container runtime available');

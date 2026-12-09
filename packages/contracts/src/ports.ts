@@ -15,6 +15,13 @@ export interface RepoRef {
 }
 export const repoSlug = (r: RepoRef) => `${r.owner}/${r.name}`;
 
+/**
+ * A file of the setup Claude Code loads from a checkout by itself (instructions, settings, hooks, skills, MCP servers), in any
+ * folder and any spelling a filesystem takes. What changes one is held for a person, and the checkout's setup is not loaded
+ * for a run while its work has changed one.
+ */
+export const isAgentSetup = (path: string) => /(^|\/)(\.claude(\/|$)|CLAUDE(\.local)?\.md$|\.mcp\.json$)/i.test(path.replaceAll('\\', '/'));
+
 export interface WorkItem {
   /** `feature`, `fix`: made from a task of that kind, which has no item on GitHub */
   kind: 'issue' | 'pull_request' | 'feature' | 'fix';
@@ -233,6 +240,8 @@ export interface AgentRunRequest {
   screen?: boolean;
   /** the rules let this run search the web and open public web pages */
   web?: boolean;
+  /** the checkout's own Claude Code setup (CLAUDE.md, `.claude`, `.mcp.json`) is as its base branch has it, so the run may load it; never set for a setup the work itself changed */
+  projectSetup?: boolean;
   /** the run's build and test commands (those starting with one of `commands`) wait for one of `slots` shared by all runs */
   builds?: { slots: number; commands: string[] };
 }
@@ -328,6 +337,11 @@ export interface WorkspacePort {
   commitAll(path: string, message: string): Promise<{ sha: string } | null>;
   diff(path: string, baseSha: string): Promise<{ patch: string; files: ChangedFile[] }>;
   headSha(path: string): Promise<string>;
+  /**
+   * The files of the checkout's agent setup (CLAUDE.md, `.claude`, `.mcp.json`, at any depth) that are not as the base branch has them:
+   * changed, added or removed since the checkout left `baseSha`, committed or not, ignored by git or not. Empty: the setup is the base branch's own.
+   */
+  setupChanges(path: string, baseSha: string): Promise<string[]>;
   /** Runs commands in the isolated runner. `host` is only for trusted first-party code; contributor code requires `container`. */
   validate(path: string, commands: ValidationCommand[], opts: { runner: 'host' | 'container'; signal: AbortSignal; onLog(line: string): void }): Promise<ValidationResult[]>;
   /**

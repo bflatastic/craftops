@@ -1,6 +1,6 @@
 import { NEEDS_APPROVAL, canTransition, isTerminal, madeHere, ownWork, taskRef } from '@craftops/contracts';
 import type { Actor, AgentRole, AgentRunRequest, AgentRunResult, ChatChoice, Check, CiCheck, DiscussionEntry, ImplementOutput, PlanOutput, Policy, PublicationRequest, Repo, RepoRef, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
-import { branchNameFor, checkPublication, contributorBranchRefusals, matchesAny, renderTemplate } from '@craftops/policy';
+import { branchNameFor, checkPublication, contributorBranchRefusals, isRestricted, matchesAny, renderTemplate } from '@craftops/policy';
 import { heldAlone, scopesOverlap } from '@craftops/scheduler';
 import { RunFailure, errorText } from './engine';
 import type { Ctx, StageContext } from './engine';
@@ -13,10 +13,12 @@ import type { EventInput, TaskPatch, TransitionInput } from './store';
 
 type AiRole = AgentRunRequest['role'];
 export type RoleOutput = { triage: TriageOutput; implement: ImplementOutput; review: ReviewOutput; plan: PlanOutput };
+/** What a stage says about a run. `baseSha`: the commit of the base branch its checkout started from, or was last brought up to date with. */
+export type AgentInput = Pick<AgentRunRequest, 'cwd' | 'readOnly' | 'system' | 'prompt' | 'resumeSession' | 'readDirs'> & { baseSha?: string };
 
 /** Run-lifecycle helpers owned by the engine. */
 export interface Runtime {
-  agent<R extends AiRole>(stage: StageContext, role: R, input: Pick<AgentRunRequest, 'cwd' | 'readOnly' | 'system' | 'prompt' | 'resumeSession' | 'readDirs'>): Promise<{ output: RoleOutput[R]; result: AgentRunResult }>;
+  agent<R extends AiRole>(stage: StageContext, role: R, input: AgentInput): Promise<{ output: RoleOutput[R]; result: AgentRunResult }>;
   complete(run: Run, patch: Partial<Run>, apply: (task: Task) => void, result?: AgentRunResult | null): boolean;
   step<R>(run: Run, fn: () => R): R;
   revise(task: Task, reason: string, exhausted: string | null, input?: TransitionInput): void;
@@ -255,7 +257,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
    * theirs they sit on) touch none. A base branch merged in counts as ours. CraftOps never merges such a pull request.
    */
   const fixPaths = async (ws: Workspace, policy: Policy, whole: string[], theirs: string): Promise<string[]> =>
-    whole.some((path) => matchesAny(path, policy.paths.restricted)) ? (await workspace.diff(ws.path, theirs)).files.map((file) => file.path) : whole;
+    whole.some((path) => isRestricted(path, policy)) ? (await workspace.diff(ws.path, theirs)).files.map((file) => file.path) : whole;
 
   /**
    * Evidence must describe the commit, not the directory. Anything lying uncommitted in the worktree (left by a stopped
@@ -423,7 +425,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     // what is open on GitHub, whatever the rules pick up: a feature can already be someone's pull request, or be asked for in an issue
     const open = (await github.listWorkItems(repo)).filter((item) => item.state === 'open');
     const { output, result } = await rt.agent(stage, 'plan', {
-      cwd: ws.path, readOnly: true, system: SYSTEM_PROMPT.plan(ctx.ruleFiles(repo.id, 'feature')), resumeSession: null, prompt: planPrompt(repo, policy.features.documents, tracked(), open),
+      cwd: ws.path, baseSha: ws.baseSha, readOnly: true, system: SYSTEM_PROMPT.plan(ctx.ruleFiles(repo.id, 'feature')), resumeSession: null, prompt: planPrompt(repo, policy.features.documents, tracked(), open),
     });
 
     rt.complete(run, {}, () => {
@@ -523,7 +525,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       const logged = new Set(failedChecks.filter((check) => check.source === 'ci' && check.url).slice(0, MAX_CHECK_LOGS));
       const withLogs = await Promise.all(failedChecks.map(async (check) => (logged.has(check) ? { ...check, outputTail: await github.getCheckLog(repo, check.url!).then((log) => log && rt.redact(log), () => null) } : check)));
       ({ output, result } = await rt.agent(stage, 'implement', {
-        cwd: ws.path, readOnly: false, system: SYSTEM_PROMPT.implement(ctx.workflowMd(), ctx.ruleFiles(repo.id, task.kind), fixing),
+        cwd: ws.path, baseSha, readOnly: false, system: SYSTEM_PROMPT.implement(ctx.workflowMd(), ctx.ruleFiles(repo.id, task.kind), fixing),
         prompt: implementPrompt({ item, repo, task, findings, failedChecks: withLogs, offLimits: policy.paths.restricted, operator: operatorMessages(task.id, run.id), merged: merged && { base: baseRefOf(task, repo), conflicts: merged.conflicts }, comments: await commentsOf(task, repo) }),
         resumeSession: store.runsOf(task.id).find((r) => r.role === 'implement' && r.sessionRef)?.sessionRef ?? null, readDirs: readDirs(task.id),
       }));
@@ -560,7 +562,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const diff = await workspace.diff(ws.path, baseSha);
     const answer = output?.reply ?? output?.summary;
     const paths = diff.files.map((f) => f.path);
-    const restricted = (fixing && task.headSha !== null ? await fixPaths(ws, policy, paths, fixBase(task.id) ?? task.headSha) : paths).filter((p) => matchesAny(p, policy.paths.restricted));
+    const restricted = (fixing && task.headSha !== null ? await fixPaths(ws, policy, paths, fixBase(task.id) ?? task.headSha) : paths).filter((p) => isRestricted(p, policy));
     // a question was answered and nothing was open to fix: the commit and its evidence stand, and the task goes on from them
     const onlyAnswered = asked > 0 && run.stage !== 'revising' && !failedChecks.length && !findings.length;
     if (!diff.files.length || (needsAgent && head === ws.headSha && !onlyAnswered)) {
@@ -675,7 +677,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const checks = store.checksOf(task.id).filter((c) => c.sha === head);
     // what the last review asked for, when this is another commit: the reviewer judges the fix instead of starting over
     const earlier = store.findingsOf(task.id).filter((f) => f.status === 'open' && f.sha !== head);
-    const { output, result } = await rt.agent(stage, 'review', { cwd: ws.path, readOnly: true, system: SYSTEM_PROMPT.review(ctx.ruleFiles(repo.id, task.kind)), prompt: reviewPrompt({ item, repo, sha: head, diff, checks, operator: operatorMessages(task.id), pr, earlier }), resumeSession: null, readDirs: readDirs(task.id) });
+    const { output, result } = await rt.agent(stage, 'review', { cwd: ws.path, baseSha: ws.baseSha, readOnly: true, system: SYSTEM_PROMPT.review(ctx.ruleFiles(repo.id, task.kind)), prompt: reviewPrompt({ item, repo, sha: head, diff, checks, operator: operatorMessages(task.id), pr, earlier }), resumeSession: null, readDirs: readDirs(task.id) });
 
     const watched = watchedPr(task);
     const current = watched === null ? await workspace.headSha(ws.path) : ((await github.getWorkItem(repo, watched))?.pr?.headSha ?? null);

@@ -5,7 +5,7 @@ import { backoffMs, diskIsLow, planDispatch, scopesOverlap } from '@craftops/sch
 import { redactSecrets } from '@craftops/worker';
 import { createPipeline, mergedEarly } from './pipeline';
 import { outputSchema } from './prompts';
-import type { RoleOutput } from './pipeline';
+import type { AgentInput, RoleOutput } from './pipeline';
 import type { Store, TransitionInput } from './store';
 import type { CoreOptions, Ports } from './types';
 
@@ -424,7 +424,7 @@ export function createEngine(ctx: Ctx) {
   async function agent<R extends AiRole>(
     { run, signal, log: emit }: StageContext,
     role: R,
-    input: Pick<AgentRunRequest, 'cwd' | 'readOnly' | 'system' | 'prompt' | 'resumeSession' | 'readDirs'>,
+    { baseSha, ...input }: AgentInput,
   ): Promise<{ output: RoleOutput[R]; result: AgentRunResult }> {
     const adapter = ports.adapters[run.provider];
     if (!adapter) throw new RunFailure('auth', `No ${run.provider} adapter is configured`);
@@ -433,6 +433,11 @@ export function createEngine(ctx: Ctx) {
     const { budgets, screen, web } = ctx.policy(task.repoId);
     const { builds, buildCommands } = ctx.policy(null).concurrency;
     const timeoutMs = budgets.perRunMinutes * 60_000;
+    // The checkout's own agent setup is loaded only while it is exactly the base branch's: a pull request, or what an earlier
+    // run was talked into writing, cannot hand this run instructions, hooks or servers. Not known = not loaded.
+    const changed = input.cwd !== null && baseSha && run.provider === 'claude' ? await ports.workspace.setupChanges(input.cwd, baseSha).catch(() => null) : undefined;
+    if (changed === null) emit('The repository’s own Claude Code setup is not loaded for this run: it could not be compared with the base branch.');
+    else if (changed?.length) emit(`The repository’s own Claude Code setup is not loaded for this run, because the work changes it: ${changed.slice(0, 5).join(', ')}${changed.length > 5 ? ` and ${changed.length - 5} more` : ''}.`);
 
     const touch = (patch: Partial<Run>) => {
       if (!entry || ctx.now() - entry.lastTouch < 1000) return;
@@ -454,6 +459,7 @@ export function createEngine(ctx: Ctx) {
           runId: run.id, role, model: run.model ?? '', ...(entry?.reasoningEffort && { reasoningEffort: entry.reasoningEffort }), ...input,
           ...(input.cwd !== null && screen.control && { screen: true }),
           ...(input.cwd !== null && web.access && { web: true }),
+          ...(changed?.length === 0 && { projectSetup: true }),
           // one queue for the whole computer, so the count is the global rule
           ...(input.cwd !== null && !input.readOnly && { builds: { slots: builds, commands: buildCommands } }),
           outputSchema: outputSchema(role),

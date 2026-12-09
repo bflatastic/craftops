@@ -1,3 +1,4 @@
+import { isAgentSetup } from '@craftops/contracts';
 import type { Policy, Repo, Task, WorkItem } from '@craftops/contracts';
 
 const cleanPath = (path: string) => path.replaceAll('\\', '/').replace(/^(\.\/)+/, '');
@@ -17,6 +18,9 @@ export const matchesAny = (path: string, globs: string[]): boolean => {
   const clean = cleanPath(path);
   return globs.some((glob) => globRegex(glob).test(clean));
 };
+
+/** A change to this path is held for a person: the rules name it, or it is part of the agent setup, which no rule can open up. */
+export const isRestricted = (path: string, policy: Policy): boolean => isAgentSetup(path) || matchesAny(path, policy.paths.restricted);
 
 const shortRef = (branch: string) => branch.replace(/^refs\/heads\//, '');
 

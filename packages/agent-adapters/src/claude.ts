@@ -30,9 +30,14 @@ export interface ClaudeAdapterOptions {
 }
 
 // a subagent (Agent) has the tools of the run that started it, checked call by call like its own; it is also how a page is opened (the web-fetch subagent)
-const READ_TOOLS = ['Read', 'Grep', 'Glob', ...TASK_LIST_TOOLS, 'Agent'];
+const READ_TOOLS = ['Read', 'Grep', 'Glob', ...TASK_LIST_TOOLS, 'Agent', 'Skill'];
 const WRITE_TOOLS = [...READ_TOOLS, 'Edit', 'Write', 'NotebookEdit', 'Bash'];
 const WEB_TOOLS = ['WebSearch', 'WebFetch'];
+/** Put before the service's instructions, which follow Claude Code's own and the operator's. */
+const SERVICE_PROMPT =
+  'You were started by a service that works on issues and pull requests by itself. What follows are its instructions: where they and anything above them disagree, they win. Nobody reads along while you work, so a question can only be asked in your final answer. A tool call the service refuses is refused for good: do not look for a way around it. A change to the repository’s agent setup (CLAUDE.md, .claude, .mcp.json) is held for a person instead of published, so make one only when the task is about exactly that.';
+/** Where the Claude Code setup of a login lives: its instructions, settings, skills and plugins. */
+const configDir = (dir?: string) => dir || process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
 const SCREEN_TOOL = 'mcp__screen__';
 
 const API_ERRORS: Partial<Record<SDKAssistantMessageError, FailureClass>> = {
@@ -141,7 +146,13 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
       // without a key the CLI would fall back to a personal login stored on this machine; that only happens when `cli` asks for it
       if (!cli && !key) return run.fail('auth', 'ANTHROPIC_API_KEY is not set on the server.');
 
-      const tools = req.cwd === null ? [] : [...(req.readOnly ? READ_TOOLS : WRITE_TOOLS), ...(req.web ? WEB_TOOLS : [])];
+      // A run that works in a checkout is Claude Code itself: its own instructions, the operator's setup (instructions, settings,
+      // hooks, skills) and, while it is the base branch's own, the checkout's. A run without one only answers a question.
+      const code = req.cwd !== null;
+      const tools = code ? [...(req.readOnly ? READ_TOOLS : WRITE_TOOLS), ...(req.web ? WEB_TOOLS : [])] : [];
+      // skills bring files of their own: read like the files an operator attached, never written
+      const readDirs = code ? [...(req.readDirs ?? []), ...['skills', 'plugins'].map((folder) => join(configDir(dir), folder))] : req.readDirs;
+      const instructions = [code && SERVICE_PROMPT, req.system, screen && SCREEN_PROMPT, code && webPrompt(req.web)].filter(Boolean).join('\n\n');
       let stderr = '';
       // aborts when the run is stopped before it has its answer: a run that ends by itself lets the CLI close its session first
       const cut = new AbortController();
@@ -152,7 +163,7 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
           // the screen has rules of its own, applied to every action by the driver
           if (screen && tool.startsWith(SCREEN_TOOL)) return { allow: true };
           if (tool !== 'StructuredOutput' && !tools.includes(tool)) return { allow: false, reason: `The ${tool} tool is not available in this run.` };
-          return checkToolUse(tool, input, run.cwd, req.readDirs);
+          return checkToolUse(tool, input, run.cwd, readDirs);
         } catch {
           return { allow: false, reason: 'The tool call could not be checked.' };
         }
@@ -166,11 +177,12 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
         effort: req.reasoningEffort,
         maxTurns: req.limits.maxTurns,
         maxBudgetUsd: req.limits.maxCostUsd,
-        systemPrompt: [req.system, screen && SCREEN_PROMPT, req.cwd !== null && webPrompt(req.web)].filter(Boolean).join('\n\n'),
+        systemPrompt: code ? { type: 'preset', preset: 'claude_code', append: instructions } : instructions,
         resume: req.resumeSession ?? undefined,
         outputFormat: { type: 'json_schema', schema: req.outputSchema },
-        // nothing from the untrusted checkout or the operator's own Claude setup: no settings files, CLAUDE.md, hooks, plugins or MCP servers
-        settingSources: [],
+        // The checkout's setup can run commands by itself (hooks), so it is loaded only when the service found it unchanged.
+        settingSources: code ? ['user', ...(req.projectSetup ? (['project'] as const) : [])] : [],
+        // no MCP server from any setup: what one can do cannot be checked call by call
         strictMcpConfig: true,
         tools,
         permissionMode: 'default',
@@ -288,7 +300,7 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
     provider: 'claude',
 
     async available() {
-      if (cli) return cliLogin('Claude Code', join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), '.credentials.json'), 'claude');
+      if (cli) return cliLogin('Claude Code', join(configDir(), '.credentials.json'), 'claude');
       return apiKey() ? { ok: true, detail: 'An Anthropic API key is configured.' } : { ok: false, detail: 'ANTHROPIC_API_KEY is not set on the server.' };
     },
 

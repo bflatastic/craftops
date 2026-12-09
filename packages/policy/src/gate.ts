@@ -1,6 +1,6 @@
 import { ownWork } from '@craftops/contracts';
 import type { GateResult, PublicationRequest } from '@craftops/contracts';
-import { isBotBranch, isProtectedBranch, matchesAny } from './rules';
+import { isBotBranch, isProtectedBranch, isRestricted } from './rules';
 
 /**
  * The only decision point for anything that leaves the service. Fails closed: every rule must hold,
@@ -63,7 +63,7 @@ export function checkPublication(req: PublicationRequest): GateResult {
       need(base !== null, 'There is no base branch to open the pull request against.');
       need(base === null || base !== branch, 'The branch and its base are the same.');
     }
-    for (const file of req.changedFiles) need(!matchesAny(file, policy.paths.restricted), `Change touches restricted path "${file}" — needs human review.`);
+    for (const file of req.changedFiles) need(!isRestricted(file, policy), `Change touches restricted path "${file}" — needs human review.`);
     if (theirs && merge) {
       // CI vouches for their commit where the rules require CI, otherwise the review alone
       if (policy.validation.requireCi) need(req.requiredChecksPassed, 'Required checks have not passed.');
