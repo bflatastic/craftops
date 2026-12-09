@@ -71,7 +71,7 @@ export function groupCounts(tasks: Task[], repoId: string | null = null, repos: 
 export interface TaskFilter {
   group: GroupFilter;
   repoId: string | null;
-  /** matches the title, or the issue/PR number with or without "#" */
+  /** matches the title, the task's own number, or the number of the pull request it opened, with or without "#" */
   query: string;
 }
 
@@ -84,7 +84,7 @@ export function filterTasks(tasks: Task[], { group, repoId, query }: TaskFilter,
       (t) =>
         (group !== 'open' ? groupOf(t) === group : needle ? !isShelved(t.state) : isOpen(t, byId)) &&
         (!repoId || t.repoId === repoId) &&
-        (!needle || t.title.toLowerCase().includes(needle) || String(t.number).startsWith(needle)),
+        (!needle || t.title.toLowerCase().includes(needle) || [t.number, t.prNumber].some((n) => n !== null && String(n).startsWith(needle))),
     )
     .sort(group === 'done' ? byFinished : byWorkOrder);
 }

@@ -85,6 +85,9 @@ export const waitsForStart = (task: Task, repos: RepoLookup) => {
 export { eventMessage, stateLabel } from '@craftops/design-tokens';
 /** A task row untruncated — number, title and cause — for the line under a list. A pull request row passes its PR number. */
 export const fullText = (task: Task, ref = taskRef(task)) => `${ref} ${task.title}${task.stateReason ? ` — ${task.stateReason}` : ''}`;
+/** What a search reads of a task: its reference, title, repository, and the pull request it opened (an issue is often looked up by that number). */
+export const searchText = (task: Task, repoNames: ReadonlyMap<string, string>) =>
+  `${taskRef(task)} ${task.title} ${repoNames.get(task.repoId) ?? ''}${task.prNumber === null ? '' : ` #${task.prNumber}`}`;
 /** Something other than a free slot is holding the task back. */
 export const hasBlocker = (task: Task) => groupOf(task.state) === 'waiting' || groupOf(task.state) === 'attention';
 
@@ -101,7 +104,7 @@ export function filterTasks(tasks: readonly Task[], view: TaskView, repoNames: R
     if (view.kind && t.kind !== view.kind) return false;
     if (view.priority && t.priority !== Number(view.priority)) return false;
     if (view.blocker && !hasBlocker(t)) return false;
-    return matches(`${t.title} ${taskRef(t)} ${repoNames.get(t.repoId) ?? ''}`);
+    return matches(searchText(t, repoNames));
   });
 }
 
