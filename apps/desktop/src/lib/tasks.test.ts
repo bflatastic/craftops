@@ -45,6 +45,9 @@ describe('filterTasks', () => {
     expect(ids(filterTasks(tasks, view({ q: 'acme/docs' }), repos))).toBe('c');
     expect(ids(filterTasks(tasks, view({ q: 'fix docs' }), repos))).toBe('');
   });
+  it('finds a task by the number of the pull request it opened', () => {
+    expect(ids(filterTasks([...tasks, makeTask({ id: 'p', number: 9, state: 'waiting_ci', prNumber: 3406 })], view({ q: '3406' }), repos))).toBe('p');
+  });
   it('filters by repo, state, group, kind, priority and blocker', () => {
     expect(ids(filterTasks(tasks, view({ repo: 'r2' }), repos))).toBe('c');
     expect(ids(filterTasks(tasks, view({ status: 'paused' }), repos))).toBe('d');

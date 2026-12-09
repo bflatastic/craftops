@@ -4,7 +4,7 @@ import { STATE_META } from '@craftops/design-tokens';
 import { Check, ExternalLink, Keyboard, type LucideIcon, Pause, Play, Plus, RotateCcw, SunMoon, X, Zap } from 'lucide-react';
 import { useMemo, useState, type KeyboardEvent } from 'react';
 import { fuzzyFilter } from '../lib/fuzzy';
-import { ACTION_DONE, ACTION_LABEL, isLegal, type TaskActionName } from '../lib/tasks';
+import { ACTION_DONE, ACTION_LABEL, isLegal, searchText, type TaskActionName } from '../lib/tasks';
 import { platform } from '../platform';
 import { cn, ConfirmDialog, FLOAT, Kbd, StateIcon, toast } from '../ui';
 import type { PauseState } from './pause';
@@ -94,7 +94,7 @@ function PaletteBody({ close, pause, selectedTask, onShowShortcuts }: { close: (
     // tasks are only searched once there is a query: an empty palette stays a short list of commands
     if (!query.trim()) return matched;
     // open work before finished work, best match first within each (the sort is stable)
-    const found = fuzzyFilter(query, tasks, (t) => `${taskRef(t)} ${t.title} ${repoNames.get(t.repoId) ?? ''}`, 30).sort((a, b) => Number(isTerminal(a.state)) - Number(isTerminal(b.state)));
+    const found = fuzzyFilter(query, tasks, (t) => searchText(t, repoNames), 30).sort((a, b) => Number(isTerminal(a.state)) - Number(isTerminal(b.state)));
     const hint = (t: Task) => [STATE_META[t.state].label, repoNames.get(t.repoId)].filter(Boolean).join(' · ');
     return [...matched, ...found.map((t): Command => ({ id: `open:${t.id}`, label: `${taskRef(t)} ${t.title}`, hint: hint(t), icon: <StateIcon state={t.state} />, run: () => navigate(taskPath(t.id)) }))];
   }, [commands, query, repoNames, tasks]);

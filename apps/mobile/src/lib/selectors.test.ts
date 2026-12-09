@@ -86,6 +86,11 @@ describe('groupCounts', () => {
 describe('filterTasks', () => {
   const ids = (filter: Parameters<typeof filterTasks>[1]) => filterTasks(tasks, filter).map((t) => t.id);
 
+  it('finds a task by the number of the pull request it opened', () => {
+    const withPr = [...tasks, task({ id: 'p', number: 3352, state: 'waiting_ci', prNumber: 3406 })];
+    for (const query of ['3406', '#3406', '3352']) expect(filterTasks(withPr, { group: 'open', repoId: null, query }).map((t) => t.id)).toEqual(['p']);
+  });
+
   it('by default leaves out finished work and orders by state group, then priority, then age', () => {
     // attention (a and d tie on priority and age, so id decides), then active, then review; the completed task e is not listed
     expect(ids({ group: 'open', repoId: null, query: '' })).toEqual(['a', 'd', 'c', 'b']);
