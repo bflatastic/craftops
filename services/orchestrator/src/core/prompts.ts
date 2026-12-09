@@ -43,6 +43,13 @@ const SCOPE_RULE =
   'Do not ask when an operator message already settles the scope, when the request reports a defect or is a bug fix, when it is a feature taken from the planning documents (its brief is the scope), ' +
   'when the whole capability exists and the request only adds to it, or when the request already is the whole feature. Then build it without asking. Ask once: when you asked before and no operator message answers, build what was asked for.';
 
+/** A question that is a choice is answered with a tap: the chat lists the courses under the question, and the one picked comes back as an operator message. */
+const CHOICES_RULE =
+  'When what you put in `needsHuman` asks the operator to choose between a few courses, also list them in `choices`, two to four of them: ' +
+  '`label` names the course in a few words, as the operator would say it back to you ("Build the whole feature", "Only the right mouse button"), and `description` says in one plain sentence what you then do and what it takes. ' +
+  'Put the course you recommend first and end its label with " (Recommended)". The operator taps one, or answers in their own words, and the answer arrives as an operator message. ' +
+  '`needsHuman` still says everything by itself: the question, each course and why you recommend one. When the question is not a choice between courses, `choices` is empty.';
+
 /** Written by an admin in Rules, so trusted and not delimited as data. `use` says what this role does with them. */
 function repoRules(files: RuleFile[], use: string): string[] {
   const written = files.filter((file) => file.text.trim());
@@ -101,6 +108,7 @@ export const SYSTEM_PROMPT = {
       'Set `needsHuman` only when you cannot responsibly continue: the request has no sensible reading at all, or doing it would need credentials, a deployment, deleting data or weakening a security control' +
         (theirs ? '' : ', or to put the question of scope above to the operator') +
         '. Otherwise leave it null and finish the work.',
+      CHOICES_RULE,
       'When you stop on an issue because it lacks something only its reporter can supply (you could not reproduce the problem after really trying, or cannot tell which of several behaviours they mean), also set `askReporter`, after saying in `needsHuman` what you tried. ' +
         ASK_FORMAT +
         ' Otherwise it is null.',

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHarness, makeDetail, makeRun, makeTask, NOW, type Harness } from '../test/harness';
 import { TaskChat } from './TaskChat';
 
-const message = (over: Partial<ChatMessage>): ChatMessage => ({ id: 'm1', taskId: 't1', role: 'user', agent: null, author: 'Test device', text: 'Use the new zoom API', attachments: [], status: 'delivered', runId: null, createdAt: NOW, ...over });
+const message = (over: Partial<ChatMessage>): ChatMessage => ({ id: 'm1', taskId: 't1', role: 'user', agent: null, author: 'Test device', text: 'Use the new zoom API', attachments: [], choices: [], status: 'delivered', runId: null, createdAt: NOW, ...over });
 const field = () => screen.getByRole('textbox', { name: 'Message to the agent' });
 
 let h: Harness;
@@ -90,6 +90,38 @@ describe('task chat', () => {
     await waitFor(() => expect(within(report!).getAllByRole('listitem').map((step) => step.textContent)).toEqual(['Looking at the zoom handler.', 'Readsrc/zoom.ts']));
     fireEvent.click(within(report!).getByRole('button', { name: /Hide what it did/ }));
     expect(within(report!).queryByRole('list')).toBeNull();
+  });
+
+  it('puts the courses of a question under it, and sends the one picked as the answer', async () => {
+    const task = makeTask({ state: 'blocked' });
+    const choices = [{ label: 'Embed the font (Recommended)', description: 'Shows in every build.' }, { label: 'Use craft-fonts', description: 'Needs a change there first.' }];
+    const question = message({ id: 'q', role: 'agent', agent: 'implement', author: 'claude', text: ['Where should **Figtree** live? See `assets/fonts/`.', '', '- in this repository', '- in craft-fonts'].join('\n'), choices });
+    const view = h.render(<TaskChat task={task} detail={{ ...makeDetail(task), messages: [question] }} />);
+
+    // the question reads as formatted text, not as its markup
+    const thread = screen.getByRole('list', { name: 'Chat' });
+    expect(within(thread).getByText('Figtree').tagName).toBe('STRONG');
+    expect(within(thread).getByText('assets/fonts/').tagName).toBe('CODE');
+    expect(thread.textContent).not.toContain('**');
+
+    const picker = screen.getByRole('region', { name: 'Choose how to go on' });
+    const send = within(picker).getByRole('button', { name: 'Send answer' });
+    // nothing is sent before a course is picked
+    expect(send.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(send);
+    fireEvent.click(within(picker).getByRole('button', { name: /Use craft-fonts/ }));
+    fireEvent.click(within(picker).getByRole('button', { name: /Embed the font/ }));
+    expect(within(picker).getByRole('button', { name: /Embed the font/ }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(send);
+    await waitFor(() => expect(sent).toEqual([{ text: 'Embed the font' }]));
+
+    // answered: the picker is gone, as it is on a task that no longer waits
+    view.unmount();
+    const answered = h.render(<TaskChat task={task} detail={{ ...makeDetail(task), messages: [question, message({ id: 'a', text: 'Embed the font', status: 'queued' })] }} />);
+    expect(screen.queryByRole('region', { name: 'Choose how to go on' })).toBeNull();
+    answered.unmount();
+    h.render(<TaskChat task={makeTask({ state: 'implementing' })} detail={{ ...makeDetail(task), messages: [question] }} />);
+    expect(screen.queryByRole('region', { name: 'Choose how to go on' })).toBeNull();
   });
 
   it('shows what the working agent says and does as it happens, and only for the run that is working', async () => {

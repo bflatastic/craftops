@@ -1,5 +1,5 @@
 import { NEEDS_APPROVAL, canTransition, isTerminal, madeHere, ownWork, taskRef } from '@craftops/contracts';
-import type { Actor, AgentRole, AgentRunRequest, AgentRunResult, Check, CiCheck, DiscussionEntry, ImplementOutput, PlanOutput, Policy, PublicationRequest, Repo, RepoRef, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
+import type { Actor, AgentRole, AgentRunRequest, AgentRunResult, ChatChoice, Check, CiCheck, DiscussionEntry, ImplementOutput, PlanOutput, Policy, PublicationRequest, Repo, RepoRef, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
 import { branchNameFor, checkPublication, contributorBranchRefusals, matchesAny, renderTemplate } from '@craftops/policy';
 import { heldAlone, scopesOverlap } from '@craftops/scheduler';
 import { RunFailure, errorText } from './engine';
@@ -150,8 +150,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   /** the folder holding those files, when there are any */
   const readDirs = (taskId: string): string[] => (store.chat.of(taskId).some((m) => m.attachments.length) ? [attachmentDir(ctx.attachmentsDir, taskId)] : []);
   /** What an agent reports at the end of its run joins the task's chat. Called inside the run's final write. */
-  const agentSays = (run: Run, text: string | null | undefined) => {
-    if (text?.trim()) store.chat.add({ taskId: run.taskId, role: 'agent', agent: run.role, author: run.provider, text: text.trim(), attachments: [], status: 'delivered', runId: run.id });
+  const agentSays = (run: Run, text: string | null | undefined, choices: ChatChoice[] = []) => {
+    if (text?.trim()) store.chat.add({ taskId: run.taskId, role: 'agent', agent: run.role, author: run.provider, text: text.trim(), attachments: [], choices, status: 'delivered', runId: run.id });
   };
 
   /** What was said on the issue a task works on, where the reporter's answer to a question is found. A feature and a pull request have none here. */
@@ -499,9 +499,9 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       if (asked) store.chat.take(task.id, run.id);
     });
     /** The run's messages leave the queue and its answer joins the chat, in the run's final write. */
-    const say = (text: string | null | undefined) => {
+    const say = (text: string | null | undefined, choices?: ChatChoice[]) => {
       store.chat.answered(task.id, run.id);
-      agentSays(run, text);
+      agentSays(run, text, choices);
     };
 
     let output: ImplementOutput | null = null;
@@ -527,14 +527,15 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         prompt: implementPrompt({ item, repo, task, findings, failedChecks: withLogs, offLimits: policy.paths.restricted, operator: operatorMessages(task.id, run.id), merged: merged && { base: baseRefOf(task, repo), conflicts: merged.conflicts }, comments: await commentsOf(task, repo) }),
         resumeSession: store.runsOf(task.id).find((r) => r.role === 'implement' && r.sessionRef)?.sessionRef ?? null, readDirs: readDirs(task.id),
       }));
-      const question = output.needsHuman;
+      const { needsHuman: question, choices } = output;
       if (question) {
         // a pull request that cannot be brought up to date here is merged by a person, like any other we do not merge
         const reason = outdated ? `Not merged by CraftOps: pull request #${task.prNumber} conflicts with ${baseRefOf(task, repo)} and could not be brought up to date (${firstLine(question)}). Merge it yourself.` : `The agent stopped and asks for a human: ${firstLine(question)}`;
         // what only the reporter of the issue can supply is asked of them; a pull request that exists already is yours to decide on
         const ask = fixing || task.prNumber !== null ? null : await questionFor(task, repo, policy, output.askReporter);
         rt.complete(run, {}, () => {
-          say(question);
+          // a choice is offered only where the operator is the one asked: not when the task goes back to an author or waits for a reporter
+          say(question, fixing || ask ? [] : choices);
           // work that cannot go on by itself waits for a human; someone else's pull request goes back to its author
           if (fixing) giveUpFix(task.id, reason, { runId: run.id });
           else if (ask) waitForReporter(run, ask, firstLine(question));

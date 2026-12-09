@@ -19,6 +19,14 @@ describe('the answer format handed to a provider', () => {
       expect(schema).not.toHaveProperty('$schema');
     }
   });
+  it('has the implementer list the courses of a question it puts to the operator', () => {
+    const schema = outputSchema('implement') as { required: string[]; properties: Record<string, unknown> };
+    expect(schema.required).toContain('choices');
+    expect(schema.properties.choices).toMatchObject({ type: 'array', items: { type: 'object', required: ['label', 'description'], additionalProperties: false } });
+    // a provider's strict mode refuses a schema with defaults
+    expect(JSON.stringify(schema)).not.toContain('"default"');
+    expect(SYSTEM_PROMPT.implement('', [])).toContain('also list them in `choices`');
+  });
 });
 
 describe('asking the reporter of an issue', () => {

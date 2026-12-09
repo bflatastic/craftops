@@ -1,12 +1,12 @@
 import { accepted } from '@craftops/api-client';
-import { CHAT_IMAGE, CHAT_LIMITS, RUN_ENDED, chatEntries, chatFilesProblem, runSteps, splitChat, toolLabel, type ChatAttachment, type ChatEntry, type ChatMessage, type Run, type Task, type TaskDetail } from '@craftops/contracts';
+import { CHAT_IMAGE, CHAT_LIMITS, RUN_ENDED, chatEntries, chatFilesProblem, choiceAnswer, openChoices, runSteps, splitChat, toolLabel, type ChatAttachment, type ChatChoice, type ChatEntry, type ChatMessage, type Run, type Task, type TaskDetail } from '@craftops/contracts';
 import { ArrowUp, ChevronDown, ChevronRight, FileText, Loader, Paperclip, X, Zap } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { useSession } from '../app/session';
-import { useAction, useGate, useQuery, useRunLog, useRunningRun } from '../app/store';
+import { useAction, useGate, useQuery, useRepoNames, useRunLog, useRunningRun } from '../app/store';
 import { formatBytes, formatDuration } from '../lib/format';
 import { ROLE_LABEL } from '../lib/tasks';
-import { ActionError, Button, cn, DataState, IconButton, RelativeTime, toast } from '../ui';
+import { ActionError, Button, cn, DataState, IconButton, Markdown, RelativeTime, toast } from '../ui';
 
 /** An address for a file kept in memory, released when the file or the component goes away. */
 function useObjectUrl(blob: Blob | undefined) {
@@ -117,10 +117,18 @@ export function FileTray({ files }: { files: Pick<ReturnType<typeof useFiles>, '
   );
 }
 
-/** A picture of a sent message, fetched from the server. Other files show their name only: the sender has them. */
+/** A picture of a sent message, fetched from the server: small in the thread, its own size on a click. Other files show their name only: the sender has them. */
 function SentImage({ message, index }: { message: ChatMessage; index: number }) {
   const query = useQuery((api) => api.attachment(message.taskId, message.id, index), [message.taskId, message.id, index]);
-  return <FileChip file={message.attachments[index]!} blob={query.data} />;
+  const url = useObjectUrl(query.data);
+  const [large, setLarge] = useState(false);
+  const file = message.attachments[index]!;
+  if (!url) return <FileChip file={file} blob={undefined} />;
+  return (
+    <button type="button" aria-pressed={large} aria-label={`${large ? 'Shrink' : 'Enlarge'} ${file.name}`} title={`${file.name} · ${formatBytes(file.size)}`} onClick={() => setLarge(!large)} className={cn('focus-inset max-w-full overflow-hidden rounded-lg border border-line', large ? 'cursor-zoom-out' : 'cursor-zoom-in')}>
+      <img src={url} alt={file.name} className={cn('block max-w-full object-contain', !large && 'max-h-40')} />
+    </button>
+  );
 }
 
 const Files = ({ message }: { message: ChatMessage }) =>
@@ -133,7 +141,7 @@ const Files = ({ message }: { message: ChatMessage }) =>
 /* ───────────── thread ───────────── */
 
 /** One entry of the thread: what an agent reported with the work behind it, a run that ended without a word, or an operator's message. */
-const Entry = memo(function Entry({ entry: { message, run } }: { entry: ChatEntry }) {
+const Entry = memo(function Entry({ entry: { message, run }, repo }: { entry: ChatEntry; repo: string | undefined }) {
   if (!message || message.role === 'agent') {
     return (
       <li className="flex flex-col gap-1">
@@ -141,16 +149,16 @@ const Entry = memo(function Entry({ entry: { message, run } }: { entry: ChatEntr
           {message ? `${message.agent ? ROLE_LABEL[message.agent] : 'Agent'} · ${message.author}` : `${ROLE_LABEL[run!.role]} · ${run!.provider} · ${RUN_ENDED[run!.status]}`} · <RelativeTime iso={message?.createdAt ?? run!.endedAt} />
         </span>
         {run && <RunWork run={run} />}
-        {message && <p className="whitespace-pre-wrap break-words leading-relaxed">{message.text}</p>}
+        {message && <Markdown repo={repo}>{message.text}</Markdown>}
       </li>
     );
   }
   // taken by the run that is working, not answered yet
   const reading = message.status === 'queued';
   return (
-    <li className="flex flex-col items-end gap-1 self-end pl-10">
+    <li className="flex max-w-[88%] flex-col items-end gap-1 self-end">
       <Files message={message} />
-      {message.text && <p className="max-w-full whitespace-pre-wrap break-words rounded-lg bg-raised px-3 py-2 leading-relaxed">{message.text}</p>}
+      {message.text && <p className="max-w-full whitespace-pre-wrap break-words rounded-[16px] bg-accent-subtle px-3.5 py-2 leading-relaxed">{message.text}</p>}
       <span className="text-xs text-muted">
         {reading ? 'Being read · ' : ''}
         <RelativeTime iso={message.createdAt} />
@@ -158,6 +166,40 @@ const Entry = memo(function Entry({ entry: { message, run } }: { entry: ChatEntr
     </li>
   );
 });
+
+/* ───────────── a question with courses to choose from ───────────── */
+
+/** The courses an agent's question offers, under the question: one is picked and sent back as the operator's answer, which starts the task again. */
+function Choices({ task, choices, disabledReason }: { task: Task; choices: readonly ChatChoice[]; disabledReason: string | null }) {
+  const { api } = useSession().client;
+  const action = useAction();
+  const [picked, setPicked] = useState<ChatChoice | null>(null);
+  return (
+    <section aria-label="Choose how to go on" className="flex flex-col gap-2 rounded-lg border border-line-strong p-2.5">
+      <div role="group" aria-label="Courses" className="flex flex-col gap-1.5">
+        {choices.map((choice, i) => (
+          <button
+            key={i}
+            type="button"
+            aria-pressed={picked === choice}
+            onClick={() => setPicked(choice)}
+            className={cn('focus-inset flex flex-col items-start gap-0.5 rounded-md border px-3 py-2 text-left', picked === choice ? 'border-accent bg-accent-subtle' : 'border-line hover:bg-raised')}
+          >
+            <span className="font-medium">{choice.label}</span>
+            {choice.description && <span className="text-sm text-muted">{choice.description}</span>}
+          </button>
+        ))}
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 text-sm text-muted">Or answer in your own words below.</span>
+        <Button variant="primary" disabled={!picked} pending={action.pending === 'choice'} disabledReason={disabledReason} onClick={() => picked && void action.run('choice', async () => accepted(await api.sendMessage(task.id, { text: choiceAnswer(picked) })))}>
+          Send answer
+        </Button>
+      </div>
+      <ActionError error={action.error} />
+    </section>
+  );
+}
 
 /* ───────────── the run at work ───────────── */
 
@@ -348,6 +390,8 @@ export function TaskChat({ task, detail }: { task: Task; detail: TaskDetail }) {
   const running = useRunningRun(task.id);
   const gate = useGate('operator');
   const runningId = running?.id;
+  const repo = useRepoNames().get(task.repoId);
+  const choices = openChoices(task, detail.messages);
   const { thread, waiting } = useMemo(() => {
     const split = splitChat(detail.messages, runningId);
     return { thread: chatEntries(split.thread, detail.runs, detail.runLogs), waiting: split.waiting };
@@ -362,10 +406,11 @@ export function TaskChat({ task, detail }: { task: Task; detail: TaskDetail }) {
           {!!thread.length && (
             <ul aria-label="Chat" className="flex flex-col gap-4">
               {thread.map((entry) => (
-                <Entry key={entry.key} entry={entry} />
+                <Entry key={entry.key} entry={entry} repo={repo} />
               ))}
             </ul>
           )}
+          {!!choices.length && !detail.chatClosed && <Choices task={task} choices={choices} disabledReason={gate} />}
           {running && <Working run={running} />}
         </div>
       </div>
