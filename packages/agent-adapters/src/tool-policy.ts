@@ -8,10 +8,22 @@ export interface ToolDecision {
 const ALLOW: ToolDecision = { allow: true };
 const deny = (reason: string): ToolDecision => ({ allow: false, reason });
 
-const FILE_TOOLS = new Set(['Read', 'Grep', 'Glob', 'Edit', 'Write']);
+const FILE_TOOLS = new Set(['Read', 'Grep', 'Glob', 'Edit', 'Write', 'NotebookEdit']);
 const READING_TOOLS = new Set(['Read', 'Grep', 'Glob']);
+/** the list of steps an agent keeps for itself */
+export const TASK_LIST_TOOLS = ['TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'];
 /** input fields of the file tools that name a path or a path pattern */
-const PATH_FIELDS = ['file_path', 'path', 'glob'];
+const PATH_FIELDS = ['file_path', 'path', 'glob', 'notebook_path'];
+/** a host on this computer or its network (private, link-local, carrier-grade and Tailscale ranges, every IPv6 literal, names without a dot) */
+const LOCAL_HOST = /^([^.]+|.*\.(localhost|local|internal|lan|home\.arpa)|\[.*\]|(0|127|10|192\.168|169\.254|172\.(1[6-9]|2\d|3[01])|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7]))(\.\d+){2,3})$/i;
+
+// shortcut: a public name that resolves to a private address gets past this, resolve the name here when agents must be kept off the local network for certain
+function checkAddress(url: unknown): ToolDecision {
+  const parsed = typeof url === 'string' && URL.canParse(url) ? new URL(url) : null;
+  if (!parsed || !/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password) return deny('WebFetch needs a whole http or https address, without a sign-in in it.');
+  // the page is fetched from this computer, so a local address would reach the service itself and whatever else listens nearby
+  return LOCAL_HOST.test(parsed.hostname) ? deny('WebFetch opens public web pages only, not addresses on this computer or its network.') : ALLOW;
+}
 
 const DENIED_PROGRAMS = new Set(['gh', 'curl', 'wget', 'ssh', 'scp', 'sftp', 'nc', 'ncat', 'netcat', 'telnet', 'sudo', 'doas', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod']);
 /** publishing, credentials and configuration, every subcommand that talks to a remote, and the ones that create a repository */
@@ -83,13 +95,19 @@ function checkCommand(command: string, cwd: string): ToolDecision {
 
 /**
  * Decides whether an agent tool call may run in the workspace `cwd`: unknown tools are denied, file tools stay inside `cwd`
- * and never write a `.git` entry, Bash passes the deny rules. `readDirs` are folders outside it that the reading tools may
- * also open (files an operator attached); nothing is ever written there, and Bash stays inside the workspace.
+ * and never write a `.git` entry, Bash passes the deny rules, a page is fetched from the public web only, a subagent works
+ * in this workspace. Which of these tools a run has at all is the adapter's to say. `readDirs` are folders outside it that
+ * the reading tools may also open (files an operator attached); nothing is ever written there, and Bash stays inside the workspace.
  */
 export function checkToolUse(tool: string, input: unknown, cwd: string, readDirs: readonly string[] = []): ToolDecision {
   const fields = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
   // the SDK's own tool for delivering the final structured answer
   if (tool === 'StructuredOutput') return ALLOW;
+  // the agent's own list of what it is doing, and a search run by the provider: neither touches this computer
+  if (TASK_LIST_TOOLS.includes(tool) || tool === 'WebSearch') return ALLOW;
+  if (tool === 'WebFetch') return checkAddress(fields.url);
+  // a subagent's own calls pass through this check too; a worktree or a cloud copy of its own would be outside it
+  if (tool === 'Agent') return fields.isolation === undefined ? ALLOW : deny('A subagent works in this workspace: "isolation" is not available.');
   if (tool === 'Bash') return typeof fields.command === 'string' ? checkCommand(fields.command, cwd) : deny('Bash needs a command.');
   if (!FILE_TOOLS.has(tool)) return deny(`The ${tool} tool is not available in this run.`);
   for (const field of tool === 'Glob' ? [...PATH_FIELDS, 'pattern'] : PATH_FIELDS) {
@@ -98,7 +116,7 @@ export function checkToolUse(tool: string, input: unknown, cwd: string, readDirs
     if (typeof value !== 'string' || HOME_REFERENCE.test(value)) return deny(`${tool} may only use paths inside the workspace (${field}).`);
     const readable = READING_TOOLS.has(tool) && readDirs.some((dir) => !escapes(dir, value));
     if (escapes(cwd, value) && !readable) return deny(`${tool} may only use paths inside the workspace (${field}).`);
-    if ((tool === 'Write' || tool === 'Edit') && DOT_GIT.test(value)) return deny(DOT_GIT_DENIED);
+    if (!READING_TOOLS.has(tool) && DOT_GIT.test(value)) return deny(DOT_GIT_DENIED);
   }
   return ALLOW;
 }

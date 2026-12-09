@@ -5,7 +5,7 @@ import type { CodexOptions, ThreadEvent, ThreadOptions, TurnOptions, Usage as Co
 import type { AgentAdapter, Usage } from '@craftops/contracts';
 import { z } from 'zod';
 import { buildEnv } from './build-gate';
-import { agentEnv, classifyFailure, cliLogin, modelOf, runAgent, untilAborted } from './shared';
+import { agentEnv, classifyFailure, cliLogin, modelOf, runAgent, untilAborted, webPrompt } from './shared';
 import type { AgentAuth } from './shared';
 
 /** The part of the Codex SDK the adapter uses; injectable so tests need no network or credentials. */
@@ -116,7 +116,7 @@ export function createCodexAdapter(opts: CodexAdapterOptions = {}): AgentAdapter
           ...(key && { apiKey: key }),
           env: agentEnv({ CODEX_HOME: process.env.CODEX_HOME, ...buildEnv(req.builds) }),
           // the trusted instructions go in as developer instructions; AGENTS.md from the untrusted checkout is not loaded
-          config: { developer_instructions: req.system, project_doc_max_bytes: 0 },
+          config: { developer_instructions: req.cwd === null ? req.system : `${req.system}\n\n${webPrompt(req.web)}`, project_doc_max_bytes: 0 },
         };
         const threadOptions: ThreadOptions = {
           model: modelOf(req),
@@ -126,7 +126,8 @@ export function createCodexAdapter(opts: CodexAdapterOptions = {}): AgentAdapter
           skipGitRepoCheck: req.cwd === null,
           sandboxMode: req.readOnly || req.cwd === null ? 'read-only' : 'workspace-write',
           networkAccessEnabled: false,
-          webSearchMode: 'disabled',
+          // the search is run by the provider; the sandbox itself stays without a network
+          webSearchMode: req.web && req.cwd !== null ? 'live' : 'disabled',
           // unattended: nobody can answer an approval prompt, so anything outside the sandbox simply fails
           approvalPolicy: 'never',
         };

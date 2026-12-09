@@ -137,13 +137,64 @@ describe('checkToolUse: file tools', () => {
     ['Write', { file_path: 'D:\\craftops\\worktrees\\t1\\x.txt', content: 'x' }, WIN],
     ['Read', { file_path: '\\\\server\\share\\x' }, WIN],
     ['Read', { file_path: '/etc/passwd' }, WIN],
-    ['WebFetch', { url: 'https://example.com' }, POSIX],
+    ['NotebookEdit', { notebook_path: '../t2/a.ipynb', new_source: 'x' }, POSIX],
+    ['NotebookEdit', { notebook_path: '.git/a.ipynb', new_source: 'x' }, POSIX],
     ['Task', { prompt: 'do it' }, POSIX],
+    ['TodoWrite', { todos: [] }, POSIX],
     ['mcp__github__create_issue', {}, POSIX],
   ])('denies %s %j', (tool, input, cwd) => {
     const decision = checkToolUse(tool, input, cwd);
     expect(decision.allow).toBe(false);
     expect(decision.reason).toBeTruthy();
+  });
+});
+
+describe('checkToolUse: the web, subagents and the agent’s own list', () => {
+  it.each([
+    ['WebSearch', { query: 'figma release notes 2026' }],
+    ['WebFetch', { url: 'https://example.com/releases?page=2', prompt: 'What is new?' }],
+    ['WebFetch', { url: 'http://docs.example.co.uk/' }],
+    ['TaskCreate', { subject: 'Read the parser', description: 'x' }],
+    ['TaskUpdate', { taskId: '1', status: 'completed' }],
+    ['TaskList', {}],
+    ['Agent', { description: 'Find the callers', prompt: 'Where is parse() called?' }],
+    ['NotebookEdit', { notebook_path: 'notes/a.ipynb', new_source: 'x' }],
+  ])('allows %s %j', (tool, input) => {
+    expect(checkToolUse(tool, input, POSIX)).toEqual({ allow: true });
+  });
+
+  it.each([
+    ['no address', {}],
+    ['not an address', { url: 'releases' }],
+    ['a file', { url: 'file:///etc/passwd' }],
+    ['another scheme', { url: 'ftp://example.com/x' }],
+    ['a sign-in in the address', { url: 'https://user:pass@example.com/' }],
+    ['this computer by name', { url: 'http://localhost:7420/api/v1/health' }],
+    ['this computer by number', { url: 'http://127.0.0.1:7420/' }],
+    ['this computer as one number', { url: 'http://2130706433/' }],
+    ['this computer in hex', { url: 'http://0x7f.1/' }],
+    ['this computer over IPv6', { url: 'http://[::1]:7420/' }],
+    ['the unspecified address', { url: 'http://0.0.0.0:7420/' }],
+    ['a name under localhost', { url: 'http://app.localhost/' }],
+    ['a name without a dot', { url: 'http://intranet/wiki' }],
+    ['a name on the local network', { url: 'http://printer.local/' }],
+    ['10.x', { url: 'http://10.0.0.5/' }],
+    ['172.16.x', { url: 'http://172.20.1.1/' }],
+    ['192.168.x', { url: 'https://192.168.1.1/' }],
+    ['link-local, where cloud metadata lives', { url: 'http://169.254.169.254/latest/meta-data/' }],
+    ['a Tailscale address', { url: 'http://100.101.102.103:7420/' }],
+  ])('WebFetch refuses %s', (_name, input) => {
+    const decision = checkToolUse('WebFetch', input, POSIX);
+    expect(decision.allow).toBe(false);
+    expect(decision.reason).toBeTruthy();
+  });
+
+  it('keeps public addresses that only look like private ones', () => {
+    for (const url of ['https://172.15.0.1/', 'https://100.63.0.1/', 'https://100.128.0.1/', 'https://10.example.com/', 'https://localhost.example.com/']) expect(checkToolUse('WebFetch', { url }, POSIX), url).toEqual({ allow: true });
+  });
+
+  it('keeps a subagent in this workspace', () => {
+    for (const isolation of ['worktree', 'remote']) expect(checkToolUse('Agent', { description: 'x', prompt: 'y', isolation }, POSIX).allow, isolation).toBe(false);
   });
 });
 

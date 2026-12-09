@@ -231,6 +231,8 @@ export interface AgentRunRequest {
   readDirs?: string[];
   /** the rules let this run see and use the screen of the computer the server runs on */
   screen?: boolean;
+  /** the rules let this run search the web and open public web pages */
+  web?: boolean;
   /** the run's build and test commands (those starting with one of `commands`) wait for one of `slots` shared by all runs */
   builds?: { slots: number; commands: string[] };
 }

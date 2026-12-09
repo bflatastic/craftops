@@ -108,12 +108,17 @@ and that provider's key). GitHub tokens and every other secret of the service st
 | Run | Claude | Codex |
 |---|---|---|
 | Triage (no workspace) | No tools; empty temporary directory | Read-only sandbox, no network; empty temporary directory |
-| Review (read-only) | `Read`, `Grep`, `Glob` inside the workspace | Read-only sandbox, no network, no web search |
-| Implement | Adds `Edit`, `Write`, `Bash`, each call checked by `checkToolUse` | Workspace-write sandbox, no network, no web search |
+| Review (read-only) | `Read`, `Grep`, `Glob` inside the workspace, the task-list tools (its own list of steps) and `Agent` (subagents, with the same tools and the same checks) | Read-only sandbox, no network, no web search |
+| Implement | Adds `Edit`, `Write`, `NotebookEdit`, `Bash`, each call checked by `checkToolUse` | Workspace-write sandbox, no network, no web search |
 
 With the `screen.control` rule on, a Claude run that has a workspace also gets the screen tools (`mcp__screen__*`), served
 by the orchestrator itself and checked action by action ([security.md](security.md#screen-control-optional-off-by-default)).
 Codex runs do not get them: the Codex SDK takes no tools from the process that starts it.
+
+With the `web.access` rule on, a run that has a workspace can use the web ([security.md](security.md#web-access-optional-off-by-default)):
+a Claude run gets `WebSearch` and `WebFetch` (a page is opened by a subagent), a Codex run gets its web search. Shell commands that reach the network
+stay refused, and the Codex sandbox stays without a network. Every run with a workspace is told which it is, so an
+agent without the web asks for what it is missing instead of offering a setting that does not exist.
 
 Configuration from the checkout is not loaded: no `CLAUDE.md`, settings, hooks, plugins or MCP servers for Claude;
 no `AGENTS.md` for Codex. The orchestrator's instructions are the only system prompt.

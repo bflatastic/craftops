@@ -535,7 +535,7 @@ export function runSteps(lines: readonly string[]): RunStep[] {
 /** The agents' own tool names are written for programs: these are the words a chat shows instead. */
 const TOOL_WORDS: Record<string, string> = {
   Read: 'Read', Edit: 'Edit', MultiEdit: 'Edit', NotebookEdit: 'Edit', apply_patch: 'Edit', Write: 'Write', Bash: 'Run', shell: 'Run', Grep: 'Search', Glob: 'Find files',
-  WebSearch: 'Search the web', web_search: 'Search the web', WebFetch: 'Open', TodoWrite: 'Plan', Task: 'Agent',
+  WebSearch: 'Search the web', web_search: 'Search the web', WebFetch: 'Open', TodoWrite: 'Plan', TaskCreate: 'Plan', TaskUpdate: 'Plan', TaskList: 'Plan', TaskGet: 'Plan', Task: 'Agent',
 };
 /** `mcp__screen__screenshot` and `screen.screenshot` both read "Screenshot". */
 export function toolLabel(name: string): string {

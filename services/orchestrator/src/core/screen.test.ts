@@ -4,7 +4,7 @@ import { gate, harness, USER } from './testing';
 
 const SCREEN_ON = 'screen:\n  control: true\n';
 
-describe('screen control', () => {
+describe('screen control and web access', () => {
   it('lets a run ask for the screen only where the rules say so, and never a run without a workspace', async () => {
     const off = harness();
     await off.enable();
@@ -20,6 +20,23 @@ describe('screen control', () => {
     const calls = [...on.claude.calls, ...on.codex.calls];
     expect(calls.map((call) => call.role).sort()).toEqual(['implement', 'review', 'triage']);
     for (const call of calls) expect(call.screen, call.role).toBe(call.cwd === null ? undefined : true);
+  });
+
+  it('lets a run use the web only where the rules say so, and never a run without a workspace', async () => {
+    const off = harness();
+    await off.enable();
+    off.issue('Without the web');
+    await off.settle();
+    expect([...off.claude.calls, ...off.codex.calls].filter((call) => call.web)).toEqual([]);
+
+    const on = harness();
+    on.policy('web:\n  access: true\n');
+    await on.enable();
+    on.issue('With the web');
+    await on.settle();
+    const calls = [...on.claude.calls, ...on.codex.calls];
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) expect(call.web, call.role).toBe(call.cwd === null ? undefined : true);
   });
 
   it('pauses the task whose run had the screen when the person at the computer takes it back', async () => {
