@@ -24,13 +24,14 @@ describe('screen control and web access', () => {
 
   it('lets a run use the web only where the rules say so, and never a run without a workspace', async () => {
     const off = harness();
+    off.policy('web:\n  access: false\n');
     await off.enable();
     off.issue('Without the web');
     await off.settle();
     expect([...off.claude.calls, ...off.codex.calls].filter((call) => call.web)).toEqual([]);
 
+    // nothing said: agents have the web, as Claude Code does
     const on = harness();
-    on.policy('web:\n  access: true\n');
     await on.enable();
     on.issue('With the web');
     await on.settle();

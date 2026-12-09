@@ -192,9 +192,9 @@ export const Policy = z.object({
     .object({
       access: z
         .boolean()
-        .default(false)
+        .default(true)
         .describe(
-          'Let agents search the web and open public web pages, to read documentation, release notes or an error message they have to look up (runs that have a workspace; Claude searches and opens pages, Codex searches). Addresses on this computer or its network are refused, and so are shell commands that reach the network. What you give up: a page, an issue or a file can tell an agent to send what it can read to a web address. Leave it off for a private repository that takes issues or pull requests from strangers. Off = an agent that needs something from the web asks you for it in the task’s chat.',
+          'Agents search the web and open public web pages by themselves, to read documentation, release notes or an error message they have to look up (runs that have a workspace; Claude searches and opens pages, Codex searches). Addresses on this computer or its network are refused, and so are shell commands that reach the network. What you give up: a page, an issue or a file can tell an agent to send what it can read to a web address. Turn it off for a private repository that takes issues or pull requests from strangers. Off = an agent that needs something from the web asks you for it in the task’s chat.',
         ),
     })
     .prefault({}),

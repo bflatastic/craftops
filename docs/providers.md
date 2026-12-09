@@ -115,7 +115,7 @@ With the `screen.control` rule on, a Claude run that has a workspace also gets t
 by the orchestrator itself and checked action by action ([security.md](security.md#screen-control-optional-off-by-default)).
 Codex runs do not get them: the Codex SDK takes no tools from the process that starts it.
 
-With the `web.access` rule on, a run that has a workspace can use the web ([security.md](security.md#web-access-optional-off-by-default)):
+With the `web.access` rule on, as it is unless you turn it off, a run that has a workspace can use the web ([security.md](security.md#web-access-on-by-default)):
 a Claude run gets `WebSearch` and `WebFetch` (a page is opened by a subagent), a Codex run gets its web search. Shell commands that reach the network
 stay refused, and the Codex sandbox stays without a network. Every run with a workspace is told which it is, so an
 agent without the web asks for what it is missing instead of offering a setting that does not exist.
