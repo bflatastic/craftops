@@ -233,7 +233,11 @@ export function createCore(opts: CoreOptions): Core {
         store.transition(task.id, 'cancelled', { actor, reason: `Cancelled by ${actor.id}` });
         return null;
       case 'retry':
-        if (!canRetry(task)) return `Only a task that stopped can be retried; this task is ${words(task.state)}`;
+      case 'take_over': {
+        // someone else's pull request that waits for its author is fixed here instead: the same way back to work, under its own name
+        const takeOver = action.action === 'take_over';
+        const refusal = takeOver ? engine.takeOverRefusal(task) : canRetry(task) ? null : `Only a task that stopped can be retried; this task is ${words(task.state)}`;
+        if (refusal) return refusal;
         // parked by reconciliation, which also releases it: a retry must not put ineligible work back in the queue
         if (task.stateReason?.startsWith(INELIGIBLE)) return `${task.stateReason}. It continues by itself once that changes.`;
         // a fresh attempt budget and no leftover backoff, or the scheduler would park it again at once.
@@ -241,10 +245,12 @@ export function createCore(opts: CoreOptions): Core {
         store.backoffs.clear('task', task.id);
         // A person asked, so the fix rounds start over too: without that a task parked at their limit is parked again by the next review.
         store.note.set('fix_gave_up', task.id, null);
-        // their own pull request that was given back to them is reviewed again, and that review hands it to the fixer
+        if (takeOver) store.note.set('taken_over', task.id, store.iso());
+        // a pull request that was given back to its author is reviewed again, and that review hands it to the fixer
         if (task.state === 'changes_requested' && task.headSha !== null) store.publications.drop(task.id, 'comment', task.headSha);
-        store.transition(task.id, 'queued', { actor, reason: `Retry requested by ${actor.id}`, patch: { attempts: 0, revision: 0, ...started, ...(task.state === 'changes_requested' && { reviewedSha: null, reviewVerdict: null }) } });
+        store.transition(task.id, 'queued', { actor, reason: takeOver ? `Taken over by ${actor.id}: fixed here instead of waiting for its author` : `Retry requested by ${actor.id}`, patch: { attempts: 0, revision: 0, ...started, ...(task.state === 'changes_requested' && { reviewedSha: null, reviewVerdict: null }) } });
         return null;
+      }
       case 'skip_ci':
         return engine.skipCi(task, actor);
       case 'delete':

@@ -353,7 +353,7 @@ export const repoGrants = (mode: Repo['mode']): string[] => [
   'run AI agents and validation in isolated workspaces (this spends budget)',
   mode === 'draft_pr' ? 'push branches that carry the bot prefix and open DRAFT pull requests' : 'report its findings here — it does not push branches or open pull requests',
 ];
-export const REPO_LIMITS = 'It never pushes to protected branches and never force-pushes. It writes to a contributor’s branch only when you turn on fixing pull requests in Rules. A human merges, on GitHub, unless you let CraftOps merge pull requests in Rules.';
+export const REPO_LIMITS = 'It never pushes to protected branches and never force-pushes. It writes to a contributor’s branch only when you turn on fixing pull requests in Rules, or take one pull request over yourself. A human merges, on GitHub, unless you let CraftOps merge pull requests in Rules.';
 
 /** Shown by both apps before a task is deleted. */
 export const DELETE_NOTE =
@@ -362,6 +362,10 @@ export const DELETE_NOTE =
 /** Shown by both apps before CI is skipped for a task. */
 export const SKIP_CI_NOTE =
   'CraftOps stops waiting for the checks on this commit and treats the pull request as ready. If the rules let CraftOps merge, it is merged without them. A new commit waits for CI again, and checks that GitHub itself requires still apply.';
+
+/** Shown by both apps before someone else's pull request is taken over. */
+export const TAKE_OVER_NOTE =
+  'CraftOps stops waiting for the author and fixes what the review asked for itself. It reviews the pull request again, then pushes the fixes as new commits on top of theirs, never as a force push, so the author sees them on their pull request. If the rules let CraftOps merge, the pull request is merged once a review approves it and its checks pass.';
 
 export const WORK_LABELS = { pick: 'You pick', automatic: 'Automatic' } as const;
 /** Why the scheduler leaves a task alone in a repository where the user picks the work. */
@@ -395,6 +399,13 @@ export const awaitsApproval = (task: Pick<Task, 'state' | 'stateReason'>): boole
  */
 export const canRetry = (task: Pick<Task, 'state'> & Partial<Pick<Task, 'kind' | 'contributorOwned'>>): boolean =>
   isParked(task.state) || (task.state === 'changes_requested' && task.kind === 'pr_review' && task.contributorOwned === false);
+
+/**
+ * Whether a person can have someone else's pull request fixed here instead of waiting for its author: its review asked
+ * for changes, and the author is the one it waits for. It is fixed as under `publishing.fixReviewedPrs`, for this one only.
+ */
+export const canTakeOver = (task: Pick<Task, 'state'> & Partial<Pick<Task, 'kind' | 'contributorOwned'>>): boolean =>
+  task.state === 'changes_requested' && task.kind === 'pr_review' && task.contributorOwned === true;
 
 /** Shown with the grants when a repository is enabled: what starts, and what does not. */
 export const enableNote = (repo: Pick<Repo, 'autoStart'>): string =>

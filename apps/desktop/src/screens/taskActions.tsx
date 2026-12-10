@@ -1,5 +1,5 @@
-import { DELETE_NOTE, PRIORITY_LABELS, SKIP_CI_NOTE, taskRef, type ActionResult, type Task, type TaskAction } from '@craftops/contracts';
-import { Check, ChevronDown, Pause, Play, RotateCcw, SkipForward, Trash2, X, Zap } from 'lucide-react';
+import { DELETE_NOTE, PRIORITY_LABELS, SKIP_CI_NOTE, TAKE_OVER_NOTE, taskRef, type ActionResult, type Task, type TaskAction } from '@craftops/contracts';
+import { Check, ChevronDown, Pause, Play, RotateCcw, SkipForward, Trash2, Wrench, X, Zap } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useSession } from '../app/session';
 import { errorMessage, useGate, useRepoMap } from '../app/store';
@@ -19,6 +19,7 @@ const CONFIRMED = {
   cancel: { note: 'Any running agent is stopped and the work will not be picked up again. A cancelled task cannot be resumed. Nothing already on GitHub is changed.', danger: true, for: false },
   delete: { note: DELETE_NOTE, danger: true, for: false },
   skip_ci: { note: SKIP_CI_NOTE, danger: false, for: true },
+  take_over: { note: TAKE_OVER_NOTE, danger: false, for: false },
 } as const;
 type Confirmed = keyof typeof CONFIRMED;
 const asksFirst = (action: TaskActionName): action is Confirmed => action in CONFIRMED;
@@ -64,7 +65,7 @@ export function useTaskActions(onDeleted?: (ids: string[]) => void) {
 
   const targets = asking ? legalTargets(asking.tasks, asking.action, repos) : [];
   const ask = asking ? CONFIRMED[asking.action] : null;
-  // "Cancel task #12", "Cancel 3 tasks", "Skip CI for #12", "Skip CI for 3 tasks"
+  // "Cancel task #12", "Cancel 3 tasks", "Take over task #12", "Skip CI for #12", "Skip CI for 3 tasks"
   const verb = asking ? ACTION_LABEL[asking.action] : '';
   const one = targets.length === 1;
   const phrase = `${verb} ${ask?.for ? 'for ' : one ? 'task ' : ''}${one ? taskRef(targets[0]!) : `${targets.length} tasks`}`;
@@ -93,7 +94,7 @@ export function useTaskActions(onDeleted?: (ids: string[]) => void) {
 
 export type TaskActions = ReturnType<typeof useTaskActions>;
 
-const BUTTON_ACTIONS = ['start', 'run_now', 'approve', 'pause', 'resume', 'retry', 'skip_ci', 'cancel', 'delete'] as const;
+const BUTTON_ACTIONS = ['start', 'run_now', 'approve', 'pause', 'resume', 'retry', 'take_over', 'skip_ci', 'cancel', 'delete'] as const;
 const ICON: Record<(typeof BUTTON_ACTIONS)[number], ReactNode> = {
   start: <Play size={14} aria-hidden />,
   run_now: <Zap size={14} aria-hidden />,
@@ -101,6 +102,7 @@ const ICON: Record<(typeof BUTTON_ACTIONS)[number], ReactNode> = {
   pause: <Pause size={14} aria-hidden />,
   resume: <Play size={14} aria-hidden />,
   retry: <RotateCcw size={14} aria-hidden />,
+  take_over: <Wrench size={14} aria-hidden />,
   skip_ci: <SkipForward size={14} aria-hidden />,
   cancel: <X size={14} aria-hidden />,
   delete: <Trash2 size={14} aria-hidden />,

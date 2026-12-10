@@ -1,4 +1,4 @@
-import { awaitsApproval, canRetry, openedAtOf, taskRef, type Task, type TaskAction } from '@craftops/contracts';
+import { awaitsApproval, canRetry, canTakeOver, openedAtOf, taskRef, type Task, type TaskAction } from '@craftops/contracts';
 import { STATE_META, space } from '@craftops/design-tokens';
 import { Link } from 'expo-router';
 import { memo, useState } from 'react';
@@ -44,7 +44,7 @@ export const TaskRow = memo(function TaskRow({ task, repo, block, startable = fa
 
   // One list for the iOS context menu, the sheet elsewhere, and the screen-reader actions.
   // Priority has four choices, so it is changed from the task screen rather than a menu item.
-  const actions = block || pending ? [] : legalActions(task.state, getActive().session.device.role, startable, canRetry(task), approvable).filter((action): action is RowAction => action !== 'reprioritize');
+  const actions = block || pending ? [] : legalActions(task.state, getActive().session.device.role, startable, canRetry(task), approvable, startable, canTakeOver(task)).filter((action): action is RowAction => action !== 'reprioritize');
   const choices: Choice[] = [
     { id: 'github', label: 'Open on GitHub', onPress: () => openExternal(task.prUrl ?? task.url) },
     ...actions.map((action) => ({ id: action, label: ACTION_LABELS[action], destructive: action === 'cancel' || action === 'delete', onPress: () => void run(action) })),

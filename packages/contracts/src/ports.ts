@@ -417,6 +417,8 @@ export interface PublicationRequest {
   theirBranch?: { fork: boolean; writable: boolean };
   /** for that push: the commits only bring a pull request the review approved up to date with its base branch. That needs no `publishing.fixReviewedPrs`. */
   upToDate?: boolean;
+  /** for that push: a person asked to have this one pull request fixed here (the `take_over` action). That needs no `publishing.fixReviewedPrs` either. */
+  takenOver?: boolean;
   task: Task;
   changedFiles: string[];
   /** required validation results for task.headSha */

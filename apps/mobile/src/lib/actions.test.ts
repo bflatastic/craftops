@@ -31,6 +31,9 @@ describe('legalActions', () => {
     // a pull request waiting for its author: only the user's own can be sent back to be fixed
     expect(legalActions('changes_requested')).not.toContain('retry');
     expect(legalActions('changes_requested', 'operator', false, true)[0]).toBe('retry');
+    // someone else's pull request that waits for its author is taken over instead
+    expect(legalActions('changes_requested', 'operator', false, false, false, false, true)[0]).toBe('take_over');
+    expect(legalActions('changes_requested', 'operator', false, false)).not.toContain('take_over');
     // what waits for an approval is approved, not retried
     expect(legalActions('blocked', 'operator', false, true, true)).toEqual(['approve', 'pause', 'reprioritize', 'cancel']);
   });

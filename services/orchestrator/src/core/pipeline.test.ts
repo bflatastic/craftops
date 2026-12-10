@@ -1060,6 +1060,53 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('fixes one pull request a person takes over while that switch is off, and only that one', async () => {
+    const h = harness();
+    await h.enable();
+    // publishing.fixReviewedPrs stays off, and their code may not run here yet
+    h.policy(`${VALIDATION}publishing:\n  postReviewComments: true\n`);
+    // both are asked for changes; the one taken over is reviewed again, then its fix is
+    h.codex.script.review = [asks, asks, asks, approves];
+    h.claude.script.implement = fixer();
+    const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
+    const other = h.pr('Fix the grid', { pr: { headRef: 'fix-grid' } });
+    const theirs = pr.pr!.headSha;
+    await h.settle();
+    const waiting = h.task(pr.number, 'pr_review');
+    expect(waiting).toMatchObject({ state: 'changes_requested', stateReason: `Review found 1 issue on ${theirs.slice(0, 7)} — waiting for the author` });
+    expect(h.claude.calls).toEqual([]);
+
+    // what a fix needs still has to hold, and only someone else's pull request that waits for its author is taken over
+    expect(h.core.taskAction(waiting.id, { action: 'take_over' }, USER)).toMatchObject({ ok: false, error: expect.stringContaining('validation.runContributorCode is not "host"') });
+    expect(h.core.taskAction(waiting.id, { action: 'retry' }, USER).ok).toBe(false);
+    h.policy(`${VALIDATION}  runContributorCode: host\npublishing:\n  postReviewComments: true\n`);
+    expect(h.core.taskAction(waiting.id, { action: 'take_over' }, USER).ok).toBe(true);
+    expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'queued', reviewedSha: null, stateReason: `Taken over by ${USER.id}: fixed here instead of waiting for its author` });
+    await h.settle();
+    const task = h.task(pr.number, 'pr_review');
+    expect(task).toMatchObject({ state: 'waiting_ci', revision: 1, reviewedSha: task.headSha, reviewVerdict: 'approve' });
+    expect(h.workspace.pushes).toEqual([expect.objectContaining({ branch: 'fix-rulers', sha: task.headSha, onto: theirs })]);
+    expect(lastComment(h)).toContain('**What I pushed to your branch**');
+    expect(h.core.taskAction(task.id, { action: 'take_over' }, USER)).toMatchObject({ ok: false, error: 'Only someone else’s pull request that waits for its author can be taken over' });
+    // the one nobody took over still waits for its author
+    expect(h.task(other.number, 'pr_review')).toMatchObject({ state: 'changes_requested', headSha: other.pr!.headSha });
+    await h.core.stop();
+  });
+
+  it('says why a pull request that was taken over is back with its author when its branch takes no push', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy(`${VALIDATION}  runContributorCode: host\n`);
+    h.codex.script.review = [asks, asks];
+    const fork = h.pr('From a fork', { pr: { headRef: 'patch-1', isFork: true, headRepo: 'mika/app' } });
+    await h.settle();
+    expect(h.core.taskAction(h.task(fork.number, 'pr_review').id, { action: 'take_over' }, USER).ok).toBe(true);
+    await h.settle();
+    expect(h.task(fork.number, 'pr_review')).toMatchObject({ state: 'changes_requested', stateReason: expect.stringContaining('it cannot be fixed here (The pull request’s branch cannot be written to') });
+    expect(h.workspace.pushes).toEqual([]);
+    await h.core.stop();
+  });
+
   it('merges the base branch in when the pull request conflicts with it, also when the review approved', async () => {
     const h = harness();
     await h.enable();

@@ -25,7 +25,7 @@ interface Command {
   run: () => void | Promise<unknown>;
 }
 
-const TASK_ACTION_ICON: Record<Exclude<TaskActionName, 'reprioritize' | 'delete' | 'skip_ci'>, LucideIcon> = { start: Play, run_now: Zap, approve: Check, pause: Pause, resume: Play, cancel: X, retry: RotateCcw };
+const TASK_ACTION_ICON: Record<Exclude<TaskActionName, 'reprioritize' | 'delete' | 'skip_ci' | 'take_over'>, LucideIcon> = { start: Play, run_now: Zap, approve: Check, pause: Pause, resume: Play, cancel: X, retry: RotateCcw };
 const icon = (Icon: LucideIcon) => <Icon size={14} aria-hidden className="shrink-0 text-muted" />;
 
 export function CommandPalette({ open, onOpenChange, pause, selectedTask, onShowShortcuts }: { open: boolean; onOpenChange: (open: boolean) => void; pause: PauseState; selectedTask: Task | null; onShowShortcuts: () => void }) {
