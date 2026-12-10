@@ -10,7 +10,7 @@ export const HARD_RULES = {
   workerCanPublish: false,
   expandRepositoryPermissions: false,
   /** revision loops can be lowered by policy but never raised above this */
-  maxRevisionsCeiling: 5,
+  maxRevisionsCeiling: 20,
 } as const;
 
 /**
@@ -102,7 +102,7 @@ export const Policy = z.object({
   review: z
     .object({
       required: z.boolean().default(true).describe('Require an independent review before a draft PR is opened.'),
-      maxRevisions: z.number().int().min(0).max(HARD_RULES.maxRevisionsCeiling).default(2).describe('How many times the implementer may revise after review findings before the task is parked.'),
+      maxRevisions: z.number().int().min(0).max(HARD_RULES.maxRevisionsCeiling).default(10).describe('How many times the implementer may revise after review findings, or a failing check, before the task is blocked and waits for you.'),
       escalateComplexReview: z.boolean().default(false).describe('Use the complex-review model for high-risk changes.'),
     })
     .prefault({}),

@@ -106,12 +106,12 @@ describe('buildDemoSeed', () => {
     expect(inState('blocked').map((t) => t.stateReason).sort()).toEqual([
       expect.stringMatching(/restricted path \.github\/workflows\/.+needs human review/),
       expect.stringMatching(/^Needs your approval: .+outside the scope/),
-      expect.stringMatching(/^Revision limit reached.+after 2 revisions/),
+      expect.stringMatching(new RegExp(`^Revision limit reached.+after ${DEFAULT_POLICY.review.maxRevisions} revisions`)),
     ]);
     // what only the reporter can answer waits for them, and what is no work for an agent is set aside: neither asks for the user
     expect(inState('waiting_reporter')[0]!.stateReason).toMatch(/^Asked @mossfield on the issue/);
     expect(inState('set_aside')[0]).toMatchObject({ stateReason: expect.stringMatching(/^Triage: /), scope: [] });
-    expect(inState('blocked').find((t) => t.stateReason?.startsWith('Revision limit'))?.revision).toBe(2);
+    expect(inState('blocked').find((t) => t.stateReason?.startsWith('Revision limit'))?.revision).toBe(DEFAULT_POLICY.review.maxRevisions);
     expect(inState('failed')[0]).toMatchObject({ attempts: DEFAULT_POLICY.retries.maxAttempts, stateReason: expect.stringContaining('Gave up after 3 attempts') });
     expect(inState('paused')[0]).toMatchObject({ pausedFrom: 'queued' });
     expect(tasks.filter((t) => t.state !== 'paused').every((t) => t.pausedFrom === null)).toBe(true);

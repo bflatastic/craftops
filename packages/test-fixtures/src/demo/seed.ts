@@ -113,7 +113,7 @@ export function buildDemoSeed(now: number): DemoSeed {
     .merged();
 
   issue(117, 'Text tool: caret jumps to line start after undo', {
-    at: day(4, 8), labels: ['bug'], complexity: 'medium', scope: ['src/tools/text/'], code: CODE.caret, tests: 'src/tools/text — 73 passed',
+    at: day(4, 8), labels: ['bug'], complexity: 'medium', scope: ['src/tools/text/'], code: CODE.caret, revision: DEFAULT_POLICY.review.maxRevisions - 2, tests: 'src/tools/text — 73 passed',
     body: 'Type a few words in the middle of a paragraph and press undo: the caret lands at the start of the line instead of where the text was.',
     plan: 'Restore the caret from the document offset stored on the history entry, and keep it in view.',
     reads: ['src/tools/text/history.ts', 'src/tools/text/editor.ts', 'src/tools/text/caret.test.ts'],
@@ -132,7 +132,7 @@ export function buildDemoSeed(now: number): DemoSeed {
     ])
     .implement(8, 0.79)
     .validate()
-    .review(6, 0.39, 'Undo and redo are correct for single edits. Coalesced typing still restores the wrong offset; this is the third round on the same bookkeeping.', [
+    .review(6, 0.39, 'Undo and redo are correct for single edits. Coalesced typing still restores the wrong offset; this is one more round on the same bookkeeping.', [
       ['blocking', 'src/tools/text/history.ts:112', 'Coalesced typing keeps the first keystroke’s caretAfter', '`coalesce()` merges consecutive insertions into one entry but copies `caretAfter` from the first. Redoing a typed word puts the caret after its first letter.', 'Take `caretAfter` from the last merged entry. A maintainer may prefer to store the selection on the editor transaction instead of patching each history path.'],
     ]);
 
