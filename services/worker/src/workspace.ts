@@ -215,7 +215,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   }
 
   return {
-    async prepare({ taskId, repo, cloneUrl, authHeader, baseRef, branch, checkoutSha, locations }) {
+    async prepare({ taskId, repo, cloneUrl, authHeader, baseRef, branch, checkoutSha, startSha, locations }) {
       assertSegment('task id', taskId);
       assertSegment('repository owner', repo.owner);
       assertSegment('repository name', repo.name);
@@ -223,6 +223,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
       assertRef('branch', branch);
       assertUrl(cloneUrl);
       if (checkoutSha !== undefined) assertSha(checkoutSha);
+      if (startSha !== undefined) assertSha(startSha);
 
       const bare = join(root, 'repos', `${repo.owner}__${repo.name}.git`);
       // git names the admin directory after the worktree folder
@@ -241,8 +242,8 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
         if (!(await mirrorIntact(bare))) throw tampered(['the mirror configuration']);
         // fetched by URL every time: no remote (and so no URL or credential) is ever stored in the repository config
         await git(bare, ['fetch', '--quiet', '--prune', '--no-tags', cloneUrl, '+refs/heads/*:refs/remotes/origin/*'], auth);
-        if (checkoutSha && !(await succeeds(bare, ['cat-file', '-e', `${checkoutSha}^{commit}`]))) {
-          await git(bare, ['fetch', '--quiet', '--no-tags', cloneUrl, checkoutSha], auth);
+        for (const sha of [checkoutSha, startSha]) {
+          if (sha && !(await succeeds(bare, ['cat-file', '-e', `${sha}^{commit}`]))) await git(bare, ['fetch', '--quiet', '--no-tags', cloneUrl, sha], auth);
         }
 
         let tree = await load(taskId);
@@ -273,7 +274,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
           else {
             // continue from the already-published bot branch when there is one, so the next push fast-forwards
             const published = `refs/remotes/origin/${branch}`;
-            await git(bare, ['worktree', 'add', '--quiet', '--no-track', '-b', branch, path, (await hasRef(published)) ? published : base]);
+            await git(bare, ['worktree', 'add', '--quiet', '--no-track', '-b', branch, path, (await hasRef(published)) ? published : (startSha ?? base)]);
           }
           if (!existsSync(join(gitDir, 'HEAD'))) throw named('GitError', `git did not create the expected admin directory for task ${taskId}`);
           // recorded now, while the checkout is still exactly what git wrote
@@ -282,6 +283,14 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
         }
         return { path, baseSha: (await git(tree, ['merge-base', 'HEAD', base])).trim(), headSha: await head(tree) };
       });
+    },
+
+    async authors(path, baseSha, headSha) {
+      assertSha(baseSha);
+      assertSha(headSha);
+      const names = (await git(await open(path), ['log', '--no-merges', '--format=%an <%ae>', `${baseSha}..${headSha}`])).split(/\r?\n/);
+      // what goes into a commit trailer: one line, one address
+      return [...new Set(names.filter((name) => /^[^<>@]+ <[^<>\s]+@[^<>\s]+>$/.test(name) && !name.endsWith(`<${identity.email}>`)))];
     },
 
     async commitAll(path, message) {

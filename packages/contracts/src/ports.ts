@@ -330,9 +330,12 @@ export interface ValidationResult {
 }
 
 export interface WorkspacePort {
-  /** Create or reuse the task's worktree on `branch`, based on `baseRef` (or checked out at `checkoutSha` for PR inspection). */
+  /**
+   * Create or reuse the task's worktree on `branch`, based on `baseRef` (or checked out at `checkoutSha` for PR inspection).
+   * `startSha`: a branch that does not exist yet starts at this commit instead of the base branch, for work that continues someone's pull request.
+   */
   /** `locations`: more folders a worktree may be in (`storage.locations`): it is made where the most space is free, and moved there from a drive that is nearly full. */
-  prepare(input: { taskId: string; repo: RepoRef; cloneUrl: string; authHeader: string | null; baseRef: string; branch: string; checkoutSha?: string; locations?: readonly string[] }): Promise<{ path: string; baseSha: string; headSha: string }>;
+  prepare(input: { taskId: string; repo: RepoRef; cloneUrl: string; authHeader: string | null; baseRef: string; branch: string; checkoutSha?: string; startSha?: string; locations?: readonly string[] }): Promise<{ path: string; baseSha: string; headSha: string }>;
   /** Commit everything in the worktree. Returns null when there is nothing to commit. */
   commitAll(path: string, message: string): Promise<{ sha: string } | null>;
   diff(path: string, baseSha: string): Promise<{ patch: string; files: ChangedFile[] }>;
@@ -342,6 +345,8 @@ export interface WorkspacePort {
    * changed, added or removed since the checkout left `baseSha`, committed or not, ignored by git or not. Empty: the setup is the base branch's own.
    */
   setupChanges(path: string, baseSha: string): Promise<string[]>;
+  /** Who wrote the commits after `baseSha` up to `headSha`, as git names them ("Name <email>"), each once, the bot itself left out. */
+  authors(path: string, baseSha: string, headSha: string): Promise<string[]>;
   /** Runs commands in the isolated runner. `host` is only for trusted first-party code; contributor code requires `container`. */
   validate(path: string, commands: ValidationCommand[], opts: { runner: 'host' | 'container'; signal: AbortSignal; onLog(line: string): void }): Promise<ValidationResult[]>;
   /**

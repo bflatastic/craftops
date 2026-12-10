@@ -280,6 +280,16 @@ export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task;
 const findingLines = (findings: Finding[]) =>
   findings.map((f) => `- [${f.severity}] ${f.file ?? '(general)'}${f.line === null ? '' : `:${f.line}`} ${f.title}\n  ${f.rationale}${f.suggestion ? `\n  Suggestion: ${f.suggestion}` : ''}`).join('\n');
 
+/** What the task that continues someone's pull request is asked to do. Their commits are already on its branch. */
+export const continuationBrief = (pr: Pick<Task, 'number' | 'title' | 'author'>, findings: Finding[]): string =>
+  `Continue pull request #${pr.number} "${pr.title}" by ${pr.author}. Its branch takes no push from here, so this branch starts from their commits, and its pull request replaces theirs.\n\nTheir work stays theirs: keep their commits and their approach, and change only what the review of their pull request found:\n\n${findingLines(findings)}`;
+/**
+ * Ends the description of a pull request that continues someone's: whose work it is, and the trailers that name them
+ * on the one commit the pull request is merged as. `author`: see `thankable`. `authors`: as git names them.
+ */
+export const continuationCredit = (number: number, author: string | null, authors: string[]): string =>
+  `\n\nThis continues #${number}${author ? ` by @${author}` : ''}: their commits are on this branch as they wrote them, with what the review asked for on top.${authors.length ? `\n\n${authors.map((name) => `Co-authored-by: ${name}`).join('\n')}` : ''}`;
+
 const KIND_WORD: Record<WorkItem['kind'] | Task['kind'], string> = { issue: 'issue', pull_request: 'pull request', pr_review: 'pull request', feature: 'feature', fix: 'bug fix', roadmap: 'roadmap' };
 const kindWord = (kind: WorkItem['kind'] | Task['kind']) => KIND_WORD[kind];
 

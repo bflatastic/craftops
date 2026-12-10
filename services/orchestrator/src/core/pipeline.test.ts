@@ -1093,7 +1093,40 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     await h.core.stop();
   });
 
-  it('says why a pull request that was taken over is back with its author when its branch takes no push', async () => {
+  it('continues a pull request that was taken over in one of its own when their branch takes no push, starting from their commits and naming them', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy(`${VALIDATION}  runContributorCode: host\npublishing:\n  postReviewComments: true\n`);
+    // theirs is asked for changes twice (the second time after it was taken over); ours is approved
+    h.codex.script.review = [asks, asks, approves];
+    const fork = h.pr('From a fork', { author: 'mika', pr: { headRef: 'patch-1', isFork: true, headRepo: 'mika/app' } });
+    const theirs = fork.pr!.headSha;
+    await h.settle();
+    const comments = () => h.github.publications().filter((c) => c.method === 'upsertComment').length;
+    expect(comments()).toBe(1);
+    expect(h.core.taskAction(h.task(fork.number, 'pr_review').id, { action: 'take_over' }, USER).ok).toBe(true);
+    await h.settle();
+
+    // the review of theirs ends, and nothing is pushed to their branch or said twice
+    const ours = h.task(1, 'fix');
+    expect(h.task(fork.number, 'pr_review')).toMatchObject({ state: 'superseded', stateReason: expect.stringContaining('Continued as Bug fix 1: its branch takes no push') });
+    expect(comments()).toBe(1);
+    // the task made here works on a branch of ours that starts at their commit, on what the review found
+    expect(ours).toMatchObject({ kind: 'fix', title: 'From a fork', author: 'mika', closesIssue: fork.number, state: 'waiting_ci', reviewVerdict: 'approve' });
+    expect(ours.brief).toContain(`Continue pull request #${fork.number} "From a fork" by mika`);
+    expect(ours.brief).toContain('Off by one');
+    expect(h.workspace.task(ours.id)!.files.map((file) => file.path)).toContainEqual(expect.stringMatching(/theirs\.ts$/));
+    expect(h.workspace.pushes).toEqual([expect.objectContaining({ taskId: ours.id, branch: ours.branch, sha: ours.headSha })]);
+    expect(ours.branch).toMatch(/^agent\//);
+    // its pull request says whose work it is, and ends with the trailer that names them on the merged commit
+    const opened = h.github.publications().find((c) => c.method === 'createDraftPr')!.args[1] as { body: string };
+    expect(opened.body).toContain(`Closes #${fork.number}`);
+    expect(opened.body).toMatch(new RegExp(`This continues #${fork.number} by @mika: their commits are on this branch as they wrote them[^\\n]*\\n\\nCo-authored-by: Mika Example <mika@example\\.com>$`));
+    expect(theirs).not.toBe(ours.headSha);
+    await h.core.stop();
+  });
+
+  it('says why a pull request that was taken over is back with its author when the rules stop the fix after all', async () => {
     const h = harness();
     await h.enable();
     h.policy(`${VALIDATION}  runContributorCode: host\n`);
@@ -1101,8 +1134,11 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     const fork = h.pr('From a fork', { pr: { headRef: 'patch-1', isFork: true, headRepo: 'mika/app' } });
     await h.settle();
     expect(h.core.taskAction(h.task(fork.number, 'pr_review').id, { action: 'take_over' }, USER).ok).toBe(true);
+    // their code may no longer run here by the time it is reviewed again
+    h.policy(VALIDATION);
     await h.settle();
-    expect(h.task(fork.number, 'pr_review')).toMatchObject({ state: 'changes_requested', stateReason: expect.stringContaining('it cannot be fixed here (The pull request’s branch cannot be written to') });
+    expect(h.task(fork.number, 'pr_review')).toMatchObject({ state: 'changes_requested', stateReason: expect.stringContaining('it cannot be fixed here (') });
+    expect(h.tasks().filter((t) => t.kind === 'fix')).toEqual([]);
     expect(h.workspace.pushes).toEqual([]);
     await h.core.stop();
   });

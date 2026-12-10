@@ -1,12 +1,12 @@
 import { NEEDS_APPROVAL, canTakeOver, canTransition, isTerminal, madeHere, ownWork, taskRef } from '@craftops/contracts';
-import type { Actor, AgentRole, AgentRunRequest, AgentRunResult, ChatChoice, Check, CiCheck, DiscussionEntry, ImplementOutput, PlanOutput, Policy, PublicationRequest, Repo, RepoRef, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
+import type { Actor, AgentRole, AgentRunRequest, AgentRunResult, ChatChoice, Check, CiCheck, DiscussionEntry, Finding, ImplementOutput, PlanOutput, Policy, PublicationRequest, Repo, RepoRef, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
 import { branchNameFor, checkPublication, contributorBranchRefusals, isRestricted, matchesAny, renderTemplate } from '@craftops/policy';
 import { heldAlone, scopesOverlap } from '@craftops/scheduler';
 import { RunFailure, errorText } from './engine';
 import type { Ctx, StageContext } from './engine';
 import { attachmentDir, attachmentPath } from './chat';
 import { randomUUID } from 'node:crypto';
-import { MAX_FEATURES, SYSTEM_PROMPT, commitBody, commitSubject, implementPrompt, mustFix, planPrompt, publishable, questionComment, reviewComment, reviewPrompt, thankable, triagePrompt, validationSummary, withoutIssue } from './prompts';
+import { MAX_FEATURES, SYSTEM_PROMPT, commitBody, commitSubject, continuationBrief, continuationCredit, implementPrompt, mustFix, planPrompt, publishable, questionComment, reviewComment, reviewPrompt, thankable, triagePrompt, validationSummary, withoutIssue } from './prompts';
 import type { FixCommit, OperatorMessage, PullRequestContext } from './prompts';
 import { FRESH_TASK } from './store';
 import type { EventInput, TaskPatch, TransitionInput } from './store';
@@ -114,7 +114,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     if (task.kind === 'feature' || task.kind === 'fix') {
       // the issue it answers is part of the request; when GitHub cannot be asked, the brief is enough to work from
       const issue = task.closesIssue === null ? null : await github.getWorkItem(repo, task.closesIssue).catch(() => null);
-      const asked = issue ? `\n\nThe open issue that asks for this, #${issue.number} "${issue.title}":\n${issue.body}` : '';
+      const asked = issue ? `\n\n${issue.pr ? 'The pull request this continues' : 'The open issue that asks for this'}, #${issue.number} "${issue.title}":\n${issue.body}` : '';
       return { kind: task.kind, number: task.number, title: task.title, body: `${task.brief ?? ''}${asked}`, url: task.url, state: 'open', merged: false, draft: false, author: task.author, authorAssociation: 'OWNER', labels: [], assignees: [], milestone: null, createdAt: task.createdAt, updatedAt: task.updatedAt, pr: null };
     }
     const item = await github.getWorkItem(repo, task.number);
@@ -185,13 +185,15 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   /** the branch a task's change is measured against: a pull request's own base, the default branch for the bot's work */
   const baseRefOf = (task: Task, repo: Repo) => (task.kind === 'pr_review' && task.baseRef) || repo.defaultBranch;
 
-  /** Bot branch based on the default branch for the bot's own work; a detached checkout of the exact commit for inspection. */
+  /** The commit of someone's pull request that this task's own branch starts from (`continueInOwnPr`). */
+  const continues = (taskId: string) => store.note.get('continues', taskId);
+  /** Bot branch based on the default branch for the bot's own work, or on the commit it continues; a detached checkout of the exact commit for inspection. */
   async function openWorkspace(task: Task, repo: Repo, policy: Policy) {
     const access = await github.gitAccess(repo);
     const branch = task.branch ?? branchNameFor(task, policy);
     const ws = await workspace.prepare({
       taskId: task.id, repo: { owner: repo.owner, name: repo.name }, cloneUrl: access.url, authHeader: access.authHeader,
-      baseRef: baseRefOf(task, repo), branch, ...(inspecting(task) && task.headSha ? { checkoutSha: task.headSha } : {}), locations: ctx.policy(null).storage.locations,
+      baseRef: baseRefOf(task, repo), branch, ...(inspecting(task) && task.headSha ? { checkoutSha: task.headSha } : {}), ...(continues(task.id) && { startSha: continues(task.id)! }), locations: ctx.policy(null).storage.locations,
     });
     return { ...ws, branch, access };
   }
@@ -241,6 +243,22 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     if ((upToDate ? upToDateRounds(task.id) >= MAX_UP_TO_DATE : task.revision >= policy.review.maxRevisions) || store.note.get('fix_gave_up', task.id) === (fixBase(task.id) ?? task.headSha)) return false;
     // GitHub is asked about the branch only when nothing else already says no
     return fixRefusal(task, repo, policy, pr.headRef, theirBranch(pr), upToDate) === null && !(await github.isBranchProtected(headRepoOf(repo, pr), pr.headRef));
+  }
+  /**
+   * A pull request a person took over whose branch takes no push is continued in one of ours: a task made here whose
+   * branch starts from their commits, so they stay the author of what they wrote, and whose pull request names them.
+   * The review of theirs ends here; what it found is what the new task is asked to fix.
+   */
+  function continueInOwnPr(task: Task, findings: Finding[], input: TransitionInput): void {
+    const at = store.iso();
+    const seq = `fix_seq:${task.repoId}`;
+    const number = Number(store.meta.get(seq) ?? 0) + 1;
+    store.meta.set(seq, String(number));
+    // taken over by a person, so it does not wait to be started
+    const next = store.insertTask({ ...FRESH_TASK, id: randomUUID(), repoId: task.repoId, kind: 'fix', number, title: task.title, brief: continuationBrief(task, findings), closesIssue: task.number, url: task.url, author: task.author, startedAt: at, priority: task.priority, policyVersion: ctx.policyVersion(), createdAt: at });
+    store.note.set('continues', next.id, task.headSha);
+    store.event({ type: 'task.created', repoId: task.repoId, taskId: next.id, runId: input.runId ?? null, message: `${taskRef(next)} continues ${taskRef(task)} by ${task.author}: its branch takes no push, so the work goes on in a pull request of its own that starts from their commits` });
+    store.transition(task.id, 'superseded', { ...input, reason: `Continued as ${taskRef(next)}: its branch takes no push, so their commits go into a pull request of ours that names them, with the fixes on top` });
   }
   /** Why a person cannot have this pull request fixed here; null when it can be taken over. Whether its branch takes a push shows at the review. */
   const takeOverRefusal = (task: Task): string | null =>
@@ -704,6 +722,9 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     // someone else's pull request that has to change, or conflicts with its base, is fixed here when the rules allow it
     const fixable = pr !== undefined && item.pr !== null && ((verdict === 'request_changes' && output.findings.some(mustFix)) || (verdict === 'approve' && pr.conflictsWith !== null));
     const fix = fixable && (await mayFix(task, repo, policy, item.pr!, verdict === 'approve'));
+    // one a person took over that only its branch keeps from being fixed is continued on a branch of ours, which the default branch takes
+    const carryOn = fixable && !fix && verdict === 'request_changes' && onto === null && takenOver(task.id) && store.note.get('fix_gave_up', task.id) === null
+      && baseRefOf(task, repo) === repo.defaultBranch && fixRefusal(task, repo, policy, task.branch, WRITABLE) === null;
     const applied = rt.complete(run, { sha: head }, (fresh) => {
       const findings = store.setFindings(task.id, run.id, head, output.findings);
       agentSays(run, `${VERDICT_WORDS[verdict]} ${output.summary}`);
@@ -714,7 +735,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       if (pr?.conflictsWith) store.note.set('conflict', task.id, head);
       // The intent to comment is recorded with the review itself, so a crash before it is posted is repaired at the next start.
       // A commit that is being fixed, or is not on GitHub yet, gets no comment: the one after the push says it all.
-      if (isPr && policy.publishing.postReviewComments && !fix && onto === null) store.publications.begin(task.id, 'comment', head);
+      // nor does one that is continued in a pull request of ours: that one refers to theirs
+      if (isPr && policy.publishing.postReviewComments && !fix && !carryOn && onto === null) store.publications.begin(task.id, 'comment', head);
       if (verdict === 'needs_human') store.transition(task.id, 'blocked', { ...input, reason: `The reviewer asks for a human: ${firstLine(output.summary)}` });
       else if (fix) {
         store.note.set('fix_up_to_date', task.id, verdict === 'approve' ? '1' : null);
@@ -725,7 +747,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         // the bot's own commit is published next, and so is a fix; for anyone else's commit, CI decides between ready and waiting
         store.updateTask(task.id, patch);
         if (others && onto === null) settleCi(task.id, head, ci, { runId: run.id, data: input.data });
-      } else if (isPr) {
+      } else if (carryOn) continueInOwnPr(fresh, findings, input);
+      else if (isPr) {
         // their own pull request that was being fixed here has no other author to wait for: it is theirs to fix, or to hand back with a retry
         // one a person took over says why it is back with its author
         const mine = !task.contributorOwned;
@@ -907,7 +930,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         const vars = { issue: issueOf(task), validation: validationSummary(local), review: review === null ? 'No review was required by the rules.' : publishable(review, 4000) };
         const created = await github.createDraftPr(repo, {
           head: branch, base: repo.defaultBranch, title: renderTemplate(templateFor(task, publishing.prTitle), { ...vars, summary: firstLine(task.title) }),
-          body: renderTemplate(templateFor(task, publishing.prBodyTemplate), { ...vars, summary: publishable(store.note.get('description', taskId) ?? task.plan ?? task.title, 6000) }),
+          body: renderTemplate(templateFor(task, publishing.prBodyTemplate), { ...vars, summary: publishable(store.note.get('description', taskId) ?? task.plan ?? task.title, 6000) }) + (await creditOf(task, repo)),
         });
         pr = { ...created, headSha: head };
       }
@@ -925,6 +948,14 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     } finally {
       rt.busy.delete(taskId);
     }
+  }
+
+  /** What the pull request of a task that continues someone's says about them, last in its description; empty for any other task. */
+  async function creditOf(task: Task, repo: Repo): Promise<string> {
+    const theirs = continues(task.id);
+    if (theirs === null || task.closesIssue === null) return '';
+    const ws = await openWorkspace(task, repo, ctx.policy(repo.id));
+    return continuationCredit(task.closesIssue, thankable(task.author, await github.botLogin()), await workspace.authors(ws.path, ws.baseSha, theirs));
   }
 
   /**
