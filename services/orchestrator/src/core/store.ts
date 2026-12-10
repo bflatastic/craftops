@@ -106,9 +106,10 @@ export interface TransitionInput {
  * up_to_date_rounds: how often the task's pull request was brought up to date with its base branch; that costs no revision and has its own limit.
  * question: the comment that asks the reporter of the task's issue for what is missing, as the agent wrote it.
  * questions: how often that reporter was asked; there is a limit to it.
+ * continues: the commit of someone's pull request that this task's own branch starts from; its pull request replaces theirs and credits them.
  * taken_over: when a person asked to have this pull request of someone else fixed here; it stands in for `publishing.fixReviewedPrs` for this task.
  */
-export type TaskNote = 'item_closed' | 'covered_by' | 'duplicate_of' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact' | 'fix_base' | 'fix_commits' | 'fix_gave_up' | 'fix_up_to_date' | 'conflict' | 'up_to_date_rounds' | 'ci_skipped' | 'ci_failed' | 'question' | 'questions' | 'commit_title' | 'description' | 'run_now' | 'taken_over';
+export type TaskNote = 'item_closed' | 'covered_by' | 'duplicate_of' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact' | 'fix_base' | 'fix_commits' | 'fix_gave_up' | 'fix_up_to_date' | 'conflict' | 'up_to_date_rounds' | 'ci_skipped' | 'ci_failed' | 'question' | 'questions' | 'commit_title' | 'description' | 'run_now' | 'taken_over' | 'continues';
 
 export type Store = ReturnType<typeof createStore>;
 

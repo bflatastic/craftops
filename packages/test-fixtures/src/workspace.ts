@@ -108,11 +108,13 @@ export function createFakeWorkspace(): FakeWorkspace {
     },
     edit: (path) => void (at(path).dirty = true),
 
-    async prepare({ taskId, repo, baseRef, branch, checkoutSha }) {
+    async prepare({ taskId, repo, baseRef, branch, checkoutSha, startSha }) {
       let task = tasks.get(taskId);
       if (!task) {
         const baseSha = fakeSha(`${repo.owner}/${repo.name}:${baseRef}`);
-        task = { taskId, repo: `${repo.owner}/${repo.name}`, branch, baseSha, headSha: baseSha, commits: 0, dirty: false, files: [], patch: '' };
+        // a branch that continues someone's pull request starts at their commit, with their change in it
+        task = { taskId, repo: `${repo.owner}/${repo.name}`, branch, baseSha, headSha: startSha ?? baseSha, commits: 0, dirty: false, files: [], patch: '' };
+        if (startSha) apply(task, [`src/${branch.replace(/[^a-z0-9]+/gi, '-')}/theirs.ts`], `theirs at ${startSha.slice(0, 7)}`);
         tasks.set(taskId, task);
       }
       // a forced checkout: whatever was lying in the worktree is gone
@@ -138,6 +140,7 @@ export function createFakeWorkspace(): FakeWorkspace {
     },
     headSha: async (path) => at(path).headSha,
     setupChanges: async (path) => at(path).files.map((file) => file.path).filter(isAgentSetup),
+    authors: async (_path, baseSha, headSha) => (baseSha === headSha ? [] : ['Mika Example <mika@example.com>']),
     async validate(path, commands, { runner, signal, onLog }) {
       const task = at(path);
       if (runner === 'container' && !ws.container) throw new Error('No container runtime available');

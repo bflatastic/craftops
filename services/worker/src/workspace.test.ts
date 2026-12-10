@@ -40,7 +40,7 @@ function fixture() {
 
   const root = join(dir, 'root');
   const manager = createWorkspaceManager({ rootDir: root, botPrefix: 'agent/' });
-  const prepare = (taskId: string, extra: { authHeader?: string; cloneUrl?: string; checkoutSha?: string; baseRef?: string; branch?: string } = {}) =>
+  const prepare = (taskId: string, extra: { authHeader?: string; cloneUrl?: string; checkoutSha?: string; startSha?: string; baseRef?: string; branch?: string } = {}) =>
     manager.prepare({ taskId, repo: { owner: 'acme', name: 'widgets' }, cloneUrl: remote, authHeader: null, baseRef: 'main', branch: `agent/${taskId}`, ...extra });
   return { dir, remote, seed, root, initSha, manager, prepare };
 }
@@ -163,6 +163,35 @@ describe('workspace manager', { timeout: 90_000 }, () => {
     const reset = sh(remote, 'rev-parse', 'refs/heads/feature');
     await expect(manager.push(ws.path, { branch: 'feature', remoteUrl: remote, authHeader: null, onto: theirs })).rejects.toMatchObject({ name: 'PushRefusedError', message: expect.stringContaining('its head on the remote is') });
     expect(sh(remote, 'rev-parse', 'refs/heads/feature')).toBe(reset);
+  });
+
+  it('starts a branch of its own from someone’s commits, keeps them as they are, and names who wrote them', async () => {
+    const { remote, seed, manager, prepare } = fixture();
+    // their branch: two commits by two people, and one of main merged in
+    sh(seed, 'checkout', '--quiet', '-b', 'patch-1');
+    writeFileSync(join(seed, 'src', 'theirs.txt'), 'one\n');
+    sh(seed, 'add', '-A');
+    sh(seed, '-c', 'commit.gpgsign=false', '-c', 'user.name=Mika Example', '-c', 'user.email=mika@example.com', 'commit', '--quiet', '-m', 'their first');
+    writeFileSync(join(seed, 'src', 'theirs.txt'), 'two\n');
+    sh(seed, 'add', '-A');
+    sh(seed, '-c', 'commit.gpgsign=false', '-c', 'user.name=@everyone', '-c', 'user.email=pat@example.com', 'commit', '--quiet', '-m', 'their second');
+    const theirs = sh(seed, 'rev-parse', 'HEAD');
+    sh(seed, 'push', '--quiet', remote, 'patch-1');
+    sh(seed, 'checkout', '--quiet', 'main');
+
+    const ws = await prepare('t1', { branch: 'agent/fix-1', startSha: theirs });
+    expect(ws.headSha).toBe(theirs);
+    expect(readFileSync(join(ws.path, 'src', 'theirs.txt'), 'utf8')).toBe('two\n');
+    writeFileSync(join(ws.path, 'src', 'ours.txt'), 'fix\n');
+    const ours = (await manager.commitAll(ws.path, 'fix: what the review found'))!.sha;
+    // their commits are under ours, unchanged, and still theirs
+    expect(sh(ws.path, 'rev-parse', `${ours}~1`)).toBe(theirs);
+    expect(sh(ws.path, 'log', '--format=%an', `${ws.baseSha}..${theirs}`).split('\n')).toEqual(['@everyone', 'Mika Example']);
+    // a name that would notify someone is no author line, and the bot's own commit is not theirs
+    expect(await manager.authors(ws.path, ws.baseSha, theirs)).toEqual(['Mika Example <mika@example.com>']);
+    expect(await manager.authors(ws.path, ws.baseSha, ours)).toEqual(['Mika Example <mika@example.com>']);
+    // prepared again, the branch is where the task left it
+    expect((await prepare('t1', { branch: 'agent/fix-1', startSha: theirs })).headSha).toBe(ours);
   });
 
   it('tells which files of the agent setup are not as the base branch has them', async () => {

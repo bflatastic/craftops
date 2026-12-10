@@ -365,7 +365,7 @@ export const SKIP_CI_NOTE =
 
 /** Shown by both apps before someone else's pull request is taken over. */
 export const TAKE_OVER_NOTE =
-  'CraftOps stops waiting for the author and fixes what the review asked for itself. It reviews the pull request again, then pushes the fixes as new commits on top of theirs, never as a force push, so the author sees them on their pull request. If the rules let CraftOps merge, the pull request is merged once a review approves it and its checks pass.';
+  'CraftOps stops waiting for the author and fixes what the review asked for itself. It reviews the pull request again, then pushes the fixes as new commits on top of theirs, never as a force push, so the pull request and its commits stay the author’s. Where their branch takes no push (a fork that allows no edits), CraftOps opens a pull request of its own that starts from their commits, names them, and credits them as co-author. If the rules let CraftOps merge, the pull request is merged once a review approves it and its checks pass.';
 
 export const WORK_LABELS = { pick: 'You pick', automatic: 'Automatic' } as const;
 /** Why the scheduler leaves a task alone in a repository where the user picks the work. */
