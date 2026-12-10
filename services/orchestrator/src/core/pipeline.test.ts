@@ -144,6 +144,7 @@ describe('issue → draft PR pipeline', () => {
   it('bounds the revision loop, resumes the implementer session and keeps review on the other provider', async () => {
     const h = harness();
     await h.enable();
+    h.policy('review:\n  maxRevisions: 2\n');
     h.codex.script.review = (_req, call) => ({ output: changes(`Problem ${call + 1}`) });
     const number = h.issue('Handle empty selections');
     await h.settle();
@@ -152,7 +153,7 @@ describe('issue → draft PR pipeline', () => {
     expect(task).toMatchObject({ state: 'blocked', revision: 2, reviewVerdict: 'request_changes' });
     expect(task.stateReason).toMatch(/Revision limit reached/);
     const implement = h.claude.calls.filter((c) => c.role === 'implement');
-    // default budget: the first attempt plus two revisions
+    // the first attempt plus the two revisions the rules allow
     expect(implement).toHaveLength(3);
     expect(implement[0]!.resumeSession).toBeNull();
     expect(implement[1]!.resumeSession).toBe('claude-session-2');
@@ -200,7 +201,7 @@ describe('issue → draft PR pipeline', () => {
   it('never spends review tokens while validation fails', async () => {
     const h = harness();
     await h.enable();
-    h.policy(VALIDATION);
+    h.policy(`${VALIDATION}review:\n  maxRevisions: 2\n`);
     h.workspace.validation = ({ commands }) => commands.map((c) => ({ name: c.name, command: c.run, required: c.required, status: 'failed', durationMs: 900, outputTail: '1 test failed: zoom.test.ts' }));
     const number = h.issue('Fix zoom rounding');
     await h.settle();

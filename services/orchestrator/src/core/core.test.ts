@@ -123,7 +123,7 @@ describe('policy', () => {
     expect(outOfRange).toBeInstanceOf(PolicyError);
     expect((outOfRange as PolicyError).issues).toEqual([{ path: 'concurrency.global', message: 'Must be at most 16.' }]);
     expect((attempt('concurency:\n  global: 3\n') as PolicyError).issues[0]).toMatchObject({ path: 'concurency' });
-    expect((attempt('review: { maxRevisions: 9 }') as PolicyError).issues[0]).toMatchObject({ path: 'review.maxRevisions' });
+    expect((attempt('review: { maxRevisions: 99 }') as PolicyError).issues[0]).toMatchObject({ path: 'review.maxRevisions' });
     expect(attempt('just: [unclosed')).toBeInstanceOf(PolicyError);
 
     expect(h.core.validatePolicy(null, 'concurrency:\n  global: 99\n')).toMatchObject({ ok: false, effective: null, issues: [{ path: 'concurrency.global' }] });
@@ -216,7 +216,7 @@ describe('policy', () => {
     expect(h.core.repos()[0]!.policyOverride).toBe('review:\n  maxRevisions: 0\n');
     expect(h.core.policyHistory(repo.id)).toHaveLength(1);
     expect(() => h.core.updatePolicy({ repoId: 'nope', yaml: '' }, USER)).toThrow(PolicyError);
-    expect(() => h.core.patchRepo(repo.id, { policyOverride: 'review:\n  maxRevisions: 7\n' }, USER)).toThrow(PolicyError);
+    expect(() => h.core.patchRepo(repo.id, { policyOverride: 'review:\n  maxRevisions: 99\n' }, USER)).toThrow(PolicyError);
     expect(h.core.repos()[0]!.policyOverride).toBe('review:\n  maxRevisions: 0\n');
 
     // the override decides: no revision at all for this repository
