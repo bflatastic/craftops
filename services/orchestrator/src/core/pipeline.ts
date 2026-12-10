@@ -1,4 +1,4 @@
-import { NEEDS_APPROVAL, canTransition, isTerminal, madeHere, ownWork, taskRef } from '@craftops/contracts';
+import { NEEDS_APPROVAL, canTakeOver, canTransition, isTerminal, madeHere, ownWork, taskRef } from '@craftops/contracts';
 import type { Actor, AgentRole, AgentRunRequest, AgentRunResult, ChatChoice, Check, CiCheck, DiscussionEntry, ImplementOutput, PlanOutput, Policy, PublicationRequest, Repo, RepoRef, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
 import { branchNameFor, checkPublication, contributorBranchRefusals, isRestricted, matchesAny, renderTemplate } from '@craftops/policy';
 import { heldAlone, scopesOverlap } from '@craftops/scheduler';
@@ -202,6 +202,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   const fixBase = (taskId: string) => store.note.get('fix_base', taskId);
   /** Our commits on someone's pull request only bring it up to date with its base branch (see `PublicationRequest.upToDate`). */
   const onlyUpToDate = (taskId: string) => store.note.get('fix_up_to_date', taskId) !== null;
+  /** A person asked to have this pull request of someone else fixed here (the `take_over` action). */
+  const takenOver = (taskId: string) => store.note.get('taken_over', taskId) !== null;
   /**
    * How often one pull request is brought up to date with its base branch. That costs no revision, so this is its limit:
    * a branch that conflicts again and again is not getting there, and a person merges it.
@@ -222,14 +224,27 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
    * `upToDate`: the review approved it and only a conflict with its base branch is to be resolved, which needs no switch in the rules.
    * Neither does a pull request opened by the person CraftOps acts as: there is no other author to ask.
    */
+  /** A branch that took a push of ours before, or that GitHub is asked about later: only the rules and the repository are asked. */
+  const WRITABLE = { fork: true, writable: true };
+  /**
+   * Why nothing may be pushed to someone's pull request, as far as the repository and the rules say; null when they allow it.
+   * `asked`: a person wants this one fixed here, which stands in for `publishing.fixReviewedPrs`.
+   */
+  function fixRefusal(task: Task, repo: Repo, policy: Policy, branch: string | null, theirs: PublicationRequest['theirBranch'], upToDate = false, asked = takenOver(task.id)): string | null {
+    if (!repo.enabled || repo.mode !== 'draft_pr') return 'Its repository is disabled or read-only, so nothing can be pushed to it.';
+    // a fix needs something to vouch for it before it is pushed or merged
+    if (!policy.validation.requireCi && !policy.validation.commands.length) return 'A fix needs something to vouch for it, and the rules name neither CI nor a validation command.';
+    return contributorBranchRefusals({ repo, policy, task, branch, branchProtected: false, theirBranch: theirs, upToDate, takenOver: asked })[0] ?? null;
+  }
   async function mayFix(task: Task, repo: Repo, policy: Policy, pr: PullHead, upToDate: boolean): Promise<boolean> {
     // bringing a pull request up to date costs none of the fixes, and has its own limit
-    if (!repo.enabled || repo.mode !== 'draft_pr' || (upToDate ? upToDateRounds(task.id) >= MAX_UP_TO_DATE : task.revision >= policy.review.maxRevisions) || store.note.get('fix_gave_up', task.id) === (fixBase(task.id) ?? task.headSha)) return false;
-    // a fix needs something to vouch for it before it is pushed or merged
-    if (!policy.validation.requireCi && !policy.validation.commands.length) return false;
+    if ((upToDate ? upToDateRounds(task.id) >= MAX_UP_TO_DATE : task.revision >= policy.review.maxRevisions) || store.note.get('fix_gave_up', task.id) === (fixBase(task.id) ?? task.headSha)) return false;
     // GitHub is asked about the branch only when nothing else already says no
-    return contributorBranchRefusals({ repo, policy, task, branch: pr.headRef, branchProtected: false, theirBranch: theirBranch(pr), upToDate }).length === 0 && !(await github.isBranchProtected(headRepoOf(repo, pr), pr.headRef));
+    return fixRefusal(task, repo, policy, pr.headRef, theirBranch(pr), upToDate) === null && !(await github.isBranchProtected(headRepoOf(repo, pr), pr.headRef));
   }
+  /** Why a person cannot have this pull request fixed here; null when it can be taken over. Whether its branch takes a push shows at the review. */
+  const takeOverRefusal = (task: Task): string | null =>
+    canTakeOver(task) ? fixRefusal(task, repoOf(task), ctx.policy(task.repoId), task.branch, WRITABLE, false, true) : 'Only someone else’s pull request that waits for its author can be taken over';
 
   /**
    * Stops fixing someone's pull request. Our commits that are not pushed are left behind, and the commit that is on
@@ -335,7 +350,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       // a commit CraftOps pushed onto someone's pull request is its own to fix too, while the rules and the fixes last
       const pushedByUs = store.publications.get(taskId, 'push_branch', sha)?.status === 'done' && store.note.get('fix_gave_up', taskId) !== sha && task.revision < policy.review.maxRevisions;
       // the branch took our push before: only the rules are asked again
-      if (failed && pushedByUs && !contributorBranchRefusals({ repo: repoOf(task), policy, task, branch: task.branch, branchProtected: false, theirBranch: { fork: true, writable: true }, upToDate: onlyUpToDate(taskId) }).length) {
+      if (failed && pushedByUs && !contributorBranchRefusals({ repo: repoOf(task), policy, task, branch: task.branch, branchProtected: false, theirBranch: WRITABLE, upToDate: onlyUpToDate(taskId), takenOver: takenOver(taskId) }).length) {
         return rt.revise(task, `${problem} — fixing it`, 'The fixes for this pull request are used up', next);
       }
       if (task.state === 'reviewing') {
@@ -712,7 +727,11 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         if (others && onto === null) settleCi(task.id, head, ci, { runId: run.id, data: input.data });
       } else if (isPr) {
         // their own pull request that was being fixed here has no other author to wait for: it is theirs to fix, or to hand back with a retry
-        const next = !task.contributorOwned && store.note.get('fix_gave_up', task.id) !== null ? 'CraftOps stopped fixing it. Retry to have it fixed again' : 'waiting for the author';
+        // one a person took over says why it is back with its author
+        const mine = !task.contributorOwned;
+        const refused = !mine && takenOver(task.id) && item.pr !== null ? fixRefusal(task, repo, policy, item.pr.headRef, theirBranch(item.pr)) : null;
+        const next = (mine || takenOver(task.id)) && store.note.get('fix_gave_up', task.id) !== null ? `CraftOps stopped fixing it. ${mine ? 'Retry' : 'Take it over again'} to have it fixed again`
+          : refused ? `it cannot be fixed here (${refused.replace(/\.$/, '')}), so it waits for the author` : 'waiting for the author';
         store.transition(task.id, 'changes_requested', { ...input, reason: `Review found ${plural(findings.length, 'issue')} on ${short(head)} — ${next}` });
       }
       else rt.revise(fresh, `Review requested changes (${plural(findings.length, 'finding')})`, `Revision limit reached: the review still requests changes after ${plural(fresh.revision, 'revision')}`, input);
@@ -730,7 +749,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const skipped = ciSkipped(task.id, task.headSha);
     const required = task.headSha === null ? [] : store.checksOf(task.id).filter((c) => c.sha === task.headSha && c.required && !(skipped && c.source === 'ci'));
     return {
-      repo, policy, operation, task, branchProtected, serverMode: ctx.opts.mode, branch: task.branch, base: ownWork(task) ? repo.defaultBranch : task.baseRef,
+      repo, policy, operation, task, branchProtected, serverMode: ctx.opts.mode, branch: task.branch, base: ownWork(task) ? repo.defaultBranch : task.baseRef, takenOver: takenOver(task.id),
       changedFiles: store.artifact(task.id).changedFiles.map((f) => f.path),
       // "no required check" is only acceptable evidence when CI must still pass before the PR counts as ready
       requiredChecksPassed: required.every((c) => c.status === 'passed') && (required.length > 0 || policy.validation.requireCi),
@@ -1201,5 +1220,5 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
   }
 
   const stages: Record<AgentRole, (stage: StageContext) => Promise<void>> = { triage, implement, validate, review, plan };
-  return { stages, conclude, reviewDone, settleCi, skipCi, postReviewComment, markReady, autoMerge, checkConflict, resolveFailedCi, deleteMergedBranch, askReporter };
+  return { stages, conclude, reviewDone, settleCi, skipCi, takeOverRefusal, postReviewComment, markReady, autoMerge, checkConflict, resolveFailedCi, deleteMergedBranch, askReporter };
 }

@@ -169,6 +169,13 @@ describe('checkPublication: pushing a fix onto someone else’s pull request', (
     expect(checkPublication(fix({ upToDate: true, policy: Policy.parse({ validation: { runContributorCode: 'host' } }) }))).toEqual({ allowed: true, reasons: [] });
     expectDenied(fix({ upToDate: true, policy: Policy.parse({}) }), /runContributorCode is not "host"/);
   });
+  it('needs no rule for fixing a pull request a person took over, but still everything else', () => {
+    const host = Policy.parse({ validation: { runContributorCode: 'host' } });
+    expect(checkPublication(fix({ takenOver: true, policy: host }))).toEqual({ allowed: true, reasons: [] });
+    expectDenied(fix({ takenOver: true, policy: Policy.parse({}) }), /runContributorCode is not "host"/);
+    expectDenied(fix({ takenOver: true, policy: host, theirBranch: { fork: true, writable: false } }), /cannot be written to/);
+    expectDenied(fix({ takenOver: true, policy: host, branch: 'main' }), /protected/);
+  });
   it('needs the rule for running their code here', () => expectDenied(fix({ policy: Policy.parse({ publishing: { fixReviewedPrs: true }, validation: { runContributorCode: 'container_only' } }) }), /runContributorCode is not "host"/));
   it('denies a branch it may not write to', () => {
     expectDenied(fix({ theirBranch: { fork: true, writable: false } }), /cannot be written to/);

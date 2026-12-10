@@ -114,6 +114,11 @@ describe('legal actions', () => {
     // CI can be skipped only while a task waits for it
     expect(legalActions([{ ...queued, state: 'waiting_ci' }])).toEqual(['pause', 'cancel', 'skip_ci', 'reprioritize', 'delete']);
     expect(isLegal(queued, 'skip_ci')).toBe(false);
+    // someone else's pull request that waits for its author can be taken over; one's own is retried
+    const theirs = { ...queued, kind: 'pr_review' as const, state: 'changes_requested' as const, contributorOwned: true };
+    expect(legalActions([theirs])).toEqual(['pause', 'cancel', 'take_over', 'reprioritize', 'delete']);
+    expect(legalActions([{ ...theirs, contributorOwned: false }])).toEqual(['pause', 'cancel', 'retry', 'reprioritize', 'delete']);
+    expect(isLegal({ ...theirs, state: 'ready_for_merge' }, 'take_over')).toBe(false);
   });
   it('offers a bulk action when it is legal for at least one selected task and targets only those', () => {
     expect(legalActions([queued, paused, done])).toEqual(['pause', 'resume', 'cancel', 'reprioritize', 'delete']);

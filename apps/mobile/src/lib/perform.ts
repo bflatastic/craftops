@@ -1,5 +1,5 @@
 import { accepted } from '@craftops/api-client';
-import { DELETE_NOTE, SKIP_CI_NOTE, isActive, taskRef, type Task, type TaskAction } from '@craftops/contracts';
+import { DELETE_NOTE, SKIP_CI_NOTE, TAKE_OVER_NOTE, isActive, taskRef, type Task, type TaskAction } from '@craftops/contracts';
 import * as Haptics from 'expo-haptics';
 import * as Linking from 'expo-linking';
 import { Alert } from 'react-native';
@@ -52,6 +52,7 @@ export async function confirmTaskAction(task: Pick<Task, 'kind' | 'number' | 'st
   if (action.action === 'delete')
     return confirm(`Delete ${taskRef(task)}?`, DELETE_NOTE, 'Delete task', 'Keep task', true);
   if (action.action === 'skip_ci') return confirm(`Skip CI for ${taskRef(task)}?`, SKIP_CI_NOTE, 'Skip CI', 'Keep waiting');
+  if (action.action === 'take_over') return confirm(`Take over ${taskRef(task)}?`, TAKE_OVER_NOTE, 'Take over', 'Keep waiting');
   // pausing mid-run discards that run
   if (action.action === 'pause' && isActive(task.state)) return confirm(`Pause ${taskRef(task)}?`, 'The running agent is stopped. The task goes back to the queue when you resume it.', 'Pause', 'Keep running');
   return true;
