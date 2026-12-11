@@ -34,6 +34,10 @@ describe('legalActions', () => {
     // someone else's pull request that waits for its author is taken over instead
     expect(legalActions('changes_requested', 'operator', false, false, false, false, true)[0]).toBe('take_over');
     expect(legalActions('changes_requested', 'operator', false, false)).not.toContain('take_over');
+    // a merged pull request whose review left findings open can be followed up: the one thing a finished task still starts
+    expect(legalActions('completed', 'operator', false, false, false, false, false, true)).toEqual(['follow_up']);
+    expect(legalActions('completed', 'admin', false, false, false, false, false, true)).toEqual(['follow_up', 'delete']);
+    expect(legalActions('completed', 'operator')).toEqual([]);
     // what waits for an approval is approved, not retried
     expect(legalActions('blocked', 'operator', false, true, true)).toEqual(['approve', 'pause', 'reprioritize', 'cancel']);
   });

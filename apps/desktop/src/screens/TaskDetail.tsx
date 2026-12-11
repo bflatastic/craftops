@@ -527,7 +527,7 @@ export function TaskDetail({ id, expanded, onToggleExpand, onClose }: { id: stri
           </div>
         )}
         <div role="group" aria-label="Task actions" className="flex flex-wrap items-center gap-2">
-          <TaskActionButtons tasks={[task]} actions={actions} />
+          <TaskActionButtons tasks={[task]} actions={actions} findings={detail?.findings} />
         </div>
         <ActionOutcomeLine outcome={actions.outcome} />
         {actions.dialog}

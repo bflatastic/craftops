@@ -368,10 +368,12 @@ export function createStore(db: Db, now: () => number) {
         return stored;
       });
     });
-  /** Findings of an earlier review are closed by the next one: what it still sees, it reports again. */
+  /** Closes what is open on a task: the next review reports again what it still sees, and a follow-up task takes the rest on. */
+  const closeFindings = (taskId: string): void => void sql("UPDATE findings SET status = 'addressed' WHERE task_id = ? AND status = 'open'").run(taskId);
+  /** Findings of an earlier review are closed by the next one. */
   const setFindings = (taskId: string, runId: string, sha: string, findings: Array<Omit<Finding, 'id' | 'taskId' | 'runId' | 'sha' | 'status'>>): Finding[] =>
     write(() => {
-      sql("UPDATE findings SET status = 'addressed' WHERE task_id = ? AND status = 'open'").run(taskId);
+      closeFindings(taskId);
       return findings.map((finding) => {
         const stored: Finding = { ...finding, id: randomUUID(), taskId, runId, sha, status: 'open' };
         put(T.findings, stored);
@@ -465,7 +467,7 @@ export function createStore(db: Db, now: () => number) {
     locks, lock,
     checksOf: (taskId: string): Check[] => select(T.checks, 'WHERE task_id = ? ORDER BY rowid', taskId),
     findingsOf: (taskId: string): Finding[] => select(T.findings, 'WHERE task_id = ? ORDER BY rowid', taskId),
-    setChecks, setFindings, artifact, setArtifact, runLog, chat,
+    setChecks, setFindings, closeFindings, artifact, setArtifact, runLog, chat,
     publications, backoffs, policies,
 
     /** false when this delivery was already recorded */
