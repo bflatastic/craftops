@@ -1,5 +1,5 @@
-import { DELETE_NOTE, PRIORITY_LABELS, SKIP_CI_NOTE, TAKE_OVER_NOTE, taskRef, type ActionResult, type Task, type TaskAction } from '@craftops/contracts';
-import { Check, ChevronDown, Pause, Play, RotateCcw, SkipForward, Trash2, Wrench, X, Zap } from 'lucide-react';
+import { DELETE_NOTE, FOLLOW_UP_NOTE, PRIORITY_LABELS, SKIP_CI_NOTE, TAKE_OVER_NOTE, canFollowUp, taskRef, type ActionResult, type Finding, type Task, type TaskAction } from '@craftops/contracts';
+import { Check, ChevronDown, CornerDownRight, Pause, Play, RotateCcw, SkipForward, Trash2, Wrench, X, Zap } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useSession } from '../app/session';
 import { errorMessage, useGate, useRepoMap } from '../app/store';
@@ -20,6 +20,7 @@ const CONFIRMED = {
   delete: { note: DELETE_NOTE, danger: true, for: false },
   skip_ci: { note: SKIP_CI_NOTE, danger: false, for: true },
   take_over: { note: TAKE_OVER_NOTE, danger: false, for: false },
+  follow_up: { note: FOLLOW_UP_NOTE, danger: false, for: false },
 } as const;
 type Confirmed = keyof typeof CONFIRMED;
 const asksFirst = (action: TaskActionName): action is Confirmed => action in CONFIRMED;
@@ -65,7 +66,7 @@ export function useTaskActions(onDeleted?: (ids: string[]) => void) {
 
   const targets = asking ? legalTargets(asking.tasks, asking.action, repos) : [];
   const ask = asking ? CONFIRMED[asking.action] : null;
-  // "Cancel task #12", "Cancel 3 tasks", "Take over task #12", "Skip CI for #12", "Skip CI for 3 tasks"
+  // "Cancel task #12", "Cancel 3 tasks", "Take over task #12", "Follow up on task #12", "Skip CI for #12", "Skip CI for 3 tasks"
   const verb = asking ? ACTION_LABEL[asking.action] : '';
   const one = targets.length === 1;
   const phrase = `${verb} ${ask?.for ? 'for ' : one ? 'task ' : ''}${one ? taskRef(targets[0]!) : `${targets.length} tasks`}`;
@@ -116,8 +117,11 @@ const priorityItems = (tasks: readonly Task[], actions: TaskActions): MenuItemDe
     onSelect: () => actions.request(tasks, { action: 'reprioritize', priority }),
   }));
 
-/** Buttons for exactly the actions that are legal for `tasks`; a partial count is shown when not every task qualifies. */
-export function TaskActionButtons({ tasks, actions }: { tasks: readonly Task[]; actions: TaskActions }) {
+/**
+ * Buttons for exactly the actions that are legal for `tasks`; a partial count is shown when not every task qualifies.
+ * `findings`: those of the one task shown, where they are loaded. What its review left open can then be followed up.
+ */
+export function TaskActionButtons({ tasks, actions, findings }: { tasks: readonly Task[]; actions: TaskActions; findings?: readonly Finding[] }) {
   const gate = useGate();
   const legal = legalActions(tasks, actions.repos);
   const single = tasks.length === 1 ? tasks[0]! : null;
@@ -132,6 +136,11 @@ export function TaskActionButtons({ tasks, actions }: { tasks: readonly Task[]; 
           </Button>
         );
       })}
+      {single && findings && canFollowUp(single, findings) && (
+        <Button icon={<CornerDownRight size={14} aria-hidden />} pending={actions.pending === 'follow_up'} disabled={!!actions.pending} disabledReason={gate} onClick={() => actions.request([single], { action: 'follow_up' })}>
+          Follow up
+        </Button>
+      )}
       {legal.includes('reprioritize') && (
         <Menu
           trigger={

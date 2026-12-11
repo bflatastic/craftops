@@ -174,6 +174,8 @@ export const TaskAction = z.discriminatedUnion('action', [
   z.object({ action: z.literal('retry') }),
   // fix someone else's pull request here instead of waiting for its author, whatever `publishing.fixReviewedPrs` says
   z.object({ action: z.literal('take_over') }),
+  // do what the review left open on a merged pull request in a task of its own
+  z.object({ action: z.literal('follow_up') }),
   // stop waiting for the checks on the commit the task is at; a new commit waits again
   z.object({ action: z.literal('skip_ci') }),
   z.object({ action: z.literal('reprioritize'), priority: Priority }),

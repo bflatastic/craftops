@@ -142,8 +142,8 @@ export const pickableTasks = (tasks: readonly Task[], repos: RepoLookup) => sort
 /* ───────────── actions ───────────── */
 
 export type TaskActionName = TaskAction['action'];
-export const ACTION_LABEL: Record<TaskActionName, string> = { start: 'Start', run_now: 'Run now', approve: 'Approve', pause: 'Pause', resume: 'Resume', cancel: 'Cancel', retry: 'Retry', take_over: 'Take over', skip_ci: 'Skip CI', reprioritize: 'Set priority', delete: 'Delete' };
-export const ACTION_DONE: Record<TaskActionName, string> = { start: 'started', run_now: 'set to run now', approve: 'approved', pause: 'paused', resume: 'resumed', cancel: 'cancelled', retry: 'queued for retry', take_over: 'taken over', skip_ci: 'set to skip CI', reprioritize: 'reprioritized', delete: 'deleted' };
+export const ACTION_LABEL: Record<TaskActionName, string> = { start: 'Start', run_now: 'Run now', approve: 'Approve', pause: 'Pause', resume: 'Resume', cancel: 'Cancel', retry: 'Retry', take_over: 'Take over', follow_up: 'Follow up on', skip_ci: 'Skip CI', reprioritize: 'Set priority', delete: 'Delete' };
+export const ACTION_DONE: Record<TaskActionName, string> = { start: 'started', run_now: 'set to run now', approve: 'approved', pause: 'paused', resume: 'resumed', cancel: 'cancelled', retry: 'queued for retry', take_over: 'taken over', follow_up: 'followed up', skip_ci: 'set to skip CI', reprioritize: 'reprioritized', delete: 'deleted' };
 
 /** Mirrors the state machine in contracts; the server remains the authority and answers per task. */
 export function isLegal(task: Task, action: TaskActionName, repos: RepoLookup = NO_REPOS): boolean {
@@ -165,6 +165,9 @@ export function isLegal(task: Task, action: TaskActionName, repos: RepoLookup = 
       return canRetry(task) && !awaitsApproval(task);
     case 'take_over':
       return canTakeOver(task);
+    case 'follow_up':
+      // whether its review left findings open shows in the task pane, which offers it (see `canFollowUp`)
+      return task.state === 'completed';
     case 'skip_ci':
       return task.state === 'waiting_ci';
     case 'reprioritize':

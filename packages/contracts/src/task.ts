@@ -248,7 +248,7 @@ export const Finding = z.object({
   title: z.string(),
   rationale: z.string(),
   suggestion: z.string().nullable(),
-  /** open until a later revision's review no longer reports it */
+  /** open until a later revision's review no longer reports it, or a follow-up task takes it on */
   status: z.enum(['open', 'addressed', 'dismissed']),
 });
 export type Finding = z.infer<typeof Finding>;
@@ -406,6 +406,17 @@ export const canRetry = (task: Pick<Task, 'state'> & Partial<Pick<Task, 'kind' |
  */
 export const canTakeOver = (task: Pick<Task, 'state'> & Partial<Pick<Task, 'kind' | 'contributorOwned'>>): boolean =>
   task.state === 'changes_requested' && task.kind === 'pr_review' && task.contributorOwned === true;
+
+/**
+ * Whether what a review left open can be done in a task of its own: the pull request is merged, and findings that were
+ * not needed for the merge are still open. Following up closes them here, so it is offered once.
+ */
+export const canFollowUp = (task: Pick<Task, 'state'>, findings: ReadonlyArray<Pick<Finding, 'status'>>): boolean =>
+  task.state === 'completed' && findings.some((finding) => finding.status === 'open');
+
+/** Shown by both apps before the open findings of a merged pull request become a task. */
+export const FOLLOW_UP_NOTE =
+  'CraftOps starts a task of its own for what the review left open on this merged pull request, and opens a new pull request for it. That work is reviewed like anything else CraftOps does. The findings are closed here and go with the new task.';
 
 /** Shown with the grants when a repository is enabled: what starts, and what does not. */
 export const enableNote = (repo: Pick<Repo, 'autoStart'>): string =>

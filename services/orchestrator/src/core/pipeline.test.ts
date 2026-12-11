@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_POLICY, noticeState } from '@craftops/contracts';
+import { DEFAULT_POLICY, noticeState, taskRef } from '@craftops/contracts';
 import type { GitHubPort, ReviewOutput } from '@craftops/contracts';
 import { branchNameFor } from '@craftops/policy';
 import { createFakeGitHub, createFakeWorkspace, workItemNumberOf } from '@craftops/test-fixtures';
@@ -138,6 +138,38 @@ describe('issue → draft PR pipeline', () => {
       expect(system).toContain(`${everywhere}## Contributors\n\nThank the author.`);
       expect(system).not.toContain('## Testing');
     }
+    await h.core.stop();
+  });
+
+  it('follows up on what the review left open once the pull request is merged, in a fix of its own, and only once', async () => {
+    const h = harness();
+    await h.enable();
+    h.codex.script.review = [{ output: { verdict: 'approve', summary: 'Correct.', findings: [{ severity: 'minor', file: 'src/issue-1/change-1.ts', line: 1, title: 'Cover the empty case', rationale: 'No test reaches it.', suggestion: null }] } }, {}];
+    const number = h.issue('Add a zoom reset shortcut');
+    await h.settle();
+    const task = h.task(number);
+    // not while the pull request is still open
+    expect(h.core.taskAction(task.id, { action: 'follow_up' }, USER)).toMatchObject({ ok: false, error: 'Only a task whose pull request is merged can be followed up' });
+    h.github.setChecks(REPO, task.headSha!, [{ name: 'build', status: 'passed' }]);
+    await h.settle();
+    h.github.merge(REPO, task.prNumber!);
+    await h.settle();
+    expect(h.task(number).state).toBe('completed');
+
+    expect(h.core.taskAction(task.id, { action: 'follow_up' }, USER)).toMatchObject({ ok: true });
+    const fix = h.tasks().find((t) => t.kind === 'fix')!;
+    expect(fix).toMatchObject({ number: 1, title: `Follow-up to #${task.prNumber}: Add a zoom reset shortcut`, author: USER.id, startedAt: expect.any(String) });
+    expect(fix.brief).toContain(`Pull request #${task.prNumber} "Add a zoom reset shortcut" is merged.`);
+    expect(fix.brief).toContain('[minor] src/issue-1/change-1.ts:1 Cover the empty case');
+    // the findings went with it, the merged task says where, and there is nothing left to follow up on
+    expect(h.detail(number).findings.map((f) => f.status)).toEqual(['addressed']);
+    expect(h.task(number)).toMatchObject({ state: 'completed', stateReason: `Pull request #${task.prNumber} was merged. Followed up in ${taskRef(fix)}` });
+    expect(h.core.taskAction(task.id, { action: 'follow_up' }, USER)).toMatchObject({ ok: false, error: 'The review left nothing open on this task to follow up on' });
+    expect(h.tasks().filter((t) => t.kind === 'fix')).toHaveLength(1);
+    // it is worked on like anything a person asks for here
+    await h.settle();
+    expect(h.claude.calls.findLast((c) => c.role === 'implement')!.prompt).toContain('Cover the empty case');
+    expect(h.tasks().find((t) => t.id === fix.id)).toMatchObject({ state: 'waiting_ci', reviewVerdict: 'approve' });
     await h.core.stop();
   });
 

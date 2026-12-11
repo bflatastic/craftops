@@ -3,7 +3,7 @@ import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { backup as sqliteBackup } from 'node:sqlite';
-import { KIND_LABELS, PARKED_STATES, RuleFile, awaitsApproval, awaitsStart, canRetry, canRunNow, canTransition, chatFilesProblem, isTerminal, ownWork, repoSlug, resumeTarget, ruleFilesProblem, taskRef } from '@craftops/contracts';
+import { KIND_LABELS, PARKED_STATES, RuleFile, awaitsApproval, awaitsStart, canFollowUp, canRetry, canRunNow, canTransition, chatFilesProblem, isTerminal, ownWork, repoSlug, resumeTarget, ruleFilesProblem, taskRef } from '@craftops/contracts';
 import type { ActionResult, Actor, Change, NewTaskBody, Policy, PolicyDocument, PolicyIssue, PolicyUpdate, Repo, SendMessageBody, ServerStatus, SetupItem, Task, TaskAction, TaskState } from '@craftops/contracts';
 import { DEFAULT_POLICY_YAML, DEFAULT_RULE_FILES, DEFAULT_WORKFLOW_MD, RULE_FILES_VERSION, resolvePolicy, upgradeRuleFiles, upgradeWorkflowMd } from '@craftops/policy';
 import { heldAlone, scopesOverlap } from '@craftops/scheduler';
@@ -13,6 +13,7 @@ import { migrate, openDb } from '../db';
 import { attachmentDir, attachmentPath } from './chat';
 import { createEngine, errorText } from './engine';
 import { TRIAGE_DECLINED, mergedEarly } from './pipeline';
+import { followUpBrief } from './prompts';
 import type { Ctx } from './engine';
 import { MIGRATIONS } from './migrations';
 import { INELIGIBLE, createReconciler } from './reconcile';
@@ -196,6 +197,15 @@ export function createCore(opts: CoreOptions): Core {
     return policyDocument(repoId);
   }
 
+  /** A feature or a fix that a person asked for: numbered within its repository, and not waiting to be started. */
+  function insertMadeHere(repo: Repo, kind: 'feature' | 'fix', fields: Pick<Task, 'title' | 'brief' | 'author' | 'priority'>): Task {
+    const seq = `${kind}_seq:${repo.id}`;
+    const number = Number(store.meta.get(seq) ?? 0) + 1;
+    store.meta.set(seq, String(number));
+    const at = store.iso();
+    return store.insertTask({ ...FRESH_TASK, id: randomUUID(), repoId: repo.id, kind, number, url: `https://github.com/${repo.owner}/${repo.name}`, startedAt: at, policyVersion: policyVersion(), createdAt: at, ...fields });
+  }
+
   /* ───── task actions ───── */
   function act(task: Task, action: TaskAction, actor: Actor): string | null {
     const already = `Task is already ${words(task.state)}`;
@@ -249,6 +259,19 @@ export function createCore(opts: CoreOptions): Core {
         // a pull request that was given back to its author is reviewed again, and that review hands it to the fixer
         if (task.state === 'changes_requested' && task.headSha !== null) store.publications.drop(task.id, 'comment', task.headSha);
         store.transition(task.id, 'queued', { actor, reason: takeOver ? `Taken over by ${actor.id}: fixed here instead of waiting for its author` : `Retry requested by ${actor.id}`, patch: { attempts: 0, revision: 0, ...started, ...(task.state === 'changes_requested' && { reviewedSha: null, reviewVerdict: null }) } });
+        return null;
+      }
+      case 'follow_up': {
+        // what the review left open on a merged pull request becomes a fix of its own, and the findings go with it
+        const open = store.findingsOf(task.id).filter((finding) => finding.status === 'open');
+        if (!canFollowUp(task, open)) return task.state === 'completed' ? 'The review left nothing open on this task to follow up on' : 'Only a task whose pull request is merged can be followed up';
+        const repo = store.repo(task.repoId);
+        if (!repo?.enabled) return 'Enable this repository first.';
+        const next = insertMadeHere(repo, 'fix', { title: `Follow-up to #${task.prNumber ?? task.number}: ${task.title}`, brief: followUpBrief(task, open), author: actor.id, priority: task.priority });
+        store.closeFindings(task.id);
+        // the merged task says where its open points went, which is also the change both apps wait for
+        store.updateTask(task.id, { stateReason: `${task.stateReason ? `${task.stateReason.replace(/\.$/, '')}. ` : ''}Followed up in ${taskRef(next)}` });
+        store.event({ type: 'task.created', repoId: repo.id, taskId: next.id, actor, message: `${actor.id} asked for ${taskRef(next)} to follow up on ${taskRef(task)}: ${open.length === 1 ? 'the finding' : `the ${open.length} findings`} its review left open` });
         return null;
       }
       case 'skip_ci':
@@ -351,15 +374,8 @@ export function createCore(opts: CoreOptions): Core {
           : `Issue #${task.number} is already ${words(task.state)}. Write what you want changed, and it goes to the agent working on it.`;
         return error ? { error } : { task };
       }
-      const seq = `${input.type}_seq:${repo.id}`;
-      const number = Number(store.meta.get(seq) ?? 0) + 1;
-      store.meta.set(seq, String(number));
-      const at = store.iso();
-      const task = store.insertTask({
-        // asked for by a person, so it does not wait to be started
-        ...FRESH_TASK, id: randomUUID(), repoId: repo.id, kind: input.type, number, title: input.title.replace(/\s+/g, ' '), brief: text || null, url: `https://github.com/${repo.owner}/${repo.name}`, author, startedAt: at, priority: 1, policyVersion: policyVersion(), createdAt: at,
-      });
-      store.event({ type: 'task.created', repoId: repo.id, taskId: task.id, actor, message: `${author} asked for ${KIND_LABELS[task.kind].toLowerCase()} ${number} in ${repoSlug(repo)}: ${task.title}` });
+      const task = insertMadeHere(repo, input.type, { title: input.title.replace(/\s+/g, ' '), brief: text || null, author, priority: 1 });
+      store.event({ type: 'task.created', repoId: repo.id, taskId: task.id, actor, message: `${author} asked for ${KIND_LABELS[task.kind].toLowerCase()} ${task.number} in ${repoSlug(repo)}: ${task.title}` });
       return { task };
     });
     if ('error' in outcome) return chatResult('', outcome.error);

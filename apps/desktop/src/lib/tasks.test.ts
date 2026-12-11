@@ -103,8 +103,8 @@ describe('legal actions', () => {
     expect(legalActions([queued])).toEqual(['pause', 'cancel', 'reprioritize', 'delete']);
     expect(legalActions([failed])).toEqual(['pause', 'cancel', 'retry', 'reprioritize', 'delete']);
     expect(legalActions([paused])).toEqual(['resume', 'cancel', 'reprioritize', 'delete']);
-    // a finished task can only be deleted; one an agent is working on has to be cancelled first
-    expect(legalActions([done])).toEqual(['delete']);
+    // a finished task can only be deleted, or followed up once it is merged; one an agent is working on has to be cancelled first
+    expect(legalActions([done])).toEqual(['follow_up', 'delete']);
     expect(isLegal(active, 'delete')).toBe(false);
     expect(isLegal(active, 'retry')).toBe(false);
     // what waits for an approval is approved, not retried
@@ -119,9 +119,12 @@ describe('legal actions', () => {
     expect(legalActions([theirs])).toEqual(['pause', 'cancel', 'take_over', 'reprioritize', 'delete']);
     expect(legalActions([{ ...theirs, contributorOwned: false }])).toEqual(['pause', 'cancel', 'retry', 'reprioritize', 'delete']);
     expect(isLegal({ ...theirs, state: 'ready_for_merge' }, 'take_over')).toBe(false);
+    // only a merged task can be followed up; the task pane offers it where the review left findings open
+    expect(isLegal(done, 'follow_up')).toBe(true);
+    expect(isLegal({ ...done, state: 'cancelled' }, 'follow_up')).toBe(false);
   });
   it('offers a bulk action when it is legal for at least one selected task and targets only those', () => {
-    expect(legalActions([queued, paused, done])).toEqual(['pause', 'resume', 'cancel', 'reprioritize', 'delete']);
+    expect(legalActions([queued, paused, done])).toEqual(['pause', 'resume', 'cancel', 'follow_up', 'reprioritize', 'delete']);
     expect(ids(legalTargets([queued, paused, done], 'pause'))).toBe('a');
     expect(ids(legalTargets([queued, failed, done], 'retry'))).toBe('c');
     expect(legalActions([])).toEqual([]);

@@ -283,6 +283,9 @@ const findingLines = (findings: Finding[]) =>
 /** What the task that continues someone's pull request is asked to do. Their commits are already on its branch. */
 export const continuationBrief = (pr: Pick<Task, 'number' | 'title' | 'author'>, findings: Finding[]): string =>
   `Continue pull request #${pr.number} "${pr.title}" by ${pr.author}. Its branch takes no push from here, so this branch starts from their commits, and its pull request replaces theirs.\n\nTheir work stays theirs: keep their commits and their approach, and change only what the review of their pull request found:\n\n${findingLines(findings)}`;
+/** What the task that follows up on a merged pull request is asked to do: what its review left open. */
+export const followUpBrief = (pr: Pick<Task, 'number' | 'prNumber' | 'title'>, findings: Finding[]): string =>
+  `Pull request #${pr.prNumber ?? pr.number} "${pr.title}" is merged. Its review left these points open, because none of them had to hold up the merge. Do them now, on top of what was merged:\n\n${findingLines(findings)}`;
 /**
  * Ends the description of a pull request that continues someone's: whose work it is, and the trailers that name them
  * on the one commit the pull request is merged as. `author`: see `thankable`. `authors`: as git names them.
