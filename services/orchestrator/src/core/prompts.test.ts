@@ -186,7 +186,7 @@ describe('model-written text on its way out (M3)', () => {
     expect(body).toContain('`src/a.ts:3`');
     expect(body).toContain('@‍alice');
     expect(body.match(/^- \*\*/gm)).toHaveLength(13);
-    expect(body.indexOf('**Before this can merge:**')).toBeLessThan(body.indexOf('**Optional:**'));
+    expect(body.indexOf('**Before this can merge:**')).toBeLessThan(body.indexOf('**Not needed for this to merge, could be a follow-up:**'));
     expect(body.endsWith('_Reviewed at `abcdef0`._')).toBe(true);
   });
 

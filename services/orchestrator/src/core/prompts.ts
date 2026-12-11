@@ -428,7 +428,7 @@ export interface ReviewAddress {
   failedChecks?: string[];
 }
 
-/** One comment per PR, updated in place: the reviewer's words to the author, what was pushed for them, then what must change, apart from what is optional. */
+/** One comment per PR, updated in place: the reviewer's words to the author, what was pushed for them, then what must change, apart from what is not needed for the merge. */
 export function reviewComment(sha: string, summary: string, findings: Array<Pick<Finding, 'severity' | 'file' | 'line' | 'title' | 'rationale'>>, to: ReviewAddress = {}): string {
   const { author = null, note = '', conflictsWith = null, pushed = [], failedChecks = [] } = to;
   const base = conflictsWith && inCode(conflictsWith);
@@ -439,7 +439,7 @@ export function reviewComment(sha: string, summary: string, findings: Array<Pick
     author && PERSON_LOGIN.test(author) ? letter.replace(new RegExp(`@‍(${author})(?![\\w-])`, 'gi'), '@$1') : letter,
     ...(pushed.length ? [author ? '**What I pushed to your branch** (your commits are unchanged; mine go on top):' : '**Commits added on top of this branch:**', pushed.slice(-MAX_FINDINGS).map(commitLine).join('\n')] : []),
     ...(must.length ? ['**Before this can merge:**', must.slice(0, MAX_FINDINGS).map(findingLine).join('\n')] : []),
-    ...(optional.length ? ['**Optional:**', optional.slice(0, MAX_FINDINGS).map(findingLine).join('\n')] : []),
+    ...(optional.length ? ['**Not needed for this to merge, could be a follow-up:**', optional.slice(0, MAX_FINDINGS).map(findingLine).join('\n')] : []),
     ...(base ? [`**Conflicts:** this branch conflicts with ${base}. Could you rebase it onto ${base}, or merge ${base} into it?`] : []),
     ...(failedChecks.length ? [`**CI:** ${failedChecks.length === 1 ? 'this check' : 'these checks'} failed on this commit: ${failedChecks.slice(0, MAX_FINDINGS).map((name) => inCode(name)).join(', ')}${failedChecks.length > MAX_FINDINGS ? ` and ${failedChecks.length - MAX_FINDINGS} more` : ''}.${author ? ' Could you take a look?' : ''}`] : []),
     ...(note ? [note] : []),
