@@ -818,8 +818,8 @@ describe('community pull requests', () => {
     expect(prompt).toContain('conflicts with its base branch "main"');
     expect(body).toContain('**Conflicts:** this branch conflicts with `main`.');
     expect(body.indexOf('Before this can merge')).toBeLessThan(body.indexOf('Must fix'));
-    expect(body.indexOf('Must fix')).toBeLessThan(body.indexOf('Optional'));
-    expect(body.indexOf('Optional')).toBeLessThan(body.indexOf('Could tidy'));
+    expect(body.indexOf('Must fix')).toBeLessThan(body.indexOf('Not needed for this to merge'));
+    expect(body.indexOf('Not needed for this to merge')).toBeLessThan(body.indexOf('Could tidy'));
     await h.settle();
     expect(h.github.publications()).toHaveLength(1);
     await h.core.stop();
