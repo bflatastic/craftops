@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { OWN_ACCOUNT } from '@craftops/contracts';
+import { OWN_ACCOUNT, type PlanLimit } from '@craftops/contracts';
 import { createClaudeAccounts, planLimits } from './claude-accounts';
 import type { AccountsCli, SignIn } from './claude-accounts';
 
@@ -20,8 +20,10 @@ function setup(logins: Record<string, string> = { '': 'own@example.com' }, regis
   const signedOut: string[] = [];
   const signIns: { dir: string | undefined; email: string | undefined; codes: string[]; finish(as: string | null): void }[] = [];
   const key = (dir: string | undefined) => (dir === undefined ? '' : basename(dir));
+  /** what an account's plan reads, where a test says so */
+  const limits: Record<string, PlanLimit[]> = {};
   const cli: AccountsCli = {
-    check: async (dir) => ({ email: logins[key(dir)] ?? null, plan: logins[key(dir)] ? 'max' : null, limits: logins[key(dir)] ? [{ label: 'This week, all models', percent: 40, resetsAt: null }] : null }),
+    check: async (dir) => ({ email: logins[key(dir)] ?? null, plan: logins[key(dir)] ? 'max' : null, limits: logins[key(dir)] ? (limits[key(dir)] ?? [{ label: 'This week, all models', percent: 40, resetsAt: null }]) : null }),
     signIn(dir, email) {
       let end = (_problem: string | null) => {};
       const done = new Promise<string | null>((resolve) => {
@@ -42,10 +44,29 @@ function setup(logins: Record<string, string> = { '': 'own@example.com' }, regis
   accounts.onChange(() => changes++);
   // the sign-in ends in a chain of promises: a turn of the timer queue lets all of it run
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-  return { root, clock, accounts, signIns, signedOut, settle, changes: () => changes };
+  return { root, clock, accounts, limits, signIns, signedOut, settle, changes: () => changes };
 }
 
 describe('claude accounts', () => {
+  it('goes straight to the next account while a plan reads used up, and comes back once it has reset', async () => {
+    const { accounts, clock, limits } = setup({ '': 'own@example.com', 'account-a': 'a@example.com' }, ['account-a']);
+    const reset = new Date(clock.now + 3_600_000).toISOString();
+    limits[''] = [{ label: 'This week, all models', percent: 100, resetsAt: reset }];
+    // a limit on one model stops that model only: the account still takes work
+    limits['account-a'] = [{ label: 'This week, Opus', percent: 100, resetsAt: reset }];
+    await accounts.refresh();
+    expect(accounts.list().map((a) => [a.id, a.active, a.outUntil])).toEqual([
+      [OWN_ACCOUNT, false, reset],
+      ['account-a', true, null],
+    ]);
+    expect(accounts.pick()).toMatchObject({ id: 'account-a' });
+
+    clock.now += 3_600_000;
+    limits[''] = [{ label: 'This week, all models', percent: 0, resetsAt: null }];
+    await accounts.refresh();
+    expect(accounts.pick()).toMatchObject({ id: OWN_ACCOUNT });
+  });
+
   it('runs on the computer’s own login, moves to the next signed-in account while one is refused, and comes back', async () => {
     const { accounts, clock } = setup({ '': 'own@example.com', 'account-a': 'a@example.com', 'account-b': 'b@example.com' }, ['account-b', 'account-a']);
     // before the first check a registered account is not trusted to be signed in

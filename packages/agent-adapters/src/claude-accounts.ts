@@ -57,6 +57,10 @@ const OUT_MIN_MS = 60_000;
 /** The environment of a Claude process that runs on the login in `dir`. */
 export const claudeEnv = (dir: string | undefined) => agentEnv({ CLAUDE_CONFIG_DIR: dir ?? process.env.CLAUDE_CONFIG_DIR });
 
+/** The limits that stop every model of a plan. */
+const FIVE_HOURS = '5-hour limit';
+const WEEK = 'This week, all models';
+
 type Window = { utilization: number | null; resets_at: string | null } | null | undefined;
 const row = (label: string, window: Window): PlanLimit[] => (window && window.utilization !== null ? [{ label, percent: window.utilization, resetsAt: window.resets_at }] : []);
 
@@ -64,8 +68,12 @@ const row = (label: string, window: Window): PlanLimit[] => (window && window.ut
 export function planLimits(limits: SDKControlGetUsageResponse['rate_limits']): PlanLimit[] {
   if (!limits) return [];
   const models = limits.model_scoped?.flatMap((model) => row(`This week, ${model.display_name}`, model)) ?? [...row('This week, Opus', limits.seven_day_opus), ...row('This week, Sonnet', limits.seven_day_sonnet)];
-  return [...row('5-hour limit', limits.five_hour), ...row('This week, all models', limits.seven_day), ...models];
+  return [...row(FIVE_HOURS, limits.five_hour), ...row(WEEK, limits.seven_day), ...models];
 }
+
+/** When a plan that says it is used up takes work again; 0 while it still does. A limit on one model is left to the refusal itself. */
+const usedUpUntil = (limits: PlanLimit[]) =>
+  Math.max(0, ...limits.map((limit) => ((limit.label === FIVE_HOURS || limit.label === WEEK) && limit.percent >= 100 && Date.parse(limit.resetsAt ?? '')) || 0));
 
 const claudeCli: AccountsCli = {
   async check(dir) {
@@ -177,7 +185,8 @@ export function createClaudeAccounts({ root, now = Date.now, cli = claudeCli }: 
     const found = await cli.check(e.dir).catch(() => null);
     // not answered, or signed in again or removed meanwhile: what is known stays
     if (!found || e.signIn || entries.get(e.id) !== e) return;
-    if (found.email) Object.assign(e, { email: found.email, plan: found.plan, limits: found.limits ?? e.limits, state: 'ready', detail: null });
+    // a used-up plan rests until it resets: the next account takes over without a run being refused to find that out
+    if (found.email) Object.assign(e, { email: found.email, plan: found.plan, limits: found.limits ?? e.limits, state: 'ready', detail: null, outUntil: Math.max(e.outUntil, usedUpUntil(found.limits ?? [])) });
     else Object.assign(e, { plan: null, limits: [], state: 'signed_out', detail: e.detail ?? (e === own ? 'Claude Code is not signed in on this computer.' : 'This account is signed out.') });
   }
 
