@@ -236,10 +236,13 @@ describe('claude adapter', () => {
       pick: (except?: ReadonlySet<string>) => ids.filter((id) => !except?.has(id)).map((id) => ({ id, dir: dirs[id], name: `${id}@example.com` }))[0] ?? null,
       out: (id: string, retryAfterMs: number | null) => void out.push([id, retryAfterMs]),
     });
+    const LIMIT = "You've hit your weekly limit · resets Dec 15, 10am (Asia/Bangkok)";
     const refused = async function* (options: Options): AsyncGenerator<SDKMessage> {
       if (options.env!.CLAUDE_CONFIG_DIR === dirs.third) return void (yield result({ structured_output: { summary: 'fixed' } }));
       yield message({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: Math.floor(Date.now() / 1000) + 600 } });
-      yield result({ subtype: 'error_during_execution', is_error: true, errors: ['Limit reached'] });
+      // as Claude Code does on a used-up plan: it says so in an error result, then exits, which the SDK throws
+      yield result({ is_error: true, api_error_status: 429, result: LIMIT });
+      throw new Error(`Claude Code returned an error result: ${LIMIT}`);
     };
 
     const h = harness(refused, { auth: 'cli', accounts: accounts(['own', 'second', 'third']) });
@@ -254,7 +257,7 @@ describe('claude adapter', () => {
 
     // nobody left: the refusal is the answer, as with one account
     const all = harness(refused, { auth: 'cli', accounts: accounts(['own', 'second']) });
-    expect(await all.run(request())).toMatchObject({ status: 'failed', failureClass: 'rate_limit' });
+    expect(await all.run(request())).toMatchObject({ status: 'failed', failureClass: 'rate_limit', failureDetail: LIMIT });
     expect(all.calls).toHaveLength(2);
 
     // an overloaded service refuses every account alike: nobody is rested and nothing is tried twice

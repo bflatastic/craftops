@@ -245,38 +245,43 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
       let final: SDKResultMessage | null = null;
       let apiError: SDKAssistantMessageError | undefined;
 
-      for await (const message of withStderr(untilAborted(query({ prompt: req.prompt, options }), run.controller.signal), () => stderr)) {
-        if ('session_id' in message && message.session_id) run.state.sessionRef = message.session_id;
-        if (message.type === 'assistant') {
-          apiError = message.error ?? apiError;
-          for (const block of message.message.content) {
-            if (block.type === 'text') run.log(block.text);
-            else if (block.type === 'tool_use') run.tool(block.name, summarize(block.input));
+      try {
+        for await (const message of withStderr(untilAborted(query({ prompt: req.prompt, options }), run.controller.signal), () => stderr)) {
+          if ('session_id' in message && message.session_id) run.state.sessionRef = message.session_id;
+          if (message.type === 'assistant') {
+            apiError = message.error ?? apiError;
+            for (const block of message.message.content) {
+              if (block.type === 'text') run.log(block.text);
+              else if (block.type === 'tool_use') run.tool(block.name, summarize(block.input));
+            }
+          } else if (message.type === 'system' && message.subtype === 'api_retry') {
+            apiError = message.error;
+            run.state.retryAfterMs = message.retry_delay_ms;
+            const rejected = API_ERRORS[message.error];
+            // the CLI retries a rejected key or an unpaid account for minutes; neither can succeed, so stop now
+            if (rejected === 'auth' || rejected === 'quota') return run.fail(rejected, `The provider rejected the request: ${message.error} (HTTP ${message.error_status ?? 'unknown'}).`);
+          } else if (message.type === 'rate_limit_event' && message.rate_limit_info.status === 'rejected') {
+            apiError ??= 'rate_limit';
+            const resetsAt = message.rate_limit_info.resetsAt;
+            // epoch seconds or milliseconds: the SDK types do not say which
+            if (resetsAt) run.state.retryAfterMs = Math.max(0, (resetsAt < 1e12 ? resetsAt * 1000 : resetsAt) - Date.now());
+          } else if (message.type === 'result') {
+            final = message;
+            // on a subscription login the figure is what the API would have charged, not a bill
+            run.usage(cli ? { ...usageOf(message), estimated: true } : usageOf(message));
+            if (message.subtype === 'error_max_budget_usd' || (message.is_error && run.state.usage.costUsd > req.limits.maxCostUsd)) {
+              run.stop('budget');
+              break;
+            }
+            // An answer ends the run. The SDK closes its side after it, so a turn the CLI starts later (a background command
+            // ended) has every tool call refused and ends in prose that would replace it. A result without an answer does not:
+            // a resumed session first reports the commands its last run left behind, in a turn of its own, before the prompt.
+            if (message.subtype === 'success' && message.structured_output != null) break;
           }
-        } else if (message.type === 'system' && message.subtype === 'api_retry') {
-          apiError = message.error;
-          run.state.retryAfterMs = message.retry_delay_ms;
-          const rejected = API_ERRORS[message.error];
-          // the CLI retries a rejected key or an unpaid account for minutes; neither can succeed, so stop now
-          if (rejected === 'auth' || rejected === 'quota') return run.fail(rejected, `The provider rejected the request: ${message.error} (HTTP ${message.error_status ?? 'unknown'}).`);
-        } else if (message.type === 'rate_limit_event' && message.rate_limit_info.status === 'rejected') {
-          apiError ??= 'rate_limit';
-          const resetsAt = message.rate_limit_info.resetsAt;
-          // epoch seconds or milliseconds: the SDK types do not say which
-          if (resetsAt) run.state.retryAfterMs = Math.max(0, (resetsAt < 1e12 ? resetsAt * 1000 : resetsAt) - Date.now());
-        } else if (message.type === 'result') {
-          final = message;
-          // on a subscription login the figure is what the API would have charged, not a bill
-          run.usage(cli ? { ...usageOf(message), estimated: true } : usageOf(message));
-          if (message.subtype === 'error_max_budget_usd' || (message.is_error && run.state.usage.costUsd > req.limits.maxCostUsd)) {
-            run.stop('budget');
-            break;
-          }
-          // An answer ends the run. The SDK closes its side after it, so a turn the CLI starts later (a background command
-          // ended) has every tool call refused and ends in prose that would replace it. A result without an answer does not:
-          // a resumed session first reports the commands its last run left behind, in a turn of its own, before the prompt.
-          if (message.subtype === 'success' && message.structured_output != null) break;
         }
+      } catch (error) {
+        // Claude Code exits after an error result, and the SDK throws that exit as text. The result says what was refused and why.
+        if (!final?.is_error) throw error;
       }
 
       over = true;
