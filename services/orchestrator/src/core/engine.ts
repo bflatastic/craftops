@@ -22,6 +22,8 @@ export interface Ctx {
   /** what an admin wrote in their own words for this kind of task: the global rule files, then this repository's */
   ruleFiles: (repoId: string, kind: TaskKind) => RuleFile[];
   paused: () => boolean;
+  /** Pauses automation as a person would, with the reason shown to them, when going on could only fail. */
+  pause: (reason: string) => void;
   spend: () => { todayUsd: number; monthUsd: number };
   /** where files attached to chat messages are kept */
   attachmentsDir: string;
@@ -274,7 +276,8 @@ export function createEngine(ctx: Ctx) {
 
       if (failureClass === 'policy') quarantine(task, run.id);
       else if (failureClass === 'rate_limit' || failureClass === 'quota') {
-        const until = slowDown(task, limiter?.who ?? capital(run.provider), limiter?.retryAfterMs ?? result?.retryAfterMs ?? 0, run, failureClass === 'quota' ? 'quota is used up' : 'is rate limited');
+        const hint = limiter?.retryAfterMs ?? result?.retryAfterMs ?? 0;
+        const until = slowDown(task, limiter?.who ?? capital(run.provider), hint, run, failureClass === 'quota' ? 'quota is used up' : 'is rate limited');
         if (!limiter) {
           store.backoffs.set('provider', run.provider, until);
           const { secondary } = ctx.policy(task.repoId).models;
@@ -283,6 +286,9 @@ export function createEngine(ctx: Ctx) {
             store.backoffs.clear('task', task.id);
             store.updateTask(task.id, { stateReason: `${capital(run.provider)} ${failureClass === 'quota' ? 'quota is used up' : 'is rate limited'}; continuing on ${capital(secondary.provider)}` });
           }
+          // Out for longer than the rules let a task wait, on every account it has, with nobody to take over: each retry would
+          // only be refused again, task after task. Everything stops instead, until a person resumes it.
+          else if (hint > ctx.policy(task.repoId).retries.backoffMaxSeconds * 1000) ctx.pause(`${capital(run.provider)} cannot take more work for now (${detail}). Resume once it can.`);
         }
       } else if (failureClass === 'auth' || failureClass === 'budget') {
         // retrying cannot help: a human has to fix the credentials or look at a run that hit its turn or cost limit

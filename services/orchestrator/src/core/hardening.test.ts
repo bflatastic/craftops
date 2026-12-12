@@ -396,17 +396,22 @@ describe('evidence describes the commit, not the directory', () => {
 });
 
 describe('waiting and limits (L1, L2, L7, L8)', () => {
-  it('L1: bounds a provider retry hint by the configured maximum and keeps the original on record', async () => {
+  it('L1: bounds a provider retry hint by the configured maximum, keeps the original on record, and pauses everything while the provider is out for longer', async () => {
     const h = harness();
     await h.enable();
-    h.claude.script.implement = [{ fail: { failureClass: 'rate_limit', retryAfterMs: 9999 * 3_600_000 } }, {}];
+    h.claude.script.implement = [{ fail: { failureClass: 'rate_limit', detail: "You've hit your weekly limit", retryAfterMs: 9999 * 3_600_000 } }, {}];
     const number = h.issue('Implement me');
     await h.settle();
 
     // 12:00 + the default maximum of 30 minutes
     expect(h.task(number)).toMatchObject({ state: 'rate_limited', stateReason: 'Claude is rate limited; retrying after 12:30 UTC' });
     expect(warnings(h, 'rate_limit.backoff')[0]!.data).toMatchObject({ who: 'Claude', retryAfterMs: 9999 * 3_600_000 });
+    // nobody to take over, and a retry after 30 minutes would only be refused again: nothing is tried until a person resumes
+    expect(h.core.snapshot().server).toMatchObject({ paused: true, pausedReason: "Claude cannot take more work for now (You've hit your weekly limit). Resume once it can." });
     h.clock.advance(1_801_000);
+    await h.settle();
+    expect(h.claude.calls.filter((c) => c.role === 'implement')).toHaveLength(1);
+    h.core.setPaused(false, null, USER);
     await h.settle();
     expect(h.task(number).state).toBe('waiting_ci');
     await h.core.stop();

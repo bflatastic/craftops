@@ -480,7 +480,7 @@ describe('budgets and rate limits', () => {
     const h = harness();
     await h.enable();
     h.policy('models:\n  secondary:\n    provider: codex\n');
-    h.claude.script.implement = [{ fail: { failureClass: 'quota' } }, {}];
+    h.claude.script.implement = [{ fail: { failureClass: 'quota', retryAfterMs: 3_600_000 } }, {}];
     const number = h.issue('Keep going');
     await h.settle();
 
@@ -489,6 +489,8 @@ describe('budgets and rate limits', () => {
     expect(h.claude.calls.filter((c) => c.role === 'implement')).toHaveLength(1);
     expect(h.codex.calls.filter((c) => c.role === 'implement')).toHaveLength(1);
     expect(h.core.events({ type: 'task.transition', limit: 50 }).map((e) => e.data.reason)).not.toContain('Rate limit window has passed');
+    // Claude is out for longer than a task may wait, but the work has somewhere to go: nothing is paused
+    expect(h.core.snapshot().server.paused).toBe(false);
     await h.core.stop();
   });
 
