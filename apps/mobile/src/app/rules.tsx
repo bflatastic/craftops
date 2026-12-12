@@ -1,5 +1,5 @@
 import { ApiRequestError } from '@craftops/api-client';
-import { HARD_RULE_ITEMS, RULE_FILE_LIMITS, RULE_FILE_SCOPE_LABELS, getAt, humanize, isMap, newRuleFile, parseDraft, policySections, ruleFilesHelp, ruleFilesProblem, setAt, structuredYaml, toDraft, type FieldDef, type PolicyDocument, type PolicyIssue, type RuleFile, type RuleFileScope } from '@craftops/contracts';
+import { HARD_RULE_ITEMS, RULE_FILE_LIMITS, RULE_FILE_SCOPE_LABELS, getAt, humanize, isMap, newRuleFile, optionsFor, parseDraft, policySections, providerFor, ruleFilesHelp, ruleFilesProblem, setField, structuredYaml, toDraft, type FieldDef, type PolicyDocument, type PolicyIssue, type RuleFile, type RuleFileScope } from '@craftops/contracts';
 import { space } from '@craftops/design-tokens';
 import { useNavigation, usePreventRemove } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
@@ -42,11 +42,13 @@ interface SettingProps {
   /** the server's validation messages for this setting */
   issue: string | null;
   disabled: boolean;
+  /** for a role's model: the provider picked for that role, which decides the models offered */
+  provider?: string;
   onChange: (path: string[], value: unknown) => void;
   onValidity: (id: string, valid: boolean) => void;
 }
 
-const Setting = memo(function Setting({ def, value, issue, disabled, onChange, onValidity }: SettingProps) {
+const Setting = memo(function Setting({ def, value, issue, disabled, provider, onChange, onValidity }: SettingProps) {
   const c = useColors();
   const [draft, setDraft] = useState(() => toDraft(def.kind, value));
   const [parseError, setParseError] = useState<string | null>(null);
@@ -57,7 +59,7 @@ const Setting = memo(function Setting({ def, value, issue, disabled, onChange, o
 
   if (def.kind === 'enum') {
     const current = typeof value === 'string' ? value : '';
-    const others = [...(def.optional ? [''] : []), ...(def.options ?? [])].filter((option) => option !== current);
+    const others = [...(def.optional ? [''] : []), ...(optionsFor(def, value, provider) ?? [])].filter((option) => option !== current);
     return (
       <>
         <Row accessible style={styles.nowrap} onPress={disabled ? undefined : () => setChoosing(true)} accessibilityLabel={`${def.label}: ${current || NOT_SET}`} accessibilityHint={described}>
@@ -225,7 +227,7 @@ export default function RulesScreen() {
 
   // stable, so typing in one setting re-renders that setting only
   const saved = current?.doc.effective;
-  const change = useCallback((path: string[], value: unknown) => setEdited((prev: unknown) => setAt(isMap(prev) ? prev : isMap(saved) ? saved : {}, path, value)), [saved]);
+  const change = useCallback((path: string[], value: unknown) => setEdited((prev: unknown) => setField(isMap(prev) ? prev : isMap(saved) ? saved : {}, path, value)), [saved]);
   const changeFiles = useCallback<SetRuleFiles>((update) => setFiles((prev) => update(prev ?? savedFiles)), [savedFiles]);
   const setValidity = useCallback(
     (id: string, valid: boolean) =>
@@ -322,7 +324,7 @@ export default function RulesScreen() {
               <View key={section.key}>
                 <SectionHeader title={humanize(section.key)} />
                 {section.fields.map((def) => (
-                  <Setting key={def.id} def={def} value={getAt(effective, def.path)} issue={issueFor(def.id)} disabled={!!block || saving} onChange={change} onValidity={setValidity} />
+                  <Setting key={def.id} def={def} value={getAt(effective, def.path)} issue={issueFor(def.id)} disabled={!!block || saving} provider={providerFor(effective, def.path)} onChange={change} onValidity={setValidity} />
                 ))}
               </View>
             ))}

@@ -94,6 +94,10 @@ function kindOf(value: unknown, schema: ReturnType<typeof schemaAt>): FieldKind 
   return value === undefined && schema.optional ? (PRIMITIVE_KINDS[schema.type ?? ''] ?? null) : null;
 }
 
+const isModelField = (path: readonly string[]) => path[0] === 'models' && path.at(-1) === 'model';
+/** What a provider takes, and the model the role has now: one written into the YAML stays selectable. */
+const modelChoices = (provider: unknown, model: string) => [...new Set([...(MODEL_IDS[String(provider)] ?? []), model])];
+
 function collectFields(value: unknown, path: string[], out: FieldDef[] = [], group: Json = {}): FieldDef[] {
   const schema = schemaAt(path);
   const kind = kindOf(value, schema);
@@ -101,9 +105,9 @@ function collectFields(value: unknown, path: string[], out: FieldDef[] = [], gro
     const map = value as Json;
     for (const key of new Set([...Object.keys(map), ...schema.keys])) collectFields(map[key], [...path, key], out, map);
   } else if (kind) {
-    // a role's model is picked from what its provider takes; one written into the YAML stays selectable
-    const models = path[0] === 'models' && path.at(-1) === 'model' && typeof value === 'string' ? MODEL_IDS[String(group.provider)] : undefined;
-    const options = models ? [...new Set([...models, value as string])] : schema.options;
+    // a role's model is picked from what its provider takes; a provider with no list keeps the text field
+    const models = isModelField(path) && typeof value === 'string' && MODEL_IDS[String(group.provider)] ? modelChoices(group.provider, value) : undefined;
+    const options = models ?? schema.options;
     out.push({ path, id: path.join('.'), label: path.slice(1).map(humanize).join(' · ') || humanize(path[0] ?? ''), description: schema.description, kind: models ? 'enum' : kind, options, optional: schema.optional });
   }
   return out;
@@ -121,6 +125,26 @@ export function setAt(obj: Json, path: readonly string[], value: unknown): Json 
   return next;
 }
 export const getAt = (obj: unknown, path: readonly string[]) => path.reduce<unknown>((v, key) => (isMap(v) ? v[key] : undefined), obj);
+
+/** The provider picked for the role a model field belongs to, in the policy as it is being edited. Undefined for any other field. */
+export const providerFor = (effective: unknown, path: readonly string[]): string | undefined => {
+  const provider = isModelField(path) ? getAt(effective, [...path.slice(0, -1), 'provider']) : undefined;
+  return typeof provider === 'string' ? provider : undefined;
+};
+/** The choices of a field as it is shown. The models of a role follow `provider` (see `providerFor`), saved or not: the field list itself only changes with the server's document. */
+export const optionsFor = (def: Pick<FieldDef, 'kind' | 'options'>, value: unknown, provider: string | undefined): string[] | null =>
+  provider === undefined || def.kind !== 'enum' || typeof value !== 'string' ? def.options : modelChoices(provider, value);
+/**
+ * `setAt` for a field of the editors. A role that moves to another provider takes that provider's own default model:
+ * the one it had is not a model there.
+ */
+export function setField(obj: Json, path: readonly string[], value: unknown): Json {
+  const next = setAt(obj, path, value);
+  if (path[0] !== 'models' || path.at(-1) !== 'provider') return next;
+  const model = [...path.slice(0, -1), 'model'];
+  const current = getAt(next, model);
+  return typeof current === 'string' && current !== 'default' && !MODEL_IDS[String(value)]?.includes(current) ? setAt(next, model, 'default') : next;
+}
 
 /** The text a field shows for `value`. */
 export const toDraft = (kind: FieldKind, value: unknown): string => (value === undefined ? '' : kind === 'lines' ? (value as string[]).join('\n') : kind === 'json' ? JSON.stringify(value, null, 2) : String(value));

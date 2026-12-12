@@ -1,5 +1,5 @@
 import { ApiRequestError } from '@craftops/api-client';
-import { HARD_RULE_ITEMS, RULE_FILE_LIMITS, RULE_FILE_SCOPE_LABELS, getAt, humanize, isMap, isPreference, newRuleFile, parseDraft, policySections, ruleFilesHelp, ruleFilesProblem, setAt, structuredYaml, toDraft, toYaml, type FieldDef, type PolicyDocument, type PolicyValidation, type PolicyVersion, type RuleFile, type RuleFileScope } from '@craftops/contracts';
+import { HARD_RULE_ITEMS, RULE_FILE_LIMITS, RULE_FILE_SCOPE_LABELS, getAt, humanize, isMap, isPreference, newRuleFile, optionsFor, parseDraft, policySections, providerFor, ruleFilesHelp, ruleFilesProblem, setField, structuredYaml, toDraft, toYaml, type FieldDef, type PolicyDocument, type PolicyValidation, type PolicyVersion, type RuleFile, type RuleFileScope } from '@craftops/contracts';
 import { CircleCheck, CircleX, Info, ShieldCheck, TriangleAlert, X } from 'lucide-react';
 import { memo, useCallback, useMemo, useState } from 'react';
 import { useSession } from '../app/session';
@@ -42,11 +42,13 @@ interface SettingProps {
   /** server validation messages for this path */
   issue: string | null;
   disabled: boolean;
+  /** for a role's model: the provider picked for that role, which decides the models offered */
+  provider?: string;
   onChange: (path: string[], value: unknown) => void;
   onValidity: (id: string, valid: boolean) => void;
 }
 
-const Setting = memo(function Setting({ def, value, issue, disabled, onChange, onValidity }: SettingProps) {
+const Setting = memo(function Setting({ def, value, issue, disabled, provider, onChange, onValidity }: SettingProps) {
   const [draft, setDraft] = useState(() => toDraft(def.kind, value));
   const [parseError, setParseError] = useState<string | null>(null);
   const error = parseError ?? issue;
@@ -97,7 +99,7 @@ const Setting = memo(function Setting({ def, value, issue, disabled, onChange, o
             label={def.label}
             value={typeof value === 'string' ? value : ''}
             onChange={(v) => onChange(def.path, v === '' ? undefined : v)}
-            options={[...(def.optional ? [{ value: '', label: 'Not set' }] : []), ...(def.options ?? []).map((o) => ({ value: o, label: o }))]}
+            options={[...(def.optional ? [{ value: '', label: 'Not set' }] : []), ...(optionsFor(def, value, provider) ?? []).map((o) => ({ value: o, label: o }))]}
             disabled={disabled}
             className="max-w-64"
           />
@@ -352,7 +354,7 @@ function Editor({ repoId, loaded, globalEffective }: { repoId: string; loaded: P
   };
 
   const change = useCallback((path: string[], value: unknown) => {
-    setEffective((prev: unknown) => setAt(isMap(prev) ? prev : {}, path, value));
+    setEffective((prev: unknown) => setField(isMap(prev) ? prev : {}, path, value));
     setHandYaml(null);
   }, []);
   const setValidity = useCallback((id: string, valid: boolean) => {
@@ -500,7 +502,7 @@ function Editor({ repoId, loaded, globalEffective }: { repoId: string; loaded: P
                       <ul className="divide-y divide-line border-y border-line">
                         {section.fields.map((def) => (
                           <li key={def.id} className="max-w-[40rem] py-3">
-                            <Setting def={def} value={getAt(effective, def.path)} issue={issueFor(def.id)} disabled={stale} onChange={change} onValidity={setValidity} />
+                            <Setting def={def} value={getAt(effective, def.path)} issue={issueFor(def.id)} disabled={stale} provider={providerFor(effective, def.path)} onChange={change} onValidity={setValidity} />
                           </li>
                         ))}
                       </ul>
