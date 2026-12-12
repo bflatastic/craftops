@@ -17,7 +17,7 @@ import { followUpBrief } from './prompts';
 import type { Ctx } from './engine';
 import { MIGRATIONS } from './migrations';
 import { INELIGIBLE, createReconciler } from './reconcile';
-import { FRESH_TASK, createStore } from './store';
+import { FRESH_TASK, SYSTEM, createStore } from './store';
 import type { Core, CoreOptions } from './types';
 import { usageReport, usageSummary } from './usage';
 
@@ -78,6 +78,7 @@ export function createCore(opts: CoreOptions): Core {
 
   const ctx: Ctx = {
     opts, store, now, policy, policyVersion, paused, attachmentsDir, ports: opts.ports,
+    pause: (reason) => void setPaused(true, reason, SYSTEM),
     workflowMd: () => store.policies.latest(null)?.workflowMd ?? DEFAULT_WORKFLOW_MD,
     // a fix a person wrote out is a defect to find and repair: the rules for issues, of which the ones for bug fixes are part
     ruleFiles: (repoId, kind) => [...ownRuleFiles(null), ...ownRuleFiles(repoId)].filter((file) => file.appliesTo === 'all' || file.appliesTo === (kind === 'fix' ? 'issue' : kind)),
@@ -500,6 +501,19 @@ export function createCore(opts: CoreOptions): Core {
     if (!stopped) store.event({ type: 'core.error', level: 'error', message: `Scheduler pass failed: ${errorText(error)}` });
   };
 
+  function setPaused(next: boolean, reason: string | null, actor: Actor): ServerStatus {
+    store.write(() => {
+      store.meta.set('paused', next ? '1' : '0');
+      store.meta.set('paused_reason', reason ?? '');
+      // the kill switch: runs end now, their tasks stay where they are and are dispatched again on resume
+      if (next) engine.cancelRuns('Automation was paused');
+      else engine.replay();
+      store.event({ type: next ? 'server.paused' : 'server.resumed', level: next ? 'warn' : 'info', actor, message: next ? `Automation paused by ${actor.id}${reason ? `: ${reason}` : ''}` : `Automation resumed by ${actor.id}`, data: { reason } });
+      serverChanged();
+    });
+    return serverStatus();
+  }
+
   return {
     db,
 
@@ -540,18 +554,7 @@ export function createCore(opts: CoreOptions): Core {
       const file = message?.attachments[index];
       return message && file ? { ...file, path: attachmentPath(attachmentsDir, message, index) } : null;
     },
-    setPaused(next, reason, actor) {
-      store.write(() => {
-        store.meta.set('paused', next ? '1' : '0');
-        store.meta.set('paused_reason', reason ?? '');
-        // the kill switch: runs end now, their tasks stay where they are and are dispatched again on resume
-        if (next) engine.cancelRuns('Automation was paused');
-        else engine.replay();
-        store.event({ type: next ? 'server.paused' : 'server.resumed', level: next ? 'warn' : 'info', actor, message: next ? `Automation paused by ${actor.id}${reason ? `: ${reason}` : ''}` : `Automation resumed by ${actor.id}`, data: { reason } });
-        serverChanged();
-      });
-      return serverStatus();
-    },
+    setPaused,
 
     events: (query) => store.events(query),
     usage: (days) => usageReport(store, policy(null), now(), days),
