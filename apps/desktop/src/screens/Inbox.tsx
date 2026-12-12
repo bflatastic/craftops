@@ -75,7 +75,7 @@ export const Inbox = memo(function Inbox() {
           rows.length === 0 ? (
             <EmptyState title="Nothing yet. Pull requests that are ready or merged, and tasks that are blocked or failed, are listed here." />
           ) : (
-            <VirtualTable rows={rows} columns={columns} getKey={eventKey} label="Inbox" scrollKey="inbox" primary onOpen={openTask} activeDetail={eventMessage} />
+            <VirtualTable rows={rows} columns={columns} getKey={eventKey} label="Inbox" scrollKey="inbox" primary onOpen={openTask} onRowClick={openTask} activeDetail={eventMessage} />
           )
         }
       </DataState>
