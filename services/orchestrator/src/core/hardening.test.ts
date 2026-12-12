@@ -278,6 +278,27 @@ describe('retry of a task that never got through triage (M6)', () => {
     expect(triageCalls(second)).toHaveLength(0);
     await second.core.stop();
   });
+
+  it('puts what gave up on a used-up plan back in the queue at the next start, and leaves what failed for another reason', async () => {
+    const dbPath = tempDb();
+    const first = harness({ dbPath });
+    await first.enable();
+    const limited = first.issue('Group playlist tracks');
+    const broken = first.issue('Fix the thing');
+    await first.settle();
+    await first.core.stop();
+    // as the earlier version left them
+    const db = new DatabaseSync(dbPath);
+    const fail = db.prepare("UPDATE tasks SET state = 'failed', attempts = 3, state_reason = ? WHERE number = ?");
+    fail.run("Gave up after 3 attempts: Claude Code returned an error result: You've hit your weekly limit · resets Dec 15, 10am (Asia/Bangkok)", limited);
+    fail.run('Gave up after 3 attempts: Claude ended without a result.', broken);
+    db.close();
+
+    const second = harness({ dbPath, world: first.world });
+    expect(second.task(limited)).toMatchObject({ state: 'queued', attempts: 0, stateReason: 'Back in the queue by itself: it had stopped on a used-up plan, not on an error' });
+    expect(second.task(broken)).toMatchObject({ state: 'failed', attempts: 3 });
+    await second.core.stop();
+  });
 });
 
 describe('live mode pause (M7)', () => {

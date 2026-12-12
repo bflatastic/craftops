@@ -25,6 +25,8 @@ export type { Core, CoreOptions, ChangeBatch, Ports } from './types';
 
 const DIRECTIVES_ADDED = 'directives_added';
 const OWN_PRS_RELEASED = 'own_prs_released';
+/** Why a task gave up when Claude Code's exit on a used-up plan was still read as an error (see the Claude adapter). */
+const PLAN_USED_UP = /^Gave up after \d+ attempts: Claude Code returned an error result: You've hit your [\w -]*limit/;
 
 export class PolicyError extends Error {
   constructor(readonly issues: PolicyIssue[]) {
@@ -160,8 +162,13 @@ export function createCore(opts: CoreOptions): Core {
       store.meta.set(OWN_PRS_RELEASED, '1');
     }
     // From before issues that are no work for an agent had a state of their own: what triage turned down leaves Blocked.
+    // From before a used-up plan was told apart from an error: what gave up on one goes back to work, as after a retry.
     for (const task of store.tasks()) {
       if (task.state === 'blocked' && task.stateReason?.startsWith(TRIAGE_DECLINED)) store.transition(task.id, 'set_aside', { reason: task.stateReason });
+      else if (task.state === 'failed' && PLAN_USED_UP.test(task.stateReason ?? '')) {
+        store.backoffs.clear('task', task.id);
+        store.transition(task.id, 'queued', { reason: 'Back in the queue by itself: it had stopped on a used-up plan, not on an error', patch: { attempts: 0 } });
+      }
     }
     if (store.meta.get('paused') === null) store.meta.set('paused', opts.startPaused ? '1' : '0');
   });
