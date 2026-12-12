@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { DEFAULT_POLICY, MODEL_IDS } from './policy';
-import { getAt, parseDraft, policySections, setAt, structuredYaml, toDraft } from './policy-form';
+import { getAt, optionsFor, parseDraft, policySections, providerFor, setAt, setField, structuredYaml, toDraft } from './policy-form';
 
 const fields = policySections(DEFAULT_POLICY).flatMap((section) => section.fields);
 const field = (id: string) => fields.find((f) => f.id === id);
@@ -24,6 +24,24 @@ describe('policySections', () => {
     expect(custom.find((f) => f.id === 'models.review.model')).toMatchObject({ kind: 'enum', options: [...MODEL_IDS.codex!, 'gpt-next'] });
     expect(custom.find((f) => f.id === 'models.triage.model')).toMatchObject({ kind: 'string', options: null });
     expect(field('budgets.dailyUsd')?.description).toMatch(/today/);
+  });
+
+  it('offers the models of the provider picked for a role, before that is saved', () => {
+    const def = field('models.implement.model')!;
+    // the field list is the saved policy's, so the choices come from the provider as it is edited
+    const edited = setField(DEFAULT_POLICY, ['models', 'implement', 'provider'], 'codex');
+    expect(providerFor(edited, def.path)).toBe('codex');
+    expect(providerFor(edited, ['models', 'implement', 'provider'])).toBeUndefined();
+    expect(providerFor(edited, ['budgets', 'dailyUsd'])).toBeUndefined();
+    // the model the role had is not one Codex takes: it becomes Codex's own default
+    expect(getAt(edited, def.path)).toBe('default');
+    expect(optionsFor(def, getAt(edited, def.path), 'codex')).toEqual(MODEL_IDS.codex);
+    // a model both providers know by the same name stays, and so does one typed into the YAML for the same provider
+    expect(getAt(setField(setAt(DEFAULT_POLICY, def.path, 'default'), ['models', 'implement', 'provider'], 'codex'), def.path)).toBe('default');
+    expect(optionsFor(def, 'gpt-next', 'codex')).toEqual([...MODEL_IDS.codex!, 'gpt-next']);
+    // any other field keeps its own choices, and any other edit is a plain one
+    expect(optionsFor(field('validation.runContributorCode')!, 'host', undefined)).toEqual(['never', 'container_only', 'host']);
+    expect(setField(DEFAULT_POLICY, ['budgets', 'dailyUsd'], 9)).toEqual(setAt(DEFAULT_POLICY, ['budgets', 'dailyUsd'], 9));
   });
 
   it('is empty for something that is not a map', () => {
