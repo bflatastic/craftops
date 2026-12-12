@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { CodexOptions, ThreadEvent, ThreadOptions, TurnOptions, Usage as CodexUsage } from '@openai/codex-sdk';
-import type { AgentAdapter, Usage } from '@craftops/contracts';
+import type { AgentAdapter, AgentRunRequest, AgentRunResult, Usage } from '@craftops/contracts';
 import { z } from 'zod';
 import { buildEnv } from './build-gate';
 import { agentEnv, classifyFailure, cliLogin, modelOf, runAgent, untilAborted, webPrompt } from './shared';
@@ -97,6 +97,78 @@ export function createCodexAdapter(opts: CodexAdapterOptions = {}): AgentAdapter
   // `||`: a variable that is set but empty counts as not set
   const apiKey = () => (cli ? '' : opts.apiKey || process.env.CODEX_API_KEY || process.env.OPENAI_API_KEY || '');
 
+  /** One attempt, on a new thread or the one to resume. */
+  const once = (req: AgentRunRequest, ctx: Parameters<AgentAdapter['run']>[1]): Promise<AgentRunResult> => {
+    const key = apiKey();
+    return runAgent(req, ctx, key, async (run) => {
+      // without a key the CLI would fall back to a personal login stored on this machine; that only happens when `cli` asks for it
+      if (!cli && !key) return run.fail('auth', 'Neither CODEX_API_KEY nor OPENAI_API_KEY is set on the server.');
+
+      const codexOptions: CodexOptions = {
+        // no key at all under `cli`: the CLI then signs in with its own saved login
+        ...(key && { apiKey: key }),
+        env: agentEnv({ CODEX_HOME: process.env.CODEX_HOME, ...buildEnv(req.builds) }),
+        // the trusted instructions go in as developer instructions; AGENTS.md from the untrusted checkout is not loaded
+        config: { developer_instructions: req.cwd === null ? req.system : `${req.system}\n\n${webPrompt(req.web)}`, project_doc_max_bytes: 0 },
+      };
+      const threadOptions: ThreadOptions = {
+        model: modelOf(req),
+        modelReasoningEffort: req.reasoningEffort,
+        workingDirectory: run.cwd,
+        // triage runs in an empty temporary directory, which is not a repository
+        skipGitRepoCheck: req.cwd === null,
+        sandboxMode: req.readOnly || req.cwd === null ? 'read-only' : 'workspace-write',
+        networkAccessEnabled: false,
+        // the search is run by the provider; the sandbox itself stays without a network
+        webSearchMode: req.web && req.cwd !== null ? 'live' : 'disabled',
+        // unattended: nobody can answer an approval prompt, so anything outside the sandbox simply fails
+        approvalPolicy: 'never',
+      };
+
+      const codex = await (opts.codexFactory ?? (async (o) => new (await import('@openai/codex-sdk')).Codex(o)))(codexOptions);
+      const thread = req.resumeSession ? codex.resumeThread(req.resumeSession, threadOptions) : codex.startThread(threadOptions);
+      const { events } = await thread.runStreamed(req.prompt, { outputSchema: req.outputSchema, signal: run.controller.signal });
+
+      let answer: string | null = null;
+      let completed = false;
+      let streamError: string | null = null;
+      for await (const event of untilAborted(events, run.controller.signal)) {
+        if (event.type === 'thread.started') run.state.sessionRef = event.thread_id;
+        else if (event.type === 'turn.completed') {
+          completed = true;
+          const model = modelOf(req) ?? configuredModel();
+          const price = opts.prices?.[req.model] ?? (model ? CODEX_PRICES[model] : undefined);
+          if (!price) run.log(`No price is configured for the Codex model "${model ?? req.model}" (CRAFTOPS_CODEX_PRICES): its cost is estimated at the fallback price.`);
+          const usage = estimate(event.usage, price ?? CODEX_FALLBACK_PRICE);
+          run.usage(usage);
+          // Codex reports tokens only when a turn ends, so this is the first moment the limit can be checked
+          if (usage.costUsd > req.limits.maxCostUsd) return run.fail('budget', `The estimated cost of $${usage.costUsd.toFixed(2)} went over the limit of $${req.limits.maxCostUsd}.`);
+        } else if (event.type === 'turn.failed') {
+          const { failureClass, retryAfterMs } = classifyFailure(event.error.message);
+          return run.fail(failureClass, event.error.message, retryAfterMs);
+        } else if (event.type === 'error') streamError = event.message;
+        else if (event.type === 'item.completed') {
+          const item = event.item;
+          if (item.type === 'agent_message') {
+            answer = item.text;
+            run.log(item.text);
+          } else if (item.type === 'command_execution') run.tool('shell', item.command);
+          else if (item.type === 'file_change') run.tool('apply_patch', item.changes.map((c) => `${c.kind} ${c.path}`).join(', '));
+          else if (item.type === 'mcp_tool_call') run.tool(`${item.server}.${item.tool}`, '');
+          else if (item.type === 'web_search') run.tool('web_search', item.query);
+          else if (item.type === 'error') run.log(item.message);
+        }
+      }
+
+      if (!completed) {
+        const detail = streamError ?? 'Codex ended without completing the turn.';
+        const { failureClass, retryAfterMs } = classifyFailure(detail);
+        return run.fail(failureClass, detail, retryAfterMs);
+      }
+      return run.succeed(answer ?? '');
+    });
+  };
+
   return {
     provider: 'codex',
 
@@ -106,74 +178,9 @@ export function createCodexAdapter(opts: CodexAdapterOptions = {}): AgentAdapter
     },
 
     async run(req, ctx) {
-      const key = apiKey();
-      return runAgent(req, ctx, key, async (run) => {
-        // without a key the CLI would fall back to a personal login stored on this machine; that only happens when `cli` asks for it
-        if (!cli && !key) return run.fail('auth', 'Neither CODEX_API_KEY nor OPENAI_API_KEY is set on the server.');
-
-        const codexOptions: CodexOptions = {
-          // no key at all under `cli`: the CLI then signs in with its own saved login
-          ...(key && { apiKey: key }),
-          env: agentEnv({ CODEX_HOME: process.env.CODEX_HOME, ...buildEnv(req.builds) }),
-          // the trusted instructions go in as developer instructions; AGENTS.md from the untrusted checkout is not loaded
-          config: { developer_instructions: req.cwd === null ? req.system : `${req.system}\n\n${webPrompt(req.web)}`, project_doc_max_bytes: 0 },
-        };
-        const threadOptions: ThreadOptions = {
-          model: modelOf(req),
-          modelReasoningEffort: req.reasoningEffort,
-          workingDirectory: run.cwd,
-          // triage runs in an empty temporary directory, which is not a repository
-          skipGitRepoCheck: req.cwd === null,
-          sandboxMode: req.readOnly || req.cwd === null ? 'read-only' : 'workspace-write',
-          networkAccessEnabled: false,
-          // the search is run by the provider; the sandbox itself stays without a network
-          webSearchMode: req.web && req.cwd !== null ? 'live' : 'disabled',
-          // unattended: nobody can answer an approval prompt, so anything outside the sandbox simply fails
-          approvalPolicy: 'never',
-        };
-
-        const codex = await (opts.codexFactory ?? (async (o) => new (await import('@openai/codex-sdk')).Codex(o)))(codexOptions);
-        const thread = req.resumeSession ? codex.resumeThread(req.resumeSession, threadOptions) : codex.startThread(threadOptions);
-        const { events } = await thread.runStreamed(req.prompt, { outputSchema: req.outputSchema, signal: run.controller.signal });
-
-        let answer: string | null = null;
-        let completed = false;
-        let streamError: string | null = null;
-        for await (const event of untilAborted(events, run.controller.signal)) {
-          if (event.type === 'thread.started') run.state.sessionRef = event.thread_id;
-          else if (event.type === 'turn.completed') {
-            completed = true;
-            const model = modelOf(req) ?? configuredModel();
-            const price = opts.prices?.[req.model] ?? (model ? CODEX_PRICES[model] : undefined);
-            if (!price) run.log(`No price is configured for the Codex model "${model ?? req.model}" (CRAFTOPS_CODEX_PRICES): its cost is estimated at the fallback price.`);
-            const usage = estimate(event.usage, price ?? CODEX_FALLBACK_PRICE);
-            run.usage(usage);
-            // Codex reports tokens only when a turn ends, so this is the first moment the limit can be checked
-            if (usage.costUsd > req.limits.maxCostUsd) return run.fail('budget', `The estimated cost of $${usage.costUsd.toFixed(2)} went over the limit of $${req.limits.maxCostUsd}.`);
-          } else if (event.type === 'turn.failed') {
-            const { failureClass, retryAfterMs } = classifyFailure(event.error.message);
-            return run.fail(failureClass, event.error.message, retryAfterMs);
-          } else if (event.type === 'error') streamError = event.message;
-          else if (event.type === 'item.completed') {
-            const item = event.item;
-            if (item.type === 'agent_message') {
-              answer = item.text;
-              run.log(item.text);
-            } else if (item.type === 'command_execution') run.tool('shell', item.command);
-            else if (item.type === 'file_change') run.tool('apply_patch', item.changes.map((c) => `${c.kind} ${c.path}`).join(', '));
-            else if (item.type === 'mcp_tool_call') run.tool(`${item.server}.${item.tool}`, '');
-            else if (item.type === 'web_search') run.tool('web_search', item.query);
-            else if (item.type === 'error') run.log(item.message);
-          }
-        }
-
-        if (!completed) {
-          const detail = streamError ?? 'Codex ended without completing the turn.';
-          const { failureClass, retryAfterMs } = classifyFailure(detail);
-          return run.fail(failureClass, detail, retryAfterMs);
-        }
-        return run.succeed(answer ?? '');
-      });
+      const result = await once(req, ctx);
+      // a thread kept under another login, or by another provider (the role was moved here from Claude): the work goes on without it
+      return req.resumeSession && result.status === 'failed' && /no rollout found/i.test(result.failureDetail ?? '') ? once({ ...req, resumeSession: null }, ctx) : result;
     },
   };
 }
