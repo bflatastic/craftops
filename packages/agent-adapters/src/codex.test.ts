@@ -117,6 +117,25 @@ describe('codex adapter', () => {
     expect(h.events[0]).toEqual({ type: 'tool', name: 'apply_patch', summary: 'update src/a.ts, add src/b.ts' });
   });
 
+  it('starts a new thread when the one to resume is not Codex’s own, as after a role moved here from Claude', async () => {
+    let calls = 0;
+    const h = harness(async function* () {
+      if (++calls === 1) throw new Error('Codex Exec exited with code 1: Reading prompt from stdin... Error: thread/resume: thread/resume failed: no rollout found for thread id claude-session-2 (code -32600)');
+      yield started;
+      yield answer('{"verdict":"ok"}');
+      yield completed;
+    });
+    const res = await h.run(request({ role: 'implement', readOnly: false, resumeSession: 'claude-session-2' }));
+    expect(res).toMatchObject({ status: 'succeeded', sessionRef: 'thread-1', output: { verdict: 'ok' } });
+    expect(calls).toBe(2);
+    // any other failure of a resumed thread is reported as it is
+    const failing = harness(async function* () {
+      yield { type: 'turn.failed', error: { message: 'boom' } };
+    });
+    expect(await failing.run(request({ resumeSession: 'thread-0' }))).toMatchObject({ status: 'failed', failureDetail: 'boom' });
+    expect(failing.seen.factoryCalls).toBe(1);
+  });
+
   it('charges a model without a price entry at the fallback price and says so once', async () => {
     const script = async function* (): AsyncGenerator<ThreadEvent> {
       yield answer('{"verdict":"ok"}');
