@@ -173,10 +173,65 @@ describe('issue → draft PR pipeline', () => {
     await h.core.stop();
   });
 
+  it('lets a change through after its strict rounds when nothing blocks it, and follows up by itself on what is left, once', async () => {
+    const h = harness();
+    await h.enable();
+    // a reviewer that finds one more major problem in every round: the loop that never ends by itself
+    h.codex.script.review = (_req, call) => ({ output: changes(`Problem ${call + 1}`) });
+    const number = h.issue('Handle empty selections');
+    await h.settle();
+
+    // two rounds at the full bar, then the third review sends nothing back: the change is published with its last finding open
+    const task = h.task(number);
+    expect(task).toMatchObject({ state: 'waiting_ci', revision: 2, reviewVerdict: 'approve' });
+    expect(h.claude.calls.filter((c) => c.role === 'implement')).toHaveLength(3);
+    const late = 'From this round on only a "blocking" finding sends it back';
+    expect(h.codex.calls.map((c) => c.prompt.includes(late))).toEqual([false, false, true]);
+    expect(h.detail(number).findings.filter((f) => f.status === 'open')).toEqual([expect.objectContaining({ severity: 'major', title: 'Problem 3' })]);
+    expect(h.tasks().filter((t) => t.kind === 'fix')).toHaveLength(0);
+
+    // merged: what was left becomes a fix of its own without anyone asking
+    h.github.setChecks(REPO, task.headSha!, [{ name: 'build', status: 'passed' }]);
+    await h.settle();
+    h.github.merge(REPO, task.prNumber!);
+    await h.settle();
+    const fix = h.tasks().find((t) => t.kind === 'fix')!;
+    expect(fix).toMatchObject({ title: `Follow-up to #${task.prNumber}: Handle empty selections`, author: 'craftops', startedAt: expect.any(String) });
+    expect(fix.brief).toContain('[major] src/issue-1/change-1.ts:3 Problem 3');
+    expect(h.task(number)).toMatchObject({ state: 'completed', stateReason: `Pull request #${task.prNumber} was merged. Followed up in ${taskRef(fix)}` });
+    expect(h.detail(number).findings.every((f) => f.status === 'addressed')).toBe(true);
+
+    // the follow-up goes the same way, and what its own last review leaves open waits for a person: no chain of follow-ups
+    const followUp = h.tasks().find((t) => t.id === fix.id)!;
+    expect(followUp).toMatchObject({ state: 'waiting_ci', revision: 2, reviewVerdict: 'approve' });
+    h.github.setChecks(REPO, followUp.headSha!, [{ name: 'build', status: 'passed' }]);
+    await h.settle();
+    h.github.merge(REPO, followUp.prNumber!);
+    await h.settle();
+    expect(h.tasks().find((t) => t.id === fix.id)!.state).toBe('completed');
+    expect(h.tasks().filter((t) => t.kind === 'fix')).toHaveLength(1);
+    expect(h.core.taskAction(fix.id, { action: 'follow_up' }, USER)).toMatchObject({ ok: true });
+    await h.core.stop();
+  });
+
+  it('still sends a change back in a late round over a blocking finding, up to the revision limit', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy('review:\n  maxRevisions: 3\n');
+    h.codex.script.review = (_req, call) => ({ output: { ...changes(`Problem ${call + 1}`), findings: changes(`Problem ${call + 1}`).findings.map((f) => ({ ...f, severity: 'blocking' as const })) } });
+    const number = h.issue('Handle empty selections');
+    await h.settle();
+    expect(h.task(number)).toMatchObject({ state: 'blocked', revision: 3, reviewVerdict: 'request_changes' });
+    expect(h.task(number).stateReason).toMatch(/Revision limit reached/);
+    expect(h.tasks().filter((t) => t.kind === 'fix')).toHaveLength(0);
+    await h.core.stop();
+  });
+
   it('bounds the revision loop, resumes the implementer session and keeps review on the other provider', async () => {
     const h = harness();
     await h.enable();
-    h.policy('review:\n  maxRevisions: 2\n');
+    // every round at the full bar, so that a major finding sends it back each time
+    h.policy('review:\n  maxRevisions: 2\n  strictRounds: 3\n');
     h.codex.script.review = (_req, call) => ({ output: changes(`Problem ${call + 1}`) });
     const number = h.issue('Handle empty selections');
     await h.settle();

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { backup as sqliteBackup } from 'node:sqlite';
 import { KIND_LABELS, PARKED_STATES, RuleFile, awaitsApproval, awaitsStart, canFollowUp, canRetry, canRunNow, canTransition, chatFilesProblem, isTerminal, ownWork, repoSlug, resumeTarget, ruleFilesProblem, taskRef } from '@craftops/contracts';
-import type { ActionResult, Actor, Change, NewTaskBody, Policy, PolicyDocument, PolicyIssue, PolicyUpdate, Repo, SendMessageBody, ServerStatus, SetupItem, Task, TaskAction, TaskState } from '@craftops/contracts';
+import type { ActionResult, Actor, Change, Finding, NewTaskBody, Policy, PolicyDocument, PolicyIssue, PolicyUpdate, Repo, SendMessageBody, ServerStatus, SetupItem, Task, TaskAction, TaskState } from '@craftops/contracts';
 import { DEFAULT_POLICY_YAML, DEFAULT_RULE_FILES, DEFAULT_WORKFLOW_MD, RULE_FILES_VERSION, resolvePolicy, upgradeRuleFiles, upgradeWorkflowMd } from '@craftops/policy';
 import { heldAlone, scopesOverlap } from '@craftops/scheduler';
 import { DEMO_POLICY_YAML, buildDemoSeed } from '@craftops/test-fixtures';
@@ -214,6 +214,30 @@ export function createCore(opts: CoreOptions): Core {
     return store.insertTask({ ...FRESH_TASK, id: randomUUID(), repoId: repo.id, kind, number, url: `https://github.com/${repo.owner}/${repo.name}`, startedAt: at, policyVersion: policyVersion(), createdAt: at, ...fields });
   }
 
+  /** What the review left open on a merged pull request becomes a fix of its own, and the findings go with it. */
+  function followUp(task: Task, repo: Repo, open: Finding[], actor: Actor): void {
+    const next = insertMadeHere(repo, 'fix', { title: `Follow-up to #${task.prNumber ?? task.number}: ${task.title}`, brief: followUpBrief(task, open), author: actor.id, priority: task.priority });
+    store.note.set('followed_from', next.id, task.id);
+    store.closeFindings(task.id);
+    // the merged task says where its open points went, which is also the change both apps wait for
+    store.updateTask(task.id, { stateReason: `${task.stateReason ? `${task.stateReason.replace(/\.$/, '')}. ` : ''}Followed up in ${taskRef(next)}` });
+    store.event({ type: 'task.created', repoId: repo.id, taskId: next.id, actor, message: `${actor.kind === 'system' ? 'Started' : `${actor.id} asked for`} ${taskRef(next)} to follow up on ${taskRef(task)}: ${open.length === 1 ? 'the finding' : `the ${open.length} findings`} its review left open` });
+  }
+
+  /** Work that merged with findings its last review let through (`review.strictRounds`) is followed up without being asked. */
+  function followUpMerged(): void {
+    for (const id of store.note.tasks('follow_up')) {
+      const task = store.task(id);
+      if (task && !isTerminal(task.state)) continue;
+      store.write(() => {
+        store.note.set('follow_up', id, null);
+        const repo = task && store.repo(task.repoId);
+        const open = task ? store.findingsOf(id).filter((finding) => finding.status === 'open') : [];
+        if (task && repo?.enabled && canFollowUp(task, open)) followUp(task, repo, open, SYSTEM);
+      });
+    }
+  }
+
   /* ───── task actions ───── */
   function act(task: Task, action: TaskAction, actor: Actor): string | null {
     const already = `Task is already ${words(task.state)}`;
@@ -275,11 +299,7 @@ export function createCore(opts: CoreOptions): Core {
         if (!canFollowUp(task, open)) return task.state === 'completed' ? 'The review left nothing open on this task to follow up on' : 'Only a task whose pull request is merged can be followed up';
         const repo = store.repo(task.repoId);
         if (!repo?.enabled) return 'Enable this repository first.';
-        const next = insertMadeHere(repo, 'fix', { title: `Follow-up to #${task.prNumber ?? task.number}: ${task.title}`, brief: followUpBrief(task, open), author: actor.id, priority: task.priority });
-        store.closeFindings(task.id);
-        // the merged task says where its open points went, which is also the change both apps wait for
-        store.updateTask(task.id, { stateReason: `${task.stateReason ? `${task.stateReason.replace(/\.$/, '')}. ` : ''}Followed up in ${taskRef(next)}` });
-        store.event({ type: 'task.created', repoId: repo.id, taskId: next.id, actor, message: `${actor.id} asked for ${taskRef(next)} to follow up on ${taskRef(task)}: ${open.length === 1 ? 'the finding' : `the ${open.length} findings`} its review left open` });
+        followUp(task, repo, open, actor);
         return null;
       }
       case 'skip_ci':
@@ -492,6 +512,7 @@ export function createCore(opts: CoreOptions): Core {
           }
           await reconciler.ifDue();
           takeUpMessages();
+          followUpMerged();
           await engine.watchDisk();
           engine.schedule();
         })().finally(() => {

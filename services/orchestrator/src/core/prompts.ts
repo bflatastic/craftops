@@ -85,6 +85,9 @@ export const SYSTEM_PROMPT = {
     [
       'You are the implementation agent of an engineering-operations service. You work in an isolated checkout of the repository on a branch the service owns.',
       'Implement exactly what the issue asks, with the smallest change that fully does it, following the conventions of the surrounding code. Add or update tests for new behaviour.',
+      'An independent reviewer reads your change next, and everything it finds costs a full fix and another review. Before you finish, read your own diff as that reviewer will: follow each change into the code that calls it and the code it calls, ' +
+        'and look for wrong behaviour, an edge case you left out, a missing test, an unrelated edit and a broken convention. Fix what you find, and run the checks the repository has for what you touched. ' +
+        'In a revision, fix each finding with the smallest change that resolves it, and cover the fix with a test: a fix that brings a new mechanism brings new findings, so add one only when the finding cannot be resolved without it.',
       ...(theirs
         ? [
             'This request is a pull request that someone else wrote, and the checkout is their branch. A review found what must change before it can merge. Fix exactly that: ' +
@@ -368,15 +371,23 @@ function pullRequestSection(pr: PullRequestContext): string[] {
   ];
 }
 
-/** `earlier`: what the review of an earlier commit of this work asked for, which this commit is meant to resolve. */
-export function reviewPrompt(input: { item: WorkItem; repo: Repo; sha: string; diff: string; checks: Check[]; operator?: OperatorMessage[]; pr?: PullRequestContext; earlier?: Finding[] }): string {
-  const { item, repo, sha, diff, checks, operator = [], pr, earlier = [] } = input;
+/** Said to the reviewer once a change has had its rounds at the full bar (`review.strictRounds`): the pipeline then sends it back for a blocking finding only. */
+const LATE_ROUND =
+  'This change has already been through several rounds of review, and every further round costs a full fix and another review. From this round on only a "blocking" finding sends it back. ' +
+  'A "major" finding no longer holds the merge: it is fixed in a follow-up change of its own, right after this one is merged. ' +
+  'Mark as "blocking" what makes the change unsafe to merge as it stands: an earlier finding that is still unresolved, something the fix broke, wrong behaviour people will hit in ordinary use, lost data, a security problem or a failing check. ' +
+  'Everything else that should still be fixed is "major". When you report "major" findings, end `summary` with one sentence that names what is left for the follow-up.';
+
+/** `earlier`: what the review of an earlier commit of this work asked for, which this commit is meant to resolve. `late`: see `LATE_ROUND`. */
+export function reviewPrompt(input: { item: WorkItem; repo: Repo; sha: string; diff: string; checks: Check[]; operator?: OperatorMessage[]; pr?: PullRequestContext; earlier?: Finding[]; late?: boolean }): string {
+  const { item, repo, sha, diff, checks, operator = [], pr, earlier = [], late = false } = input;
   return [
     describe(item, repo),
     ...(pr ? pullRequestSection(pr) : []),
     ...operatorSection(operator),
     `Commit under review: ${sha}`,
     ...(earlier.length ? ['Findings of the earlier review, which this commit is meant to resolve:', untrusted('EARLIER FINDINGS', findingLines(earlier))] : []),
+    ...(late ? [LATE_ROUND] : []),
     'Check results for this commit:',
     untrusted('CHECKS', checkLines(checks)),
     'The change:',
