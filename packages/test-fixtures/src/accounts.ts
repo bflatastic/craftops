@@ -1,5 +1,5 @@
 import type { AccountsPort, AgentAccount } from '@craftops/contracts';
-import { OWN_ACCOUNT } from '@craftops/contracts';
+import { OWN_ACCOUNT, isOwnAccount, ownAccountId } from '@craftops/contracts';
 
 const HOUR = 3_600_000;
 
@@ -7,14 +7,15 @@ const HOUR = 3_600_000;
 export const demoAccounts = (now: number): AgentAccount[] => {
   const at = (hours: number) => new Date(now + hours * HOUR).toISOString();
   const account = (id: string, email: string, active: boolean, [session, week, model]: [number, number, number]): AgentAccount => ({
-    id, email, plan: 'max', state: 'ready', signInUrl: null, detail: null, outUntil: null, active,
+    id, provider: 'claude', email, plan: 'max', state: 'ready', signInUrl: null, signInCode: null, detail: null, outUntil: null, active,
     limits: [
       { label: '5-hour limit', percent: session, resetsAt: at(2) },
       { label: 'This week, all models', percent: week, resetsAt: at(90) },
       { label: 'This week, Opus', percent: model, resetsAt: at(90) },
     ],
   });
-  return [account(OWN_ACCOUNT, 'you@example.com', true, [46, 72, 91]), account('account-2', 'studio@example.com', false, [0, 18, 9])];
+  const codex: AgentAccount = { id: ownAccountId('codex'), provider: 'codex', email: 'you@example.com', plan: 'plus', state: 'ready', signInUrl: null, signInCode: null, detail: null, outUntil: null, active: true, limits: [{ label: 'This week', percent: 52, resetsAt: at(110) }] };
+  return [account(OWN_ACCOUNT, 'you@example.com', true, [46, 72, 91]), account('account-2', 'studio@example.com', false, [0, 18, 9]), codex];
 };
 
 export interface FakeAccounts extends AccountsPort {
@@ -32,7 +33,7 @@ export function createFakeAccounts(seed: AgentAccount[], { signInMs = 0 }: { sig
     for (const listener of listeners) listener();
   };
   const finish = (id: string) => {
-    if (accounts.find((account) => account.id === id)?.state === 'signing_in') set(id, { state: 'ready', plan: 'max', signInUrl: null, limits: [{ label: 'This week, all models', percent: 0, resetsAt: null }] });
+    if (accounts.find((account) => account.id === id)?.state === 'signing_in') set(id, { state: 'ready', plan: 'max', signInUrl: null, signInCode: null, limits: [{ label: 'This week, all models', percent: 0, resetsAt: null }] });
   };
   const calls: unknown[] = [];
   return {
@@ -41,11 +42,13 @@ export function createFakeAccounts(seed: AgentAccount[], { signInMs = 0 }: { sig
     refresh: async () => {},
     async signIn(input) {
       calls.push(input);
-      const id = input.id ?? `account-${accounts.length + 1}`;
-      if (input.id === undefined) accounts = [...accounts, { id, email: null, plan: null, state: 'signed_out', signInUrl: null, detail: null, limits: [], outUntil: null, active: false }];
+      const provider = input.provider ?? 'claude';
+      const id = input.id ?? `${provider === 'claude' ? '' : `${provider}:`}account-${accounts.length + 1}`;
+      if (input.id === undefined) accounts = [...accounts, { id, provider, email: null, plan: null, state: 'signed_out', signInUrl: null, signInCode: null, detail: null, limits: [], outUntil: null, active: false }];
       const account = accounts.find((known) => known.id === id);
       if (!account) return null;
-      set(id, { state: 'signing_in', detail: null, signInUrl: 'https://claude.ai/oauth/authorize?demo', email: input.email ?? account.email });
+      // Claude's page gives a code to bring back; Codex's takes one that is typed there
+      set(id, { state: 'signing_in', detail: null, email: input.email ?? account.email, ...(account.provider === 'claude' ? { signInUrl: 'https://claude.ai/oauth/authorize?demo' } : { signInUrl: 'https://auth.openai.com/codex/device', signInCode: 'DEMO-12345' }) });
       if (signInMs > 0) {
         const timer = setTimeout(() => {
           timers.delete(timer);
@@ -63,7 +66,7 @@ export function createFakeAccounts(seed: AgentAccount[], { signInMs = 0 }: { sig
       return waiting;
     },
     async remove(id) {
-      if (id === OWN_ACCOUNT || !accounts.some((account) => account.id === id)) return false;
+      if (!accounts.some((account) => account.id === id && !isOwnAccount(account))) return false;
       accounts = accounts.filter((account) => account.id !== id);
       for (const listener of listeners) listener();
       return true;

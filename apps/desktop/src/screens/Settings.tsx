@@ -1,5 +1,5 @@
-import { OWN_ACCOUNT, type AgentAccount, type Device, type DeviceRole, type PairingCode } from '@craftops/contracts';
-import { accountName, accountStatus, planName } from '@craftops/design-tokens';
+import { isOwnAccount, type AgentAccount, type Device, type DeviceRole, type PairingCode } from '@craftops/contracts';
+import { accountName, accountsByProvider, accountStatus, planName, type AccountGroup } from '@craftops/design-tokens';
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { encode } from 'uqr';
 import { version as appVersion } from '../../package.json';
@@ -214,38 +214,46 @@ function DevicesSection() {
   );
 }
 
-/* ───────────── Claude accounts ───────────── */
+/* ───────────── subscription accounts ───────────── */
 
+const copy = (text: string, done: string) => void navigator.clipboard.writeText(text).then(() => toast.success(done));
+
+/** A section per provider that has accounts; none on a server that runs on API keys. */
 function AccountsSection() {
   const accounts = useAccounts();
+  const groups = useMemo(() => accountsByProvider(accounts), [accounts]);
+  return groups.map((group) => <ProviderAccounts key={group.provider} group={group} />);
+}
+
+/** One provider's subscriptions: who is signed in, the sign-in in progress, and a way to add another. */
+function ProviderAccounts({ group: { provider, label, product, email: asksEmail, accounts } }: { group: AccountGroup }) {
   const { api } = useSession().client;
   const gate = useGate('admin');
   const action = useAction();
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [removing, setRemoving] = useState<AgentAccount | null>(null);
-  // a server that runs on API keys has no accounts to manage
-  if (!accounts.length) return null;
   const signingIn = accounts.find((account) => account.state === 'signing_in');
   // Enter in a field submits its form whatever the button says
   const codeGate = gate ?? (code.trim().length < 4 ? 'Paste the code first' : null);
-  const addGate = gate ?? (email.includes('@') ? null : 'Enter the account’s email first');
+  // only a provider whose sign-in page takes the email ahead asks for it
+  const addGate = gate ?? (!asksEmail || email.includes('@') ? null : 'Enter the account’s email first');
 
   return (
-    <Section title="Claude accounts">
+    <Section title={`${label} accounts`}>
       <p className="pb-2 text-sm text-muted">Work runs on the first account that is signed in and has not run out. When it runs out, the next one takes over by itself, and work returns once the limit resets.</p>
-      <Rows label="Claude accounts">
+      <Rows label={`${label} accounts`}>
         {accounts.map((account) => {
           const status = accountStatus(account);
           return (
-            <Line key={account.id} title={accountName(account)} detail={account.detail ?? (account.id === OWN_ACCOUNT ? 'The login of Claude Code on the server’s computer' : account.plan && planName(account.plan))}>
+            <Line key={account.id} title={accountName(account)} detail={account.detail ?? (isOwnAccount(account) ? `The login of ${product} on the server’s computer` : account.plan && planName(account.plan))}>
               <Badge tone={status.tone}>{status.label}</Badge>
               {account.state !== 'ready' && (
                 <Button pending={action.pending === account.id} disabledReason={gate} onClick={() => action.run(account.id, () => api.signInAccount({ id: account.id, ...(account.email && { email: account.email }) }))}>
                   {account.state === 'signing_in' ? 'Start over' : 'Sign in'}
                 </Button>
               )}
-              {account.id !== OWN_ACCOUNT && (
+              {!isOwnAccount(account) && (
                 <Button variant="ghost" disabledReason={gate} onClick={() => setRemoving(account)}>
                   Remove
                 </Button>
@@ -254,7 +262,26 @@ function AccountsSection() {
           );
         })}
       </Rows>
-      {signingIn && (
+      {signingIn?.signInCode && (
+        <div aria-live="polite" className="flex flex-col gap-3 pt-3">
+          <p>
+            Open the sign-in page on any device, sign in to the account to add, and enter this code there. It is good for 15 minutes; this list updates by itself when it is done.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Mono>{signingIn.signInCode}</Mono>
+            <Button variant="ghost" onClick={() => copy(signingIn.signInCode!, 'Code copied')}>
+              Copy code
+            </Button>
+            {signingIn.signInUrl && <Button onClick={() => openLink(signingIn.signInUrl!)}>Open sign-in page</Button>}
+            {signingIn.signInUrl && (
+              <Button variant="ghost" onClick={() => copy(signingIn.signInUrl!, 'Link copied')}>
+                Copy link
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+      {signingIn && !signingIn.signInCode && (
         <div aria-live="polite" className="flex flex-col gap-3 pt-3">
           <p>
             A browser window opened on the server’s computer. Sign in there as <span className="font-medium">{accountName(signingIn)}</span>; this list updates by itself when it is done.
@@ -275,7 +302,7 @@ function AccountsSection() {
               <Button variant="ghost" onClick={() => openLink(signingIn.signInUrl!)}>
                 Open sign-in page
               </Button>
-              <Button variant="ghost" onClick={() => void navigator.clipboard.writeText(signingIn.signInUrl!).then(() => toast.success('Link copied'))}>
+              <Button variant="ghost" onClick={() => copy(signingIn.signInUrl!, 'Link copied')}>
                 Copy link
               </Button>
             </form>
@@ -286,12 +313,12 @@ function AccountsSection() {
         className="flex flex-wrap items-end gap-2 pt-3"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!addGate) void action.run('add', () => api.signInAccount({ email: email.trim() })).then((started) => started && setEmail(''));
+          if (!addGate) void action.run('add', () => api.signInAccount({ provider, ...(asksEmail && { email: email.trim() }) })).then((started) => started && setEmail(''));
         }}
       >
-        <TextField label="Add another Claude subscription" type="email" placeholder="name@example.com" value={email} onChange={setEmail} spellCheck={false} autoComplete="off" className="w-80" />
+        {asksEmail && <TextField label={`Add another ${label} subscription`} type="email" placeholder="name@example.com" value={email} onChange={setEmail} spellCheck={false} autoComplete="off" className="w-80" />}
         <Button type="submit" pending={action.pending === 'add'} disabledReason={addGate}>
-          Add account
+          {asksEmail ? 'Add account' : `Add another ${label} subscription`}
         </Button>
         <ActionError error={action.error} />
       </form>

@@ -54,15 +54,33 @@ export type PlanLimit = z.infer<typeof PlanLimit>;
 /** The account the computer's own Claude Code is signed in to. The others are registered here and take over while it is out. */
 export const OWN_ACCOUNT = 'default';
 
-/** A Claude sign-in that work runs on, with what its subscription has left. */
+/**
+ * The providers whose subscriptions work runs on, with the words both apps show for each. `email`: its sign-in page takes the
+ * account's email ahead, so the browser does not offer the one it is already signed in to. A provider is added here, and with
+ * what its CLI does for accounts (`AccountsProvider` in the agent adapters).
+ */
+export const ACCOUNT_PROVIDERS = {
+  claude: { label: 'Claude', product: 'Claude Code', email: true },
+  codex: { label: 'Codex', product: 'Codex', email: false },
+} as const;
+export const AccountProvider = z.enum(['claude', 'codex']);
+export type AccountProvider = z.infer<typeof AccountProvider>;
+/** The id of the account a provider's own CLI is signed in to on the computer. Claude's is bare: it had accounts before the others did. */
+export const ownAccountId = (provider: AccountProvider): string => (provider === 'claude' ? OWN_ACCOUNT : `${provider}:${OWN_ACCOUNT}`);
+export const isOwnAccount = (account: { id: string; provider: AccountProvider }): boolean => account.id === ownAccountId(account.provider);
+
+/** A subscription sign-in that work runs on, with what its plan has left. */
 export const AgentAccount = z.object({
   id: z.string(),
+  provider: AccountProvider.default('claude'),
   /** null until the first check, or with no sign-in */
   email: z.string().nullable(),
   plan: z.string().nullable(),
   state: z.enum(['ready', 'signing_in', 'signed_out']),
   /** while signing in: the page to sign in on, for a browser that is not the server's own */
   signInUrl: z.string().nullable(),
+  /** while signing in: the one-time code to type on that page, for a provider whose sign-in works that way */
+  signInCode: z.string().nullable().default(null),
   /** what is wrong with the sign-in, in plain words */
   detail: z.string().nullable(),
   /** empty when the provider reports none */
@@ -76,6 +94,8 @@ export type AgentAccount = z.infer<typeof AgentAccount>;
 export const AccountSignIn = z.object({
   /** the account to sign in again; without it a new one is registered */
   id: z.string().max(80).optional(),
+  /** whose subscription a new account is; Claude's when left out */
+  provider: AccountProvider.optional(),
   /** filled in on the sign-in page, so the browser does not offer the account it is already signed in to */
   email: z.email().max(200).optional(),
 });

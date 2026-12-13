@@ -4,8 +4,11 @@ import { join } from 'node:path';
 import type { CodexOptions, ThreadEvent, ThreadOptions, TurnOptions, Usage as CodexUsage } from '@openai/codex-sdk';
 import type { AgentAdapter, AgentRunRequest, AgentRunResult, Usage } from '@craftops/contracts';
 import { z } from 'zod';
+import { runOnAccounts } from './accounts';
+import type { Accounts } from './accounts';
 import { buildEnv } from './build-gate';
-import { agentEnv, classifyFailure, cliLogin, modelOf, runAgent, untilAborted, webPrompt } from './shared';
+import { codexEnv } from './codex-accounts';
+import { classifyFailure, cliLogin, modelOf, runAgent, untilAborted, webPrompt } from './shared';
 import type { AgentAuth } from './shared';
 
 /** The part of the Codex SDK the adapter uses; injectable so tests need no network or credentials. */
@@ -55,6 +58,8 @@ export interface CodexAdapterOptions {
   /** USD per million tokens, keyed by the model id used in policy (including `default`); wins over CODEX_PRICES. A model in neither is charged at CODEX_FALLBACK_PRICE. */
   prices?: Record<string, ModelPrice>;
   codexFactory?: (options: CodexOptions) => CodexClient | Promise<CodexClient>;
+  /** the subscriptions to run on, under `cli`: a run that one refuses goes on with the next */
+  accounts?: Pick<Accounts, 'provider' | 'pick' | 'out'>;
 }
 
 const rate = z.number().nonnegative();
@@ -97,8 +102,10 @@ export function createCodexAdapter(opts: CodexAdapterOptions = {}): AgentAdapter
   // `||`: a variable that is set but empty counts as not set
   const apiKey = () => (cli ? '' : opts.apiKey || process.env.CODEX_API_KEY || process.env.OPENAI_API_KEY || '');
 
-  /** One attempt, on a new thread or the one to resume. */
-  const once = (req: AgentRunRequest, ctx: Parameters<AgentAdapter['run']>[1]): Promise<AgentRunResult> => {
+  const accounts = cli ? opts.accounts : undefined;
+
+  /** One attempt, on a new thread or the one to resume, under the login in `dir`. */
+  const once = (req: AgentRunRequest, ctx: Parameters<AgentAdapter['run']>[1], dir?: string): Promise<AgentRunResult> => {
     const key = apiKey();
     return runAgent(req, ctx, key, async (run) => {
       // without a key the CLI would fall back to a personal login stored on this machine; that only happens when `cli` asks for it
@@ -107,7 +114,7 @@ export function createCodexAdapter(opts: CodexAdapterOptions = {}): AgentAdapter
       const codexOptions: CodexOptions = {
         // no key at all under `cli`: the CLI then signs in with its own saved login
         ...(key && { apiKey: key }),
-        env: agentEnv({ CODEX_HOME: process.env.CODEX_HOME, ...buildEnv(req.builds) }),
+        env: codexEnv(dir, buildEnv(req.builds)),
         // the trusted instructions go in as developer instructions; AGENTS.md from the untrusted checkout is not loaded
         config: { developer_instructions: req.cwd === null ? req.system : `${req.system}\n\n${webPrompt(req.web)}`, project_doc_max_bytes: 0 },
       };
@@ -177,10 +184,7 @@ export function createCodexAdapter(opts: CodexAdapterOptions = {}): AgentAdapter
       return apiKey() ? { ok: true, detail: 'An OpenAI API key is configured.' } : { ok: false, detail: 'Neither CODEX_API_KEY nor OPENAI_API_KEY is set on the server.' };
     },
 
-    async run(req, ctx) {
-      const result = await once(req, ctx);
-      // a thread kept under another login, or by another provider (the role was moved here from Claude): the work goes on without it
-      return req.resumeSession && result.status === 'failed' && /no rollout found/i.test(result.failureDetail ?? '') ? once({ ...req, resumeSession: null }, ctx) : result;
-    },
+    // a thread kept under another login, or by another provider (the role was moved here from Claude): the work goes on without it
+    run: (req, ctx) => runOnAccounts(accounts, /no rollout found/i, req, ctx, (request, dir) => once(request, ctx, dir)),
   };
 }

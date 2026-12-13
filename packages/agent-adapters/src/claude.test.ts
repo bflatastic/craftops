@@ -233,6 +233,7 @@ describe('claude adapter', () => {
     const dirs = { own: undefined, second: 'D:/accounts/second', third: 'D:/accounts/third' } as const;
     const out: [string, number | null][] = [];
     const accounts = (ids: (keyof typeof dirs)[]) => ({
+      provider: 'claude' as const,
       pick: (except?: ReadonlySet<string>) => ids.filter((id) => !except?.has(id)).map((id) => ({ id, dir: dirs[id], name: `${id}@example.com` }))[0] ?? null,
       out: (id: string, retryAfterMs: number | null) => void out.push([id, retryAfterMs]),
     });

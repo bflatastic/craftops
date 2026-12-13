@@ -24,6 +24,7 @@ describe('classifyFailure', () => {
     ['Too Many Requests (retry-after: 30)', undefined, 'rate_limit', 30_000],
     ['stream error: try again in 250ms', 429, 'rate_limit', 250],
     ["You've hit your usage limit. Try again in 3 hours.", undefined, 'quota', 10_800_000],
+    ["You've hit your usage limit. Try again in 2 days.", undefined, 'quota', 172_800_000],
     ['You exceeded your current quota, please check your plan and billing details. status 429', undefined, 'quota', null],
     ['Your credit balance is too low to access the API', 400, 'quota', null],
     ['unexpected status 401 Unauthorized', undefined, 'auth', null],

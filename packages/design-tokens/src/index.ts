@@ -1,4 +1,4 @@
-import { OWN_ACCOUNT } from '@craftops/contracts';
+import { ACCOUNT_PROVIDERS, AccountProvider, isOwnAccount } from '@craftops/contracts';
 import type { AgentAccount, PlanLimit, TaskState } from '@craftops/contracts';
 
 /**
@@ -180,7 +180,11 @@ export function eventMessage(event: { type: string; message: string; data: Recor
 
 /* ───── subscription accounts: the words and colors both apps show ───── */
 
-export const accountName = (account: Pick<AgentAccount, 'id' | 'email'>) => account.email ?? (account.id === OWN_ACCOUNT ? 'Claude Code on this computer' : 'New account');
+export const accountName = (account: Pick<AgentAccount, 'id' | 'email' | 'provider'>) => account.email ?? (isOwnAccount(account) ? `${ACCOUNT_PROVIDERS[account.provider].product} on this computer` : 'New account');
+/** The accounts of each provider that has any, in the order the providers are listed, with the provider's words. */
+export const accountsByProvider = (accounts: AgentAccount[]) =>
+  AccountProvider.options.map((provider) => ({ provider, ...ACCOUNT_PROVIDERS[provider], accounts: accounts.filter((account) => account.provider === provider) })).filter((group) => group.accounts.length > 0);
+export type AccountGroup = ReturnType<typeof accountsByProvider>[number];
 /** A plan as its provider names it ("max", "Claude Ultra"), ready to show. */
 export const planName = (plan: string) => plan.charAt(0).toUpperCase() + plan.slice(1).replaceAll('_', ' ');
 const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });

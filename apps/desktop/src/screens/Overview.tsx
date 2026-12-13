@@ -1,6 +1,6 @@
 import { accepted } from '@craftops/api-client';
-import { AI_ROLES, isTerminal, KIND_LABELS, madeHere, PRIORITY_LABELS, repoSlug, taskRef, WORK_LABELS, type AgentAccount, type AgentRole, type Repo, type Run, type Task } from '@craftops/contracts';
-import { accountName, accountStatus, limitUsed, planName, STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
+import { ACCOUNT_PROVIDERS, AI_ROLES, isTerminal, KIND_LABELS, madeHere, PRIORITY_LABELS, repoSlug, taskRef, WORK_LABELS, type AgentAccount, type AgentRole, type Repo, type Run, type Task } from '@craftops/contracts';
+import { accountName, accountsByProvider, accountStatus, limitUsed, planName, STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
 import { CircleDashed, ListPlus, Pause, Play } from 'lucide-react';
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { Link } from 'wouter';
@@ -395,17 +395,18 @@ const AccountUsage = memo(function AccountUsage({ account }: { account: AgentAcc
           <Meter label={`${limit.label}, ${name}`} value={limit.percent} max={100} text={limitUsed(limit)} />
         </div>
       ))}
-      {account.detail ? <p className="text-sm text-muted">{account.detail}</p> : account.state === 'ready' && !account.limits.length && <p className="text-sm text-muted">Claude reports no limits for this account right now.</p>}
+      {account.detail ? <p className="text-sm text-muted">{account.detail}</p> : account.state === 'ready' && !account.limits.length && <p className="text-sm text-muted">{ACCOUNT_PROVIDERS[account.provider].label} reports no limits for this account right now.</p>}
     </div>
   );
 });
 
 function PlanUsage() {
   const accounts = useAccounts();
-  if (!accounts.length) return null;
-  return (
+  const groups = useMemo(() => accountsByProvider(accounts), [accounts]);
+  return groups.map((group) => (
     <Section
-      title="Claude usage"
+      key={group.provider}
+      title={`${group.label} usage`}
       aside={
         <Link href="/settings" className={LINK}>
           Accounts
@@ -413,12 +414,12 @@ function PlanUsage() {
       }
     >
       <div className="flex flex-col divide-y divide-line border-y border-line">
-        {accounts.map((account) => (
+        {group.accounts.map((account) => (
           <AccountUsage key={account.id} account={account} />
         ))}
       </div>
     </Section>
-  );
+  ));
 }
 
 /* ───────────── upcoming + recent ───────────── */

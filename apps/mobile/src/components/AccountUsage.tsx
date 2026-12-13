@@ -7,7 +7,7 @@ import { toneColor, useColors } from '@/lib/theme';
 
 import { Bar, Row, T } from './ui';
 
-/** One Claude account: who it is, how it stands, and what its plan has left. */
+/** One subscription account: who it is, how it stands, and what its plan has left. */
 export const AccountUsage = memo(function AccountUsage({ account, onPress, hint }: { account: AgentAccount; onPress: (account: AgentAccount) => void; hint: string }) {
   const c = useColors();
   const status = accountStatus(account);
