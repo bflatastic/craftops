@@ -4,7 +4,7 @@ import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { OWN_ACCOUNT, type PlanLimit } from '@craftops/contracts';
 import { createClaudeAccounts, planLimits } from './claude-accounts';
-import type { AccountsCli, SignIn } from './claude-accounts';
+import type { AccountsCli, SignIn } from './accounts';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -152,7 +152,7 @@ describe('claude accounts', () => {
   it('says when the computer’s own login is gone, and still gives it the runs there is nobody else for', async () => {
     const { accounts } = setup({});
     await accounts.refresh();
-    expect(accounts.list()).toEqual([{ id: OWN_ACCOUNT, email: null, plan: null, state: 'signed_out', signInUrl: null, detail: 'Claude Code is not signed in on this computer.', limits: [], outUntil: null, active: true }]);
+    expect(accounts.list()).toEqual([{ id: OWN_ACCOUNT, provider: 'claude', email: null, plan: null, state: 'signed_out', signInUrl: null, signInCode: null, detail: 'Claude Code is not signed in on this computer.', limits: [], outUntil: null, active: true }]);
     expect(accounts.pick()).toMatchObject({ id: OWN_ACCOUNT });
   });
 

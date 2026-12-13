@@ -266,8 +266,13 @@ describe('devices and roles', () => {
     expect(core.accounts!.list().find((account) => account.id === started.id)).toMatchObject({ state: 'ready' });
 
     expect((await call(token, 'DELETE', ROUTES.account(started.id))).statusCode).toBe(204);
-    expect(core.accounts!.list().map((account) => account.id)).toEqual(['default', 'account-2']);
-    expect(core.audits.filter((event) => event.type.startsWith('account.')).map((event) => [event.type, event.actor?.id])).toEqual([['account.sign_in', device.id], ['account.removed', device.id]]);
+    expect(core.accounts!.list().map((account) => account.id)).toEqual(['default', 'account-2', 'codex:default']);
+    // another provider's account is asked for by name, and signs in with a code that is typed on its page
+    const codex = AgentAccount.parse((await call(token, 'POST', ROUTES.accountSignIn, { provider: 'codex' })).json());
+    expect(codex).toMatchObject({ provider: 'codex', state: 'signing_in', signInCode: expect.any(String) });
+    expect((await call(token, 'POST', ROUTES.accountSignIn, { provider: 'gemini' })).statusCode).toBe(400);
+    expect((await call(token, 'DELETE', ROUTES.account(codex.id))).statusCode).toBe(204);
+    expect(core.audits.filter((event) => event.type.startsWith('account.')).map((event) => [event.type, event.actor?.id])).toEqual([['account.sign_in', device.id], ['account.removed', device.id], ['account.sign_in', device.id], ['account.removed', device.id]]);
     // nothing of the sign-in is written to the activity log
     expect(JSON.stringify(core.audits)).not.toMatch(/second@example|abcd/);
 

@@ -11,7 +11,10 @@ describe('subscription accounts', () => {
     expect(accountStatus({ ...account, outUntil: '2026-12-07T10:00:00Z', active: true })).toMatchObject({ label: expect.stringMatching(/^Out until \d/), tone: 'warning' });
     expect(accountStatus({ ...account, active: true })).toEqual({ label: 'In use', tone: 'success' });
     expect(accountStatus(account)).toEqual({ label: 'Standing by', tone: 'neutral' });
-    expect([accountName({ id: 'default', email: null }), accountName({ id: 'account-1', email: null }), accountName({ id: 'default', email: 'a@example.com' })]).toEqual(['Claude Code on this computer', 'New account', 'a@example.com']);
+    const claude = { provider: 'claude' as const, email: null };
+    expect([accountName({ ...claude, id: 'default' }), accountName({ ...claude, id: 'account-1' }), accountName({ ...claude, id: 'default', email: 'a@example.com' })]).toEqual(['Claude Code on this computer', 'New account', 'a@example.com']);
+    // every provider has an account of the computer's own, under an id that says whose it is
+    expect([accountName({ id: 'codex:default', provider: 'codex', email: null }), accountName({ id: 'codex:account-1', provider: 'codex', email: null })]).toEqual(['Codex on this computer', 'New account']);
   });
 
   it('shows a limit as a rounded share with its reset, colored like the spend meters', () => {

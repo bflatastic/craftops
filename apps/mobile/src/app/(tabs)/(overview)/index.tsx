@@ -1,8 +1,8 @@
 import { accepted } from '@craftops/api-client';
 import { resumeSummary, taskRef, type Repo, type Task } from '@craftops/contracts';
-import { STATE_GROUPS, limitTone, space, type Tone } from '@craftops/design-tokens';
+import { STATE_GROUPS, accountsByProvider, limitTone, space, type Tone } from '@craftops/design-tokens';
 import { router } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-screens/experimental';
 
@@ -258,18 +258,18 @@ function Spend() {
 
 const openAccounts = () => router.push('/accounts');
 
-/** What each Claude subscription has left; nothing where work runs on keys. */
+/** What each subscription has left, provider by provider; nothing where work runs on keys. */
 function PlanUsage() {
   const accounts = useRealtime(selectAccounts);
-  if (!accounts.length) return null;
-  return (
-    <>
-      <SectionHeader title="Claude usage" />
-      {accounts.map((account) => (
-        <AccountUsage key={account.id} account={account} onPress={openAccounts} hint="Opens the Claude accounts." />
+  const groups = useMemo(() => accountsByProvider(accounts), [accounts]);
+  return groups.map((group) => (
+    <Fragment key={group.provider}>
+      <SectionHeader title={`${group.label} usage`} />
+      {group.accounts.map((account) => (
+        <AccountUsage key={account.id} account={account} onPress={openAccounts} hint="Opens the accounts." />
       ))}
-    </>
-  );
+    </Fragment>
+  ));
 }
 
 function RecentEvents() {

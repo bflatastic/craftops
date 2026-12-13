@@ -6,7 +6,8 @@ import type { AgentAdapter, AgentRunRequest, AgentRunResult, FailureClass, Scree
 import { ScreenAction, ZERO_USAGE } from '@craftops/contracts';
 import { buildEnv, buildSlot, isBuild } from './build-gate';
 import { claudeEnv } from './claude-accounts';
-import type { ClaudeAccounts } from './claude-accounts';
+import { runOnAccounts } from './accounts';
+import type { Accounts } from './accounts';
 import { runJobs } from './run-jobs';
 import { SCREEN_PROMPT } from './screen';
 import { agentEnv, classifyFailure, cliLogin, modelOf, runAgent, untilAborted, webPrompt } from './shared';
@@ -26,7 +27,7 @@ export interface ClaudeAdapterOptions {
   /** the screen of this computer, for runs whose rules allow it; without it no run gets the screen tools */
   screen?: ScreenPort;
   /** with `cli`: the sign-ins runs are spread over; a run refused on one goes on with the next. Without it every run uses the computer's own login. */
-  accounts?: Pick<ClaudeAccounts, 'pick' | 'out'>;
+  accounts?: Pick<Accounts, 'provider' | 'pick' | 'out'>;
 }
 
 // a subagent (Agent) has the tools of the run that started it, checked call by call like its own; it is also how a page is opened (the web-fetch subagent)
@@ -50,9 +51,6 @@ const API_ERRORS: Partial<Record<SDKAssistantMessageError, FailureClass>> = {
   rate_limit: 'rate_limit',
   overloaded: 'rate_limit',
 };
-
-/** Why Claude turned an account away, where another account may be let through. */
-const REFUSALS: Partial<Record<string, string>> = { quota: 'its quota is used up', rate_limit: 'rate limited', auth: 'its sign-in was refused' };
 
 /** modelUsage covers every model call of the run (the top-level `usage` field is main-loop only); cost is the provider's own figure. */
 function usageOf(result: SDKResultMessage): Usage {
@@ -309,28 +307,7 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
       return apiKey() ? { ok: true, detail: 'An Anthropic API key is configured.' } : { ok: false, detail: 'ANTHROPIC_API_KEY is not set on the server.' };
     },
 
-    async run(req, ctx) {
-      const refused = new Set<string>();
-      // one time limit for the whole run, however many accounts it takes
-      const deadline = Date.now() + req.limits.timeoutMs;
-      for (let request = req; ; ) {
-        const account = accounts?.pick(refused);
-        const result = await once({ ...request, limits: { ...request.limits, timeoutMs: Math.max(1, deadline - Date.now()) } }, ctx, account?.dir);
-        // a session kept under another login, or by another provider: the work goes on without it
-        if (request.resumeSession && result.status === 'failed' && /no conversation found/i.test(result.failureDetail ?? '')) {
-          request = { ...request, resumeSession: null };
-          continue;
-        }
-        // what another account can get past: a used-up plan, a rate limit, a sign-in that stopped working. An overloaded service refuses everyone.
-        const why = REFUSALS[result.failureClass ?? ''];
-        if (!account || !accounts || !why || /overloaded|\b529\b/i.test(result.failureDetail ?? '')) return result;
-        refused.add(account.id);
-        const next = accounts.pick(refused);
-        // a sign-in that fails with nobody to take over is reported as it is, not as an account that is resting
-        if (next || result.failureClass !== 'auth') accounts.out(account.id, result.retryAfterMs);
-        if (!next) return result;
-        ctx.onEvent({ type: 'log', line: `Claude refused ${account.name} (${why}); continuing on ${next.name}.` });
-      }
-    },
+    // a session kept under another login, or by another provider: the work goes on without it
+    run: (req, ctx) => runOnAccounts(accounts, /no conversation found/i, req, ctx, (request, dir) => once(request, ctx, dir)),
   };
 }

@@ -149,7 +149,7 @@ export default function SettingsScreen() {
       <SectionHeader title="Automation" />
       <NavRow label="Repositories" description="Where CraftOps works, and what it may do there." onPress={() => router.push('/repositories')} />
       <NavRow label="Rules" description="Limits, budgets and what gets picked up." onPress={() => router.push('/rules')} />
-      {hasAccounts ? <NavRow label="Claude accounts" description="The subscriptions work runs on, and what each has left." onPress={() => router.push('/accounts')} /> : null}
+      {hasAccounts ? <NavRow label="Accounts" description="The Claude and Codex subscriptions work runs on, and what each has left." onPress={() => router.push('/accounts')} /> : null}
       <Server />
       <ThisDevice />
       <Notifications />

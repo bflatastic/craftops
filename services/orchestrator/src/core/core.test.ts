@@ -255,7 +255,7 @@ describe('change feed and read models', () => {
     let reads = 0;
     accounts.refresh = async () => void reads++;
     const h = harness({ accounts });
-    expect(h.core.snapshot().accounts.map((account) => [account.email, account.active])).toEqual([['you@example.com', true], ['studio@example.com', false]]);
+    expect(h.core.snapshot().accounts.map((account) => [account.provider, account.email, account.active])).toEqual([['claude', 'you@example.com', true], ['claude', 'studio@example.com', false], ['codex', 'you@example.com', true]]);
     expect(h.core.accounts).toBe(accounts);
 
     await h.core.tick();
@@ -269,7 +269,7 @@ describe('change feed and read models', () => {
     h.core.onChange((batch) => batches.push(batch));
     const started = await accounts.signIn({ email: 'third@example.com' });
     expect(batches.at(-1)!.changes).toEqual([{ entity: 'accounts', data: accounts.list() }]);
-    expect(h.core.snapshot()).toMatchObject({ seq: batches.at(-1)!.seq, accounts: [{}, {}, { id: started!.id, state: 'signing_in' }] });
+    expect(h.core.snapshot()).toMatchObject({ seq: batches.at(-1)!.seq, accounts: [{}, {}, {}, { id: started!.id, state: 'signing_in' }] });
     expect(() => Change.parse(batches.at(-1)!.changes[0])).not.toThrow();
   });
 

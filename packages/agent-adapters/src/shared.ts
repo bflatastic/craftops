@@ -54,9 +54,9 @@ export function classifyFailure(text: string, status?: number | null): { failure
         : code === 429 || code === 529 || /rate[- _]?limit|too many requests|overloaded/i.test(text)
           ? 'rate_limit'
           : 'provider_error';
-  const hint = /(?:retry[- _]after|try again in)\D{0,3}(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec|m|min|h)?/i.exec(text);
+  const hint = /(?:retry[- _]after|try again in)\D{0,3}(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec|m|min|h|d)?/i.exec(text);
   const unit = hint?.[2]?.toLowerCase() ?? 's';
-  const factor = unit.startsWith('ms') || unit.startsWith('mil') ? 1 : unit.startsWith('m') ? 60_000 : unit.startsWith('h') ? 3_600_000 : 1000;
+  const factor = unit.startsWith('ms') || unit.startsWith('mil') ? 1 : unit.startsWith('m') ? 60_000 : unit.startsWith('h') ? 3_600_000 : unit.startsWith('d') ? 86_400_000 : 1000;
   return { failureClass, retryAfterMs: hint ? Math.round(Number(hint[1]) * factor) : null };
 }
 
