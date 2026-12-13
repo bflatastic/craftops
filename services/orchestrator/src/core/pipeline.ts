@@ -708,17 +708,21 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const item = await itemOf(task, repo);
     const pr = isPr ? await pullRequestContext(task, repo, item) : undefined;
     const checks = store.checksOf(task.id).filter((c) => c.sha === head);
-    // what the last review asked for, when this is another commit: the reviewer judges the fix instead of starting over
-    const earlier = store.findingsOf(task.id).filter((f) => f.status === 'open' && f.sha !== head);
-    const { output, result } = await rt.agent(stage, 'review', { cwd: ws.path, baseSha: ws.baseSha, readOnly: true, system: SYSTEM_PROMPT.review(ctx.ruleFiles(repo.id, task.kind)), prompt: reviewPrompt({ item, repo, sha: head, diff, checks, operator: operatorMessages(task.id), pr, earlier }), resumeSession: null, readDirs: readDirs(task.id) });
+    // what the last review asked for, when this is another commit: the reviewer judges the fix instead of starting over.
+    // What a review of our own work let through was not sent back to be fixed, so it is not asked for again
+    const earlier = isPr || task.reviewVerdict === 'request_changes' ? store.findingsOf(task.id).filter((f) => f.status === 'open' && f.sha !== head) : [];
+    // our own work past its rounds at the full bar: only a blocking finding sends it back, and what is left is followed up once it is merged
+    const late = !isPr && task.revision >= policy.review.strictRounds;
+    const { output, result } = await rt.agent(stage, 'review', { cwd: ws.path, baseSha: ws.baseSha, readOnly: true, system: SYSTEM_PROMPT.review(ctx.ruleFiles(repo.id, task.kind)), prompt: reviewPrompt({ item, repo, sha: head, diff, checks, operator: operatorMessages(task.id), pr, earlier, late }), resumeSession: null, readDirs: readDirs(task.id) });
 
     const watched = watchedPr(task);
     const current = watched === null ? await workspace.headSha(ws.path) : ((await github.getWorkItem(repo, watched))?.pr?.headSha ?? null);
     if (current !== (onto ?? head)) return requeue('The commit changed while it was being reviewed — reviewing the new one', result);
     const ci = others && onto === null && policy.validation.requireCi ? cleanCi(await github.getChecks(repo, head, task.baseRef ?? undefined)) : [];
 
-    // an approval that lists a blocking finding is not an approval
-    const verdict = output.verdict === 'approve' && output.findings.some((f) => f.severity === 'blocking') ? 'request_changes' : output.verdict;
+    // an approval that lists a blocking finding is not an approval, and a late round asks for changes only over one
+    const blocking = output.findings.some((f) => f.severity === 'blocking');
+    const verdict = output.verdict === 'approve' && blocking ? 'request_changes' : late && output.verdict === 'request_changes' && !blocking ? 'approve' : output.verdict;
     // someone else's pull request that has to change, or conflicts with its base, is fixed here when the rules allow it
     const fixable = pr !== undefined && item.pr !== null && ((verdict === 'request_changes' && output.findings.some(mustFix)) || (verdict === 'approve' && pr.conflictsWith !== null));
     const fix = fixable && (await mayFix(task, repo, policy, item.pr!, verdict === 'approve'));
@@ -733,6 +737,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       store.event({ type: 'review.recorded', repoId: repo.id, taskId: task.id, runId: run.id, actor: { kind: 'agent', id: run.provider }, message: `Review of ${short(head)}: ${verdict.replace('_', ' ')}`, data: { sha: head, verdict, summary: output.summary, findings: findings.length, conflictsWith: pr?.conflictsWith ?? null } });
       // this review deals with the conflict of this commit (the fixer, or the comment to its author): `resolveConflict` leaves it alone
       if (pr?.conflictsWith) store.note.set('conflict', task.id, head);
+      // an approval that leaves something that should be fixed is followed up by itself once merged; a follow-up is not followed up again
+      if (!isPr) store.note.set('follow_up', task.id, verdict === 'approve' && findings.some(mustFix) && store.note.get('followed_from', task.id) === null ? '1' : null);
       // The intent to comment is recorded with the review itself, so a crash before it is posted is repaired at the next start.
       // A commit that is being fixed, or is not on GitHub yet, gets no comment: the one after the push says it all.
       // nor does one that is continued in a pull request of ours: that one refers to theirs

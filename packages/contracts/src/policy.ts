@@ -103,6 +103,7 @@ export const Policy = z.object({
     .object({
       required: z.boolean().default(true).describe('Require an independent review before a draft PR is opened.'),
       maxRevisions: z.number().int().min(0).max(HARD_RULES.maxRevisionsCeiling).default(10).describe('How many times the implementer may revise after review findings, or a failing check, before the task is blocked and waits for you.'),
+      strictRounds: z.number().int().min(1).max(HARD_RULES.maxRevisionsCeiling + 1).default(2).describe('How many rounds of review hold a change CraftOps wrote to every "major" finding. After them only a "blocking" finding sends it back: what is left is fixed in a follow-up task once the pull request is merged. Set it above the revision limit to never let a major finding through.'),
       escalateComplexReview: z.boolean().default(false).describe('Use the complex-review model for high-risk changes.'),
     })
     .prefault({}),

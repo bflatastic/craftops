@@ -215,7 +215,7 @@ When building a feature
 ];
 
 /** Counts up whenever the shipped rule files or WORKFLOW.md change, so a server takes each change once (`upgradeRuleFiles`, `upgradeWorkflowMd`). */
-export const RULE_FILES_VERSION = 13;
+export const RULE_FILES_VERSION = 14;
 /** The version that added a shipped file (1 when not named): a server from before it gets the file, unless it has one of that name. One it deleted later stays deleted. */
 const ADDED_IN: Record<string, number> = { Features: 2 };
 /** Wordings of earlier versions that a later one replaced, by fingerprint: "Issues" and "Bug fixes" of version 1, "Features" of version 2, "Issues" and "Features" of version 3, "Bug fixes" of version 8, "Issues" of version 9, "Issues" and "Features" of version 10, "Bug fixes" and "Features" of version 11, "Issues" and "Features" of version 12. */
@@ -263,7 +263,7 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 3. The task waits its turn. Work that depends on unfinished work waits and says why. Tasks that touch the same files work at the same time (concurrency.shareFiles); only shared files such as lockfiles (paths.coarseLock) are changed by one task at a time.
 4. An agent plans and implements the change in an isolated workspace, on a branch that CraftOps owns (\`agent/issue-<number>-<title>\`). When the issue asks for one case of a larger feature the product lacks as a whole, the agent first asks you in the task's chat whether to build the whole feature or only what was asked, and goes on from your answer.
 5. The repository's build and tests run before any review.
-6. A second, independent agent reviews the exact commit. Findings go back to the implementer for a limited number of revisions.
+6. A second, independent agent reviews the exact commit. Findings go back to the implementer for a limited number of revisions. The first rounds hold the change to everything that should be fixed (review.strictRounds). After them only a blocking finding sends it back, and what is left is fixed in a follow-up task of its own once the pull request is merged.
 7. When validation and review both pass on the same commit, CraftOps opens a pull request whose description says what the whole change does, marks it ready for review, and waits for CI.
 8. When the pull request stops merging cleanly because its base branch moved on, the base branch is merged into it, the implementer resolves the conflicts, and the new commit is validated and reviewed again. Nothing is rebased or force-pushed, and it costs none of the revisions. A merge that GitHub refuses for a conflict starts the same at once. When the conflicts cannot be resolved, the pull request stays as it is and a person merges it.
 9. A human reviews and merges.
@@ -309,14 +309,14 @@ A task is parked with a plain reason when a budget is reached, its attempts run 
 A task that waits for the reporter of its issue, or was set aside, is parked too, but asks nothing of you.
 `;
 
-/** WORKFLOW.md as versions 1, 3, 4, 5, 6, 7, 8, 9, 10 and 11 shipped it, by fingerprint. */
+/** WORKFLOW.md as versions 1, 3, 4, 5, 6, 7, 8, 9, 10, 11 and 13 shipped it, by fingerprint. */
 const WORKFLOW_MD_BEFORE: ReadonlySet<string> = new Set([
   '9033553ac32bd77e66e73b7f8ebfb3bfaa2eaa64f53c20477d2d66e4e9a8d8bd',
   '7dd577e46ba9551ce2ec6d042f541c86541a7448e7dfaa6b5ca589ae9f0ea9ff', '762abc75a20542c6eec7cee263b2874de2eb4688e1a7f6098e9492ac6714bcfb',
   '5e6a5501ab83583af0e8097e651aa02b44805aeb91fff5a003c7176f754d8505', 'bedc6eb14dfe880fb0a344e7b912160efe69661f8f6009dd4922eda78491283d',
   '9c839a8421e7f487f4a1f1dd845d6874906064684f990514668a42dc4078bf12', '0f0e583435be805f21ba20f7b8db79628ac12a2424468dc02e9f4953d945869a',
   '976154a277edcac808f18dbe8589e4c68fc0d26a0a8fc5d6f1f0fddb3dd03605', '42913d4f2adaa2682cdbf8be45115d637333bcdffbd0934297fd76ccc6ad3a13',
-  '2cebe8b74afde99a32c1901fe2b83bf2d6f3abdf3f60ac0d66c2c0c4d064320c',
+  '2cebe8b74afde99a32c1901fe2b83bf2d6f3abdf3f60ac0d66c2c0c4d064320c', 'd0e39f02b2f6bf1aa81c45d51387a9fea410254247483612f17e806cd984c0cf',
 ]);
 /** The current WORKFLOW.md for a server that never edited the one it started with; its own text otherwise. */
 export const upgradeWorkflowMd = (text: string, before: ReadonlySet<string> = WORKFLOW_MD_BEFORE): string => (before.has(fingerprint(text)) ? DEFAULT_WORKFLOW_MD : text);
