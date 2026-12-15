@@ -176,6 +176,24 @@ describe('concurrency limits', () => {
     expect(h.workspace.reclaimed).toHaveLength(1);
   });
 
+  it.each(['expiry', 'pressure'] as const)('retains local build output for a quick first-party correction until %s', async (scenario) => {
+    const h = harness();
+    await h.enable();
+    const gb = 1024 ** 3;
+    h.workspace.diskFree = 500 * gb;
+    let local = 200 * gb;
+    h.workspace.worktreeFreeBytes = async () => local;
+    const id = h.issue('Waiting for CI');
+    await h.settle();
+    expect(h.task(id).state).toBe('waiting_ci');
+    expect(h.workspace.reclaimed).toEqual([]);
+    if (scenario === 'pressure') local = 80 * gb;
+    h.clock.advance(scenario === 'pressure' ? 60_000 : 45 * 60_000);
+    await h.settle();
+    expect(h.workspace.reclaimed).toEqual([h.task(id).id]);
+    await h.core.stop();
+  });
+
   it('holds new agents back while disk space is low, and wins space back from the worktrees nobody works in', async () => {
     const h = harness();
     await h.enable();
@@ -941,6 +959,7 @@ describe('operator controls', () => {
     expect(h.task(number)).toMatchObject({ state: 'queued', attempts: 0 });
     await h.settle();
     expect(h.task(number).state).toBe('waiting_ci');
+    expect(h.claude.calls.filter((call) => call.role === 'implement').at(-1)?.prompt).toContain('The last run was interrupted');
     await h.core.stop();
   });
 });

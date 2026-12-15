@@ -55,10 +55,26 @@ export const planDispatch: PlanDispatch = (input) => {
   // Slots in use, including the ones handed out earlier in this pass.
   const used = new Map<string, number>();
   const count = (key: string) => used.get(key) ?? 0;
-  const slotKeys = (role: AgentRole, repoId: string, provider: string) => (isAi(role) ? ['ai', `repo:${repoId}`, `provider:${provider}`] : ['validation']);
+  const slotKeys = (role: AgentRole, repoId: string, provider: string) => {
+    if (!isAi(role)) return ['validation'];
+    const keys = ['ai', `repo:${repoId}`, `provider:${provider}`];
+    if (role !== 'review') keys.push('background', `background:${repoId}`);
+    if (role === 'implement') keys.push('writers');
+    return keys;
+  };
   const take = (keys: string[]) => keys.forEach((key) => used.set(key, count(key) + 1));
   for (const run of input.activeRuns) take(slotKeys(run.role, run.repoId, run.provider));
   const full = (what: string, key: string, limit: number) => (count(key) >= limit ? `Waiting for a free ${what} (${count(key)} of ${limit} in use)` : null);
+  // Large live pools need room to finish work even when every writer wants a build.
+  // Allow one extra writer per two builds for reading, editing and preparing tests.
+  const capacity = input.buildCapacity;
+  function pressure(t: Task, role: AgentRole) {
+    if (role === 'review' || capacity === undefined || concurrency.global < 8) return null;
+    const perRepo = policyOf(t).concurrency.perRepo;
+    return full('agent slot outside the two review slots', 'background', concurrency.global - 2)
+      ?? (perRepo >= 4 ? full('agent slot outside the repository review slot', `background:${t.repoId}`, perRepo - 1) : null)
+      ?? (role === 'implement' ? full('writer slot for available build capacity', 'writers', Math.ceil(capacity * 1.5)) : null);
+  }
 
   // Held locks plus the scope granted earlier in this pass.
   const locks: ScopeLock[] = [...input.locks];
@@ -117,7 +133,8 @@ export const planDispatch: PlanDispatch = (input) => {
           ? null
           : (full('agent slot', 'ai', concurrency.global) ??
             full(`agent slot in ${repo?.owner}/${repo?.name}`, `repo:${t.repoId}`, policy.concurrency.perRepo) ??
-            (providerLimit === undefined ? null : full(`${provider} slot`, `provider:${provider}`, providerLimit))));
+            (providerLimit === undefined ? null : full(`${provider} slot`, `provider:${provider}`, providerLimit)) ??
+            pressure(t, role)));
     }
     if (blocked) return explain(t, blocked);
     if (provider === 'codex' && role !== 'review') codexBackground++;
@@ -215,7 +232,8 @@ export const planDispatch: PlanDispatch = (input) => {
     .sort(
       (a, b) =>
         // Ready reviews clear existing work before another long writer takes the last slot.
-        Number(globalPolicy.models.adaptive && b.state === 'reviewing') - Number(globalPolicy.models.adaptive && a.state === 'reviewing') ||
+        Number(b.state === 'reviewing') - Number(a.state === 'reviewing') ||
+        Number(b.state === 'revising') - Number(a.state === 'revising') ||
         Number(!isActive(a.state)) - Number(!isActive(b.state)) ||
         a.priority - b.priority ||
         (prFirst ? Number(ownWork(a)) - Number(ownWork(b)) : 0) ||

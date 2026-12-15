@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { HookCallback, Options, SDKAssistantMessageError, SDKMessage, SDKResultMessage, SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentAdapter, AgentRunRequest, AgentRunResult, FailureClass, ScreenPort, Usage } from '@craftops/contracts';
-import { ScreenAction, ZERO_USAGE } from '@craftops/contracts';
+import { RunClock, ScreenAction, ZERO_USAGE } from '@craftops/contracts';
 import { buildEnv, buildSlot, detachedBuild, isBuild } from './build-gate';
 import { claudeEnv } from './claude-accounts';
 import { runOnAccounts } from './accounts';
@@ -122,7 +122,7 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
   const accounts = cli ? opts.accounts : undefined;
 
   /** One run on the login in `dir` (undefined: the computer's own). */
-  const once = (req: AgentRunRequest, ctx: Parameters<AgentAdapter['run']>[1], dir: string | undefined): Promise<AgentRunResult> => {
+  const once = (req: AgentRunRequest, ctx: Parameters<AgentAdapter['run']>[1] & { clock: RunClock }, dir: string | undefined): Promise<AgentRunResult> => {
     const key = apiKey();
     const screen = req.screen && req.cwd !== null && opts.screen?.available().ok ? opts.screen : null;
     /**
@@ -211,10 +211,15 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
                     }
                     building.add(input.tool_use_id);
                     // waiting here is before the command starts, so it costs the command none of its own time limit
-                    slot ??= buildSlot(req.builds.slots, run.controller.signal, ({ running, waiting }) =>
-                      run.log(`Waiting for a build slot: ${running} ${running === 1 ? 'build is' : 'builds are'} running${waiting ? `, ${waiting} ahead in the queue` : ''}.`),
-                    ).catch(() => null);
-                    await slot;
+                    slot ??= buildSlot(req.builds.slots, run.controller.signal, ({ running, waiting }) => {
+                      ctx.clock.enterQueue();
+                      run.log(`Waiting for a build slot: ${running} ${running === 1 ? 'build is' : 'builds are'} running${waiting ? `, ${waiting} ahead in the queue` : ''}.`);
+                    }).catch(() => null).then((release) => {
+                      const waited = ctx.clock.leaveQueue();
+                      if (release && waited > 0) run.log(`Build slot granted after ${Math.ceil(waited / 1000)}s in the queue.`);
+                      return release;
+                    });
+                    if (!(await slot) || run.controller.signal.aborted) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'The run stopped before this build could start.' } };
                   }
                   return {};
                 },
@@ -317,6 +322,9 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
     },
 
     // a session kept under another login, or by another provider: the work goes on without it
-    run: (req, ctx) => runOnAccounts(accounts, /no conversation found/i, restrictResearch(req), ctx, (request, dir) => once(request, ctx, dir)),
+    run: (req, ctx) => {
+      const timed = { ...ctx, clock: ctx.clock ?? new RunClock(req.limits.timeoutMs) };
+      return runOnAccounts(accounts, /no conversation found/i, restrictResearch(req), timed, (request, dir) => once(request, timed, dir));
+    },
   };
 }

@@ -35,6 +35,7 @@ import type { Db } from '../db';
 
 /** Everything outside the trusted control plane. Demo mode and tests pass fakes from @craftops/test-fixtures. */
 export interface Ports {
+  buildCapacity?: (limit: number) => number;
   github: GitHubPort;
   adapters: Partial<Record<Provider, AgentAdapter>>;
   workspace: WorkspacePort;

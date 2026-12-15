@@ -70,7 +70,7 @@ export const Policy = z.object({
       dailyUsd: z.number().min(0).default(25).describe('No new AI runs start once today’s spend reaches this amount.'),
       monthlyUsd: z.number().min(0).default(300).describe('No new AI runs start once this month’s spend reaches this amount.'),
       alertAtFraction: z.number().min(0).max(1).default(0.8).describe('Send a cost alert when spend crosses this fraction of a limit.'),
-      perRunMinutes: z.number().min(1).default(30).describe('Hard time limit for a single agent run.'),
+      perRunMinutes: z.number().min(1).default(30).describe('Active minutes per agent run. Waiting in the local build queue can add up to the same duration, capped at 60 extra minutes.'),
       perRunTurns: z.number().int().min(1).default(60).describe('Hard turn limit for a single agent run.'),
     })
     .prefault({}),

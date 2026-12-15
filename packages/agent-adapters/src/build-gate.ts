@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { availableParallelism } from 'node:os';
+import { availableParallelism, cpus, freemem } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { AgentRunRequest } from '@craftops/contracts';
 import { agentEnv } from './shared';
@@ -17,8 +17,40 @@ const queue: Waiter[] = [];
 let held = 0;
 let capacity = 1;
 
+/** Leave room for the desktop, agents and linking. Reduce new admissions under
+ * pressure without taking a slot away from a compiler that is already running. */
+export function buildBudget(limit: number, threads: number, freeGb: number, busy: number, running: number) {
+  const byCpu = Math.max(1, Math.floor(threads / 4));
+  const byMemory = running + Math.floor((freeGb - 6) / 3);
+  const byLoad = busy >= 0.9 ? running - 1 : busy >= 0.8 ? running : limit;
+  return Math.max(1, Math.min(limit, byCpu, byMemory, byLoad));
+}
+
+let sample: { at: number; idle: number; total: number; busy: number } | undefined;
+export function buildCapacity(limit: number) {
+  const at = performance.now();
+  if (!sample || at - sample.at >= 5_000) {
+    let idle = 0, total = 0;
+    for (const { times } of cpus()) {
+      idle += times.idle;
+      total += times.user + times.nice + times.sys + times.idle + times.irq;
+    }
+    const busy = sample && total > sample.total ? 1 - (idle - sample.idle) / (total - sample.total) : 0;
+    sample = { at, idle, total, busy };
+  }
+  return buildBudget(limit, availableParallelism(), freemem() / 1024 ** 3, sample.busy, held);
+}
+
+let wake: ReturnType<typeof setTimeout> | undefined;
 const admit = () => {
-  while (held < capacity && queue.length > 0) queue.shift()!.grant();
+  clearTimeout(wake);
+  if (!queue.length) return;
+  const slots = capacity > 2 ? buildCapacity(capacity) : capacity;
+  while (held < slots && queue.length > 0) queue.shift()!.grant();
+  if (queue.length && held < capacity) {
+    wake = setTimeout(admit, 5_000);
+    wake.unref();
+  }
 };
 
 /** How many builds run now, and how many wait for a slot. */
@@ -49,11 +81,13 @@ export function buildSlot(slots: number, signal: AbortSignal, onWait?: (load: Re
     const leave = () => {
       queue.splice(queue.indexOf(waiter), 1);
       reject(new Error('aborted'));
+      admit();
     };
     signal.addEventListener('abort', leave, { once: true });
-    if (held >= capacity) onWait?.(buildLoad());
     queue.push(waiter);
     admit();
+    const ahead = queue.indexOf(waiter);
+    if (ahead >= 0) onWait?.({ running: held, waiting: ahead });
   });
 }
 

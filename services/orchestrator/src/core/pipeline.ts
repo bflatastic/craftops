@@ -745,10 +745,12 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         const withLogs = await Promise.all(failedChecks.map(async (check) => (logged.has(check) ? { ...check, outputTail: await github.getCheckLog(repo, check.url!).then((log) => log && rt.redact(log), () => null) } : check)));
         // A session belongs to one provider. Switching to a standby starts from the
         // current checkout and evidence without first trying a foreign session ID.
-        const previous = store.runsOf(task.id).find((r) => r.role === 'implement' && r.sessionRef);
+        const history = store.runsOf(task.id).filter((r) => r.role === 'implement' && r.id !== run.id);
+        const previous = history.find((r) => r.sessionRef);
+        const interrupted = history[0]?.status === 'timeout' || history[0]?.status === 'cancelled';
         ({ output, result } = await rt.agent(stage, 'implement', {
           cwd: ws.path, baseSha, readOnly: false, system: SYSTEM_PROMPT.implement(ctx.workflowMd(), ctx.ruleFiles(repo.id, task.kind), fixing),
-          prompt: implementPrompt({ item, repo, task, findings, reference: transfer, failedChecks: withLogs, offLimits: policy.paths.restricted, operator: operatorMessages(task.id, run.id),
+          prompt: implementPrompt({ item, repo, task, interrupted, findings, reference: transfer, failedChecks: withLogs, offLimits: policy.paths.restricted, operator: operatorMessages(task.id, run.id),
             merged: merged && { base: baseRefOf(task, repo), conflicts: merged.conflicts, resolved: fixed, resumed: merged.resumed }, comments: await commentsOf(task, repo) }),
           resumeSession: previous?.provider === run.provider && previous.model === run.model ? previous.sessionRef : null, readDirs: readDirs(task.id),
         }));

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { AI_ROLES, ATTENTION_STATES, HARD_RULES, MAX_RETRY_AFTER_MS, PARKED_STATES, ROLE_OUTPUT, ZERO_USAGE, addUsage, awaitsStart, canTransition, mergedEarly, taskRef, toolLogLine } from '@craftops/contracts';
+import { AI_ROLES, ATTENTION_STATES, HARD_RULES, MAX_RETRY_AFTER_MS, PARKED_STATES, ROLE_OUTPUT, RunClock, ZERO_USAGE, addUsage, awaitsStart, canTransition, mergedEarly, ownWork, taskRef, toolLogLine } from '@craftops/contracts';
 import type { AgentRole, AgentRunRequest, AgentRunResult, FailureClass, Policy, RuleFile, Run, SchedulerDecision, SchedulerInput, Task, TaskKind, TaskState, Usage } from '@craftops/contracts';
 import { backoffMs, diskIsLow, planDispatch, routeModel, scopesOverlap } from '@craftops/scheduler';
 import { modelPerformance } from './usage';
@@ -40,6 +40,7 @@ export interface StageContext {
 }
 interface LiveRun {
   run: Run;
+  clock?: RunClock;
   controller: AbortController;
   /** true when the control plane ended the run itself (pause, cancel, new commits) */
   cancelled: boolean;
@@ -312,7 +313,7 @@ export function createEngine(ctx: Ctx) {
         return false;
       }
       if (done.provider !== 'none' && store.meta.get(`strikes:${capital(done.provider)}`) !== null) store.meta.set(`strikes:${capital(done.provider)}`, '0');
-      store.event({ type: 'run.finished', repoId: run.repoId, taskId: run.taskId, runId: run.id, actor: { kind: 'agent', id: run.provider }, message: `${capital(run.role)} run finished`, data: { sha: done.sha, costUsd: done.usage.costUsd } });
+      store.event({ type: 'run.finished', repoId: run.repoId, taskId: run.taskId, runId: run.id, actor: { kind: 'agent', id: run.provider }, message: `${capital(run.role)} run finished`, data: { sha: done.sha, costUsd: done.usage.costUsd, buildWaitMs: live.get(run.id)?.clock?.queueMs ?? 0 } });
       apply(store.mustTask(run.taskId));
       return true;
     });
@@ -334,7 +335,7 @@ export function createEngine(ctx: Ctx) {
       const status = failureClass === 'timeout' ? 'timeout' : failureClass === 'cancelled' ? 'cancelled' : 'failed';
       if (!endRun(run, { status, failureClass, failureDetail: detail }, result)) return discard(run, result);
       const task = store.mustTask(run.taskId);
-      store.event({ type: 'run.failed', level: 'warn', repoId: run.repoId, taskId: run.taskId, runId: run.id, message: `${capital(run.role)} run failed (${failureClass}): ${detail}`, data: { failureClass } });
+      store.event({ type: 'run.failed', level: 'warn', repoId: run.repoId, taskId: run.taskId, runId: run.id, message: `${capital(run.role)} run failed (${failureClass}): ${detail}`, data: { failureClass, buildWaitMs: live.get(run.id)?.clock?.queueMs ?? 0 } });
 
       if (failureClass === 'policy') quarantine(task, run.id);
       else if (failureClass === 'rate_limit' || failureClass === 'quota') {
@@ -521,11 +522,12 @@ export function createEngine(ctx: Ctx) {
     };
     // the adapter enforces the limit itself; this catches one that does not come back
     let timedOut = false;
-    const watchdog = setTimeout(() => {
+    const clock = new RunClock(timeoutMs);
+    if (entry) entry.clock = clock;
+    const clearWatchdog = clock.after(timeoutMs + 15_000, () => {
       timedOut = true;
       entry?.controller.abort();
-    }, timeoutMs + 15_000);
-    watchdog.unref();
+    });
 
     let result: AgentRunResult;
     try {
@@ -541,7 +543,7 @@ export function createEngine(ctx: Ctx) {
           limits: { maxTurns: budgets.perRunTurns, timeoutMs, maxCostUsd: Math.max(0, budgets.perTaskUsd - task.usage.costUsd) },
         },
         {
-          signal,
+          signal, clock,
           onEvent(event) {
             if (stopped) return;
             if (event.type === 'log') emit(event.line);
@@ -558,7 +560,7 @@ export function createEngine(ctx: Ctx) {
         },
       );
     } finally {
-      clearTimeout(watchdog);
+      clearWatchdog();
     }
     if (timedOut) throw new RunFailure('timeout', `No answer within ${budgets.perRunMinutes} minutes`, result);
     if (result.status !== 'succeeded') {
@@ -606,6 +608,7 @@ export function createEngine(ctx: Ctx) {
     const compare = accounts?.length && tasks.some(t => ['queued', 'planning', 'implementing', 'revising'].includes(t.state) && ctx.policy(t.repoId).models.adaptive);
     return {
       now, paused: ctx.paused(), tasks: [...tasks, ...dependencies], repos, activeRuns, locks,
+      buildCapacity: ports.buildCapacity?.(ctx.policy(null).concurrency.builds),
       accounts, performance: compare ? recentPerformance(now) : undefined,
       policies: Object.fromEntries(repos.map((r) => [r.id, ctx.policy(r.id)])), globalPolicy: ctx.policy(null), spend: ctx.spend(),
       providerBackoffUntil: providerBackoffs(), taskNotBefore: store.backoffs.all('task'), freeDiskBytes: freeDisk, runNow: store.note.tasks('run_now'),
@@ -619,6 +622,8 @@ export function createEngine(ctx: Ctx) {
   const AT_REST = new Set<TaskState>([...ATTENTION_STATES, ...PARKED_STATES, 'waiting_ci', 'changes_requested']);
   /** the tasks at rest whose build output was deleted when they came to rest */
   const rested = new Set<string>();
+  const warm = new Map<string, { until: number; check: number }>();
+  const WARM_MIN_BYTES = 128 * 1024 ** 3;
   let freeDisk: number | null = null;
   let reclaimedAt = -RECLAIM_EVERY_MS;
   const freeGb = () => `${Math.floor((freeDisk ?? 0) / 1024 ** 3)} GB`;
@@ -631,12 +636,21 @@ export function createEngine(ctx: Ctx) {
       for (const id of ids) busy.delete(id);
     }
   }
-  /**
-   * Keeps the worktrees from filling the drive, before each scheduler pass. A task that comes to rest has its build
-   * output deleted (`WorkspacePort.reclaim`), once per rest: it is the largest part of a worktree, and the work itself
-   * stays. The free space is read for the scheduler, which holds new runs back while it is low; then the build output of
-   * every worktree nobody is working in goes too, at most every ten minutes. A full drive fails every build on it.
-   */
+  // A quick CI failure or a conflict should reuse the task's own incremental build.
+  // Never share target directories across branches. Recheck the actual volume every minute.
+  async function keepWarm(t: Task, now: number) {
+    if (!ownWork(t) || !['waiting_ci', 'ready_for_merge', 'failed'].includes(t.state)) return false;
+    const cached = warm.get(t.id);
+    const until = cached?.until ?? Date.parse(t.updatedAt) + 45 * 60_000;
+    if (until <= now) return false;
+    if (cached && cached.check > now) return true;
+    const bytes = await ports.workspace.worktreeFreeBytes?.(t.id).catch(() => null);
+    if ((bytes ?? 0) < WARM_MIN_BYTES) return false;
+    warm.set(t.id, { until, check: now + 60_000 });
+    return true;
+  }
+
+  /** Reclaim idle output once per rest, or across all idle worktrees under disk pressure. */
   async function watchDisk(): Promise<void> {
     const read = async () => void (freeDisk = await ports.workspace.freeDiskBytes(ctx.policy(null).storage.locations).catch(() => null));
     await read();
@@ -646,10 +660,18 @@ export function createEngine(ctx: Ctx) {
     const unused = ({ id }: Task) => !busy.has(id) && !hasWorker(id) && !runs.some((r) => r.taskId === id);
     const resting = open.filter((t) => AT_REST.has(t.state));
     for (const id of rested) if (!resting.some((t) => t.id === id)) rested.delete(id);
-    const cameToRest = resting.filter((t) => !rested.has(t.id) && unused(t)).map((t) => t.id);
-    for (const id of cameToRest) rested.add(id);
+    for (const id of warm.keys()) if (!resting.some((t) => t.id === id)) warm.delete(id);
+    const candidates = resting.filter((t) => !rested.has(t.id) && unused(t));
+    const low = diskIsLow(freeDisk, runs.length);
+    const keep = !low && (freeDisk ?? 0) >= WARM_MIN_BYTES ? await Promise.all(candidates.map((t) => keepWarm(t, ctx.now()))) : [];
+    if (stopped) return;
+    const cameToRest = candidates.filter((t, i) => !keep[i] && unused(t) && store.task(t.id)?.state === t.state).map((t) => t.id);
+    for (const id of cameToRest) {
+      rested.add(id);
+      warm.delete(id);
+    }
     if (cameToRest.length) track(reclaim(cameToRest));
-    if (!diskIsLow(freeDisk, runs.length) || ctx.now() - reclaimedAt < RECLAIM_EVERY_MS) return;
+    if (!low || ctx.now() - reclaimedAt < RECLAIM_EVERY_MS) return;
     reclaimedAt = ctx.now();
     const before = freeGb();
     const idle = open.filter(unused).map((t) => t.id);

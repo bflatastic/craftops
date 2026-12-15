@@ -582,6 +582,50 @@ describe('claude adapter', () => {
     expect(h.options().hooks!.PreToolUse![0]!.timeout).toBe(5);
   });
 
+  it('does not charge a build wait to the active deadline and reports the grant', async () => {
+    vi.useFakeTimers();
+    const other = await buildSlot(1, new AbortController().signal);
+    try {
+      const h = harness(async function* (options) {
+        await hook(options, 'Bash', { command: 'cargo test' });
+        await new Promise((resolve) => setTimeout(resolve, 3_000));
+        yield result({ structured_output: {} });
+      });
+      const pending = h.run(request({ builds: { slots: 1, commands: ['cargo test'] } }));
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(buildLoad().waiting).toBe(1);
+      other();
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await pending).toMatchObject({ status: 'succeeded' });
+      expect(h.events).toContainEqual({ type: 'log', line: 'Build slot granted after 4s in the queue.' });
+      expect(buildLoad()).toEqual({ running: 0, waiting: 0 });
+    } finally {
+      other();
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not wait forever when a compiler never returns its slot', async () => {
+    vi.useFakeTimers();
+    const other = await buildSlot(1, new AbortController().signal);
+    try {
+      const h = harness(async function* (options) {
+        await hook(options, 'Bash', { command: 'cargo test' });
+        await never;
+        yield result({ structured_output: {} });
+      });
+      const pending = h.run(request({ builds: { slots: 1, commands: ['cargo test'] } }));
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(buildLoad().waiting).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toMatchObject({ status: 'timeout' });
+      expect(buildLoad().waiting).toBe(0);
+    } finally {
+      other();
+      vi.useRealTimers();
+    }
+  });
+
   it('prevents background builds from outliving their slot', async () => {
     const h = harness(async function* (options) {
       expect(await hook(options, 'Bash', { command: 'cargo test >log 2>&1 &' })).toMatchObject(DENIED);

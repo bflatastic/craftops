@@ -404,13 +404,35 @@ describe('planDispatch: stages and models', () => {
     const decisions = plan({ tasks: stages, globalPolicy: roomy });
     expect(decisions.map((d) => d.type === 'start' && [d.stage, d.role, d.provider, d.lockPaths.length])).toEqual([
       ['reviewing', 'review', 'codex', 0],
+      ['revising', 'implement', 'codex', 0],
       ['planning', 'implement', 'claude', 0],
       ['implementing', 'implement', 'claude', 0],
-      ['revising', 'implement', 'codex', 0],
       ['validating', 'validate', 'none', 0],
     ]);
     expect(decisions[0]).toMatchObject({ model: 'gpt-6.2-sol', reasoningEffort: 'medium' });
-    expect(decisions[3]).toMatchObject({ model: 'gpt-6.2-astra', reasoningEffort: 'medium' });
+    expect(decisions[1]).toMatchObject({ model: 'gpt-6.2-astra', reasoningEffort: 'medium' });
+  });
+
+  it('limits writers to available build capacity and starts queued reviews and revisions first', () => {
+    const cap = policy({ concurrency: { global: 16, perRepo: 12, builds: 6 } });
+    const writers = Array.from({ length: 16 }, () => task({ state: 'implementing' }));
+    const revision = task({ state: 'revising' });
+    const decisions = plan({ globalPolicy: cap, buildCapacity: 4, tasks: [...writers, revision] });
+    expect(starts(decisions)).toHaveLength(6);
+    expect(starts(decisions)[0]?.taskId).toBe(revision.id);
+    expect(of(decisions, writers[5]!)).toMatchObject({ type: 'explain', reason: expect.stringContaining('build capacity') });
+    expect(starts(plan({ globalPolicy: cap, buildCapacity: 6, tasks: writers }))).toHaveLength(9);
+  });
+
+  it('keeps two global slots and one repository slot available for reviews in large live pools', () => {
+    const cap = policy({ concurrency: { global: 16, perRepo: 12 } });
+    const activeRuns = Array.from({ length: 14 }, (_, i) => run({ repoId: i < 11 ? 'r1' : 'r2', role: 'triage' }));
+    const waiting = task({ state: 'discovered' });
+    const input = { globalPolicy: cap, buildCapacity: 4, activeRuns };
+    expect(of(plan({ ...input, tasks: [waiting] }), waiting)).toMatchObject({ type: 'explain', reason: expect.stringContaining('two review slots') });
+    expect(starts(plan({ ...input, tasks: [task({ state: 'reviewing' })] }))).toHaveLength(1);
+    expect(of(plan({ ...input, activeRuns: activeRuns.slice(0, 11), tasks: [waiting] }), waiting)).toMatchObject({ type: 'explain', reason: expect.stringContaining('repository review slot') });
+    expect(starts(plan({ ...input, tasks: [waiting], runNow: [waiting.id] }))).toHaveLength(1);
   });
 
   it('leaves a task with a run in flight alone', () => {

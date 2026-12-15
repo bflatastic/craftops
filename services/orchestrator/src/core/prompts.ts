@@ -112,6 +112,7 @@ export const SYSTEM_PROMPT = {
           'Its reader sees only the pull request and none of the rounds before it. Start with what a user gets, or what was wrong and is now right, then how it is built where that helps a reviewer, how you checked it, and what a person should still look at. ' +
           'It is never the story of a round: no "fixed the review findings", "this revision" or "last time". In a revision, bring the earlier description up to date with the change as it now is; `summary` is where you say what this run did.',
       'Run the most relevant tests first, then the remaining required checks. Run builds and tests in the foreground, one at a time. CraftOps queues expensive commands and shares a compiler cache. Avoid duplicate builds, detached shells, sleep loops and changes to cache settings. Never stop another task’s processes.',
+      'For Rust, run the targeted cargo test directly. Avoid a separate --no-run warmup or a redundant cargo check before the same test. Keep incremental output. Use the tool timeout instead of wrapping commands in short shell timeouts. Always run required checks and report any that could not finish.',
       'Stay inside the listed scope unless the change cannot work otherwise. Do not touch CI configuration, secrets or release tooling. Keep the line endings and the encoding each file already has.',
       DOCUMENTATION_RULE,
       'Preserve branch history. Never rebase, reset, force-push or start another merge. The control plane handles commits and publication. Do not commit, push, open pull requests or contact any service.',
@@ -293,7 +294,7 @@ export const withoutIssue = (template: string): string =>
  * `merged`: the base branch was merged into the checkout because the pull request conflicted with it, and these files were left with conflict markers.
  * `offLimits`: the restricted paths of the rules, which a fix on someone's pull request may not change even where the pull request itself does.
  */
-export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task; findings: Finding[]; failedChecks: Check[]; operator?: OperatorMessage[]; merged?: { base: string; conflicts: string[]; resolved?: string[]; resumed?: boolean } | null; offLimits?: string[]; comments?: DiscussionEntry[]; reference?: { sourceRef: string; patch: string } | null }): string {
+export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task; interrupted?: boolean; findings: Finding[]; failedChecks: Check[]; operator?: OperatorMessage[]; merged?: { base: string; conflicts: string[]; resolved?: string[]; resumed?: boolean } | null; offLimits?: string[]; comments?: DiscussionEntry[]; reference?: { sourceRef: string; patch: string } | null }): string {
   const { item, repo, task, findings, failedChecks, operator = [], merged = null, offLimits = [], comments = [] } = input;
   const parts = [describe(item, repo), ...commentsSection(comments), 'Scope reserved for this task:', untrusted('SCOPE', task.scope.join('\n') || '(not set)')];
   if (task.plan) parts.push('Triage notes:', untrusted('TRIAGE', task.plan));
@@ -308,6 +309,7 @@ export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task;
     if (offLimits.length) parts.push(`Do not change any file that matches one of these paths, even where the pull request itself does: ${offLimits.join(', ')}. They are for a person to change. When a problem can only be fixed there, do not work around it: set "needsHuman" and say in one line which file needs what.`);
   }
   else if (findings.length || failedChecks.length || merged) parts.push(`This is a revision. Your earlier change is in the workspace. Fix the problems below${also} and nothing else.`);
+  if (input.interrupted) parts.push('The last run was interrupted. Inspect git status and the staged and unstaged diff before editing. Preserve completed work. Reuse verified results only for identical inputs. Finish outstanding fixes and rerun any interrupted or stale checks.');
   if (merged?.resumed) parts.push('This merge was interrupted. Keep the existing progress. Some files listed as unmerged may already have been edited. Verify the edits and finish only outstanding work.');
   if (merged?.resolved?.length) parts.push('Verify these staged resolutions. Preserve independent entries from both branches and avoid rewriting unrelated rows.', untrusted('RESOLVED FILES', merged.resolved.join('\n')));
   if (merged?.conflicts.length) {

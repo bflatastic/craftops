@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildEnv, buildLoad, buildSlot, detachedBuild, isBuild, startCompilerCache } from './build-gate';
+import { buildBudget, buildEnv, buildLoad, buildSlot, detachedBuild, isBuild, startCompilerCache } from './build-gate';
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -61,6 +61,15 @@ it('distinguishes detached builds from normal redirection, quoting and command c
 });
 
 describe('buildSlot', () => {
+  it('keeps spare memory and cores, respects the ceiling and always permits progress', () => {
+    expect(buildBudget(6, 32, 32, 0.5, 4)).toBe(6);
+    expect(buildBudget(6, 32, 32, 0.93, 4)).toBe(3);
+    expect(buildBudget(6, 32, 32, 0.85, 4)).toBe(4);
+    expect(buildBudget(6, 32, 9, 0.3, 2)).toBe(3);
+    expect(buildBudget(6, 8, 32, 0.3, 0)).toBe(2);
+    expect(buildBudget(6, 1, 1, 1, 0)).toBe(1);
+  });
+
   it('lets as many builds run as there are slots, the rest in the order they came', async () => {
     const waits: unknown[] = [];
     const a = await buildSlot(2, never, (load) => waits.push(load));

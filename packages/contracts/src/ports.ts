@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { RunClock } from './run-clock';
 import type { AgentRole, ChangedFile, FailureClass, Provider, Repo, Run, Task, TaskState, Usage } from './task';
 import { ChatChoice, Severity } from './task';
 import type { Policy, PolicyIssue } from './policy';
@@ -293,7 +294,7 @@ export interface AgentAdapter {
   readonly provider: Provider;
   /** cheap credential/installation probe for the setup checklist; must not spend tokens */
   available(): Promise<{ ok: boolean; detail: string }>;
-  run(req: AgentRunRequest, ctx: { signal: AbortSignal; onEvent(e: AgentEvent): void }): Promise<AgentRunResult>;
+  run(req: AgentRunRequest, ctx: { signal: AbortSignal; clock?: RunClock; onEvent(e: AgentEvent): void }): Promise<AgentRunResult>;
 }
 
 /** The subscription sign-ins a provider's work runs on, and what each has left. */
@@ -412,6 +413,8 @@ export interface WorkspacePort {
   capabilities(): Promise<{ container: boolean; detail: string }>;
   /** Free space where the next worktree would go, in bytes: on the drive that holds the worktrees, or on the roomiest of `locations`. Null when it cannot be told. */
   freeDiskBytes(locations?: readonly string[]): Promise<number | null>;
+  /** Free bytes on the task's own volume, which can differ from the next checkout's. */
+  worktreeFreeBytes?(taskId: string): Promise<number | null>;
   /** Deletes what git ignores in a task's worktree (build output, installed packages) to win back disk space. The work itself stays, committed or not. */
   reclaim(taskId: string): Promise<void>;
 }
@@ -425,6 +428,8 @@ export interface ScopeLock {
 }
 
 export interface SchedulerInput {
+  /** Live host estimate for concurrent agent builds under the configured ceiling. */
+  buildCapacity?: number;
   now: number;
   paused: boolean;
   tasks: Task[];
