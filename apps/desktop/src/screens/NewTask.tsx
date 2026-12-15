@@ -11,7 +11,7 @@ import { FileTray, useFiles } from './TaskChat';
  * Work the user asks for in their own words, in the pane a task's detail opens in. A feature or a bug fix becomes a task
  * that starts at once; an open issue is sent to work. What is written here is the first message of the task's chat.
  */
-export function NewTask({ repoId, onClose, onCreated }: { repoId: string; onClose: () => void; onCreated: (taskId: string) => void }) {
+export function NewTask({ repoId, draft, onClose, onCreated }: { repoId: string; draft?: { title: string; text: string } | null; onClose: () => void; onCreated: (taskId: string) => void }) {
   const { api } = useSession().client;
   const repos = useRepos();
   const repoNames = useRepoNames();
@@ -25,9 +25,9 @@ export function NewTask({ repoId, onClose, onCreated }: { repoId: string; onClos
   // the repository the list is filtered to, or the only one there is
   const [picked, setPicked] = useState(repoId);
   const repo = repoOptions.some((o) => o.value === picked) ? picked : repoOptions.length === 1 ? repoOptions[0]!.value : '';
-  const [title, setTitle] = useState('');
+  const [title, setTitle] = useState(draft?.title ?? '');
   const [issue, setIssue] = useState('');
-  const [text, setText] = useState('');
+  const [text, setText] = useState(draft?.text ?? '');
 
   const issueOptions = useMemo<SelectOption[]>(
     () => (type === 'issue' ? tasks.filter((t) => t.repoId === repo && t.kind === 'issue' && !isTerminal(t.state)).sort((a, b) => b.number - a.number).map((t) => ({ value: String(t.number), label: `#${t.number} ${t.title}` })) : []),
@@ -51,7 +51,7 @@ export function NewTask({ repoId, onClose, onCreated }: { repoId: string; onClos
       }}
     >
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line pr-2 pl-4">
-        <h2 className="min-w-0 flex-1 truncate text-md font-semibold">New task</h2>
+        <h2 className="min-w-0 flex-1 truncate text-md font-semibold">{draft ? 'Review roadmap update' : 'New task'}</h2>
         <IconButton label="Close" onClick={onClose}>
           <X size={15} aria-hidden />
         </IconButton>

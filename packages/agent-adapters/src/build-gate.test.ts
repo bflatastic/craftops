@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildEnv, buildLoad, buildSlot, isBuild, startCompilerCache } from './build-gate';
+import { buildEnv, buildLoad, buildSlot, detachedBuild, isBuild, startCompilerCache } from './build-gate';
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -21,6 +21,11 @@ describe('isBuild', () => {
     'ls | tee out.log\ncargo test',
     '(cargo build 2>&1) > build.log',
     'nohup time make -j8',
+    'cd crates && RUSTC_WRAPPER= timeout 590 cargo test',
+    'env CARGO_TERM_COLOR=never nohup cargo build > build.log 2>&1 &',
+    "(RUSTC_WRAPPER= nohup sh -c 'RUSTC_WRAPPER= cargo test' > log 2>&1 &)",
+    'bash -lc "cargo build --release"',
+    'for p in a b; do timeout 300 cargo test -p "$p"; done',
     './gradlew assemble',
     'tsc --noEmit -p .',
   ])('a build or test command waits: %s', (command) => {
@@ -34,6 +39,7 @@ describe('isBuild', () => {
     'cargo test-support --list',
     'cat tsc.log',
     'echo cargo build',
+    "echo 'cargo test'",
     'pnpm install',
   ])('anything else runs at once: %s', (command) => {
     expect(isBuild(command, COMMANDS)).toBe(false);
@@ -43,6 +49,15 @@ describe('isBuild', () => {
     expect(isBuild('cargo test', [])).toBe(false);
     expect(isBuild('cargo test', ['  '])).toBe(false);
   });
+});
+
+it('distinguishes detached builds from normal redirection, quoting and command chaining', () => {
+  expect(detachedBuild('nohup cargo test > target/build.log 2>&1 &')).toBe(true);
+  expect(detachedBuild('cargo test & wait')).toBe(true);
+  expect(detachedBuild("sh -c 'cargo test & wait'")).toBe(true);
+  expect(detachedBuild('bash -lc "cargo test 2>&1"')).toBe(false);
+  expect(detachedBuild('cargo test 2>&1 | tail -40 && cargo build &> build.log')).toBe(false);
+  expect(detachedBuild('cargo test "name & test"')).toBe(false);
 });
 
 describe('buildSlot', () => {
@@ -88,6 +103,7 @@ describe('buildEnv', () => {
   it('gives one build its share of the cores, and says nothing for a run without builds', () => {
     expect(buildEnv({ slots: 2, commands: [] })).toEqual({ CARGO_BUILD_JOBS: String(Math.max(1, Math.floor(availableParallelism() / 2))) });
     expect(buildEnv({ slots: 1000, commands: [] })).toEqual({ CARGO_BUILD_JOBS: '1' });
+    expect(buildEnv({ slots: 2, commands: [], concurrentBuilds: 8 })).toEqual({ CARGO_BUILD_JOBS: String(Math.max(1, Math.floor(availableParallelism() / 8))) });
     expect(buildEnv(undefined)).toEqual({});
   });
 });
@@ -107,9 +123,14 @@ describe('startCompilerCache', () => {
       const program = join(dir, process.platform === 'win32' ? 'sccache.exe' : 'sccache');
       writeFileSync(program, '');
       vi.stubEnv('PATH', [tmpdir(), dir].join(delimiter));
+      vi.stubEnv('SCCACHE_DIR', undefined);
+      vi.stubEnv('SCCACHE_SERVER_PORT', undefined);
+      expect(startCompilerCache(dir)).toBe(program);
+      expect(buildEnv({ slots: 2, commands: [] })).toMatchObject({ SCCACHE_DIR: join(dir, 'compiler-cache'), SCCACHE_SERVER_PORT: '43326' });
       vi.stubEnv('SCCACHE_DIR', dir);
-      expect(startCompilerCache()).toBe(program);
-      expect(buildEnv({ slots: 2, commands: [] })).toMatchObject({ RUSTC_WRAPPER: program, SCCACHE_DIR: dir, SCCACHE_IDLE_TIMEOUT: '0', SCCACHE_IGNORE_SERVER_IO_ERROR: '1', CARGO_BUILD_JOBS: expect.any(String) });
+      vi.stubEnv('SCCACHE_SERVER_PORT', '54321');
+      expect(startCompilerCache(dir)).toBe(program);
+      expect(buildEnv({ slots: 2, commands: [] })).toMatchObject({ RUSTC_WRAPPER: program, SCCACHE_DIR: dir, SCCACHE_SERVER_PORT: '54321', SCCACHE_IDLE_TIMEOUT: '0', SCCACHE_IGNORE_SERVER_IO_ERROR: '1', CARGO_BUILD_JOBS: expect.any(String) });
       expect(buildEnv(undefined)).toEqual({});
     } finally {
       rmSync(dir, { recursive: true, force: true });

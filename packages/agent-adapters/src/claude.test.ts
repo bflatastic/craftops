@@ -422,15 +422,60 @@ describe('claude adapter', () => {
     expect(acted).toEqual([['run-1', { action: 'click', x: 10, y: 20 }, CWD], ['run-1', { action: 'type', text: 'gh pr merge' }, CWD]]);
     expect(released).toEqual(['run-1']);
 
-    // the rules did not ask for it, the run has no workspace, or the server has no screen: nothing of it reaches the run
+    // no permission, a comparison, no workspace, or no screen available
     const unavailable: ScreenPort = { ...screen, available: () => ({ ok: false, detail: 'Screen control needs a server on Windows.' }) };
-    for (const [req, port] of [[request(), screen], [request({ screen: true, cwd: null }), screen], [request({ screen: true }), unavailable], [request({ screen: true }), undefined]] as const) {
+    for (const [req, port] of [[request(), screen], [request({ screen: true, research: true }), screen], [request({ screen: true, cwd: null }), screen], [request({ screen: true }), unavailable], [request({ screen: true }), undefined]] as const) {
       const plain = harness(script, { apiKey: KEY, screen: port });
       await plain.run(req);
       expect(plain.options().mcpServers).toBeUndefined();
       expect(told(plain.options())).not.toContain('You can see and use the screen');
       expect(await hook(plain.options(), 'mcp__screen__click', { x: 1, y: 2 })).toEqual(DENIED);
     }
+  });
+
+  it('isolates comparisons from earlier sessions, account and project setup, and tools outside checkout reads and search', async () => {
+    const outside = process.platform === 'win32' ? 'C:\\claude-config' : '/srv/claude-config';
+    vi.stubEnv('CLAUDE_CONFIG_DIR', outside);
+    const script = async function* () {
+      yield result({ structured_output: {} });
+    };
+    const h = harness(script);
+    const req = request({ role: 'plan', research: true, web: true, projectSetup: true, readDirs: [outside], resumeSession: 'old-session' });
+    expect(await h.run(req)).toMatchObject({ status: 'succeeded', sessionRef: null });
+    const options = h.options();
+    expect(options).toMatchObject({
+      systemPrompt: req.system, tools: ['Read', 'Grep', 'Glob', 'WebSearch'], settingSources: [], plugins: [], skills: [],
+      strictMcpConfig: true, verbatimPrompts: true, resume: undefined, persistSession: false, additionalDirectories: undefined,
+    });
+    for (const tool of ['Read', 'Grep', 'Glob', 'WebSearch', 'StructuredOutput']) expect(await hook(options, tool, {})).toEqual({});
+    for (const tool of ['Write', 'Edit', 'Bash', 'TaskCreate', 'WebFetch', 'Agent', 'Skill', 'mcp__github__create_issue']) {
+      expect(await hook(options, tool, {}), tool).toEqual(DENIED);
+      expect(await ask(options, tool, {}), tool).toMatchObject({ behavior: 'deny' });
+    }
+    expect(await hook(options, 'Read', { file_path: `${outside}/plugins/example.txt` })).toEqual(DENIED);
+
+    const offline = harness(script);
+    await offline.run({ ...req, web: false });
+    expect(offline.options().tools).toEqual(['Read', 'Grep', 'Glob']);
+    expect(await hook(offline.options(), 'WebSearch', { query: 'release notes' })).toEqual(DENIED);
+  });
+
+  it('counts only successful comparison searches, without logging their tool requests or response contents', async () => {
+    const h = harness(async function* (options) {
+      const search = async function* (id: string, query: string, event: 'PostToolUse' | 'PostToolUseFailure') {
+        yield assistant([{ type: 'tool_use', id, name: 'WebSearch', input: { query } }]);
+        await options.hooks![event]![0]!.hooks[0]!({
+          hook_event_name: event, tool_name: 'WebSearch', tool_input: { query }, tool_response: 'untrusted results',
+          tool_use_id: id, session_id: 's', transcript_path: '', cwd: CWD,
+        } as HookInput, id, { signal: new AbortController().signal });
+      };
+      yield* search('a', 'release notes', 'PostToolUseFailure');
+      yield* search('b', '  ', 'PostToolUse');
+      yield* search('c', '  product docs ', 'PostToolUse');
+      yield result({ structured_output: {} });
+    });
+    await h.run(request({ role: 'plan', research: true, readOnly: true, web: true }));
+    expect(h.events).toEqual([{ type: 'tool', name: 'WebSearch', summary: 'product docs' }, { type: 'usage', usage: USAGE }]);
   });
 
   it('lets a run search the web and open public pages only where the rules say so, and tells it which it is', async () => {
@@ -535,6 +580,16 @@ describe('claude adapter', () => {
     expect(h.options().env).toMatchObject({ CARGO_BUILD_JOBS: String(availableParallelism()) });
     // the wait may take as long as the run may
     expect(h.options().hooks!.PreToolUse![0]!.timeout).toBe(5);
+  });
+
+  it('prevents background builds from outliving their slot', async () => {
+    const h = harness(async function* (options) {
+      expect(await hook(options, 'Bash', { command: 'cargo test >log 2>&1 &' })).toMatchObject(DENIED);
+      expect(await hook(options, 'Bash', { command: 'cargo test', run_in_background: true })).toMatchObject(DENIED);
+      expect(buildLoad()).toEqual({ running: 0, waiting: 0 });
+      yield result({ structured_output: {} });
+    });
+    expect(await h.run(request({ builds: { slots: 1, commands: ['cargo test'] } }))).toMatchObject({ status: 'succeeded' });
   });
 
   it('a run stopped while it waits for a slot holds none', async () => {

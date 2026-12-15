@@ -3,6 +3,7 @@ import { router } from 'expo-router';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { CraftOpsIcon } from '@/components/CraftOpsIcon';
 import { Button, Note, T } from '@/components/ui';
 import { useSessionNotice } from '@/lib/session';
 import { useColors } from '@/lib/theme';
@@ -14,12 +15,13 @@ export default function WelcomeScreen() {
     <SafeAreaView style={[styles.fill, { backgroundColor: c.bg }]}>
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.intro}>
+          <CraftOpsIcon size={64} />
           <T variant="title" accessibilityRole="header">
             CraftOps
           </T>
           <T color="textMuted">See what your agents are doing, what is waiting on you, and pause or resume the work — from your own CraftOps server.</T>
           <T variant="secondary" color="textMuted">
-            CraftOps opens pull requests. Merging stays with you, on GitHub, unless the server’s rules let CraftOps merge its own.
+            Merge on GitHub or enable automatic merges in Rules. CraftOps keeps the full commit history when it merges a pull request.
           </T>
           {notice ? (
             <Note tone="warning" icon="warning">

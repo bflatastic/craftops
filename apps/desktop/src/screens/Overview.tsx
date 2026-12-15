@@ -1,16 +1,18 @@
 import { accepted } from '@craftops/api-client';
-import { ACCOUNT_PROVIDERS, AI_ROLES, isTerminal, KIND_LABELS, madeHere, PRIORITY_LABELS, repoSlug, taskRef, WORK_LABELS, type AgentAccount, type AgentRole, type Repo, type Run, type Task } from '@craftops/contracts';
+import { ACCOUNT_PROVIDERS, isTerminal, KIND_LABELS, madeHere, PRIORITY_LABELS, repoSlug, taskRef, WORK_LABELS, type AgentAccount, type Repo, type Run, type Task } from '@craftops/contracts';
 import { accountName, accountsByProvider, accountStatus, limitUsed, planName, STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
-import { CircleDashed, ListPlus, Pause, Play } from 'lucide-react';
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, CircleDashed, GitPullRequest, Globe, History, ListPlus, ListTree, Pause, Play, Workflow } from 'lucide-react';
+import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'wouter';
-import { taskPath } from '../app/router';
+import { COMPARE_PATH, PR_REVIEW_PATH, RUNNING_TREE_PATH, taskPath, TREE_PATH, WORKSPACE_PATH } from '../app/router';
+import { RunDuration, runModel } from '../app/RunStatus';
 import { useSession } from '../app/session';
 import { SnapshotGate } from '../app/Shell';
-import { useAccounts, useAction, useGate, useRecentEvents, useRepoMap, useRepoNames, useRepos, useRuns, useServer, useTasks, useUsageSummary } from '../app/store';
+import { useAccounts, useAction, useConnection, useGate, useRecentEvents, useRepoMap, useRepoNames, useRepos, useRunningTasks, useRuns, useServer, useTask, useTasks, useUsageSummary } from '../app/store';
 import { TaskLabel } from '../app/TaskLabel';
-import { eventMessage, groupOf, NEEDS_YOU, needsYou, NOT_STARTED, pickableTasks, toggleSelection, upcomingTasks } from '../lib/tasks';
-import { Badge, Button, Checkbox, cn, Elapsed, EmptyState, Menu, Meter, Money, Mono, Page, RelativeTime, Row, Rows, Section, StateIcon, StatusBadge, useMediaQuery } from '../ui';
+import { hasHealthIssue, repoActivity } from '../lib/repositories';
+import { eventMessage, groupOf, NEEDS_YOU, needsYou, NOT_STARTED, pickableTasks, ROLE_LABEL, toggleSelection, upcomingTasks } from '../lib/tasks';
+import { Badge, Button, Checkbox, cn, Elapsed, EmptyState, Menu, Meter, Money, Mono, Page, RelativeTime, Row, Rows, Section, StateIcon, StatusBadge, Tooltip, useMediaQuery } from '../ui';
 import { SetupProblems } from './Checklist';
 import { RepoList } from './Repositories';
 import { useTaskActions } from './taskActions';
@@ -22,6 +24,7 @@ const UPCOMING_SHOWN = 8;
 const PICK_SHOWN = 8;
 const NONE: ReadonlySet<string> = new Set();
 const ACTIVITY_SHOWN = 10;
+const AGENTS_SHOWN = 5;
 const LINK = 'rounded-sm text-accent-text hover:underline';
 const TASK_LINK = 'flex min-w-0 flex-[3] items-center gap-1.5 rounded-sm hover:underline';
 
@@ -98,7 +101,7 @@ function PickWork({ tasks }: { tasks: readonly Task[] }) {
   const picking = enabled.filter((r) => !r.autoStart);
   // the last reading of a roadmap: which documents it used, or that it is still going
   const roadmap = useMemo(() => tasks.reduce<Task | null>((last, t) => (t.kind === 'roadmap' && (!last || t.createdAt > last.createdAt) ? t : last), null), [tasks]);
-  const roadmapNote = !roadmap ? null : roadmap.state === 'closed' ? roadmap.stateReason : isTerminal(roadmap.state) ? null : 'Reading the documents…';
+  const roadmapNote = !roadmap ? null : roadmap.stateReason ?? (isTerminal(roadmap.state) ? null : roadmap.brief ? 'Comparing the reference app…' : 'Reading the documents…');
   const shown = waiting.slice(0, PICK_SHOWN);
   // a task that was started meanwhile has left the list, and the selection with it
   const chosen = shown.filter((t) => selected.has(t.id));
@@ -149,10 +152,14 @@ function PickWork({ tasks }: { tasks: readonly Task[] }) {
           }
         />
       )}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-2">
+        <Link href={COMPARE_PATH} className={cn(LINK, 'inline-flex items-center gap-1.5')}><Globe size={14} aria-hidden /> Compare reference app</Link>
+        <Link href="/tasks?view=tree&kind=feature&backlog=1" className={LINK}>Feature backlog</Link>
+      </div>
       {roadmap && roadmapNote && (
         <p className="pt-1.5 text-sm text-muted">
           <Link href={taskPath(roadmap.id)} className={LINK}>
-            Roadmap of {repos.get(roadmap.repoId) ? repoSlug(repos.get(roadmap.repoId)!) : 'a repository'}
+            {roadmap.brief ? roadmap.title : 'Roadmap'} · {repos.get(roadmap.repoId) ? repoSlug(repos.get(roadmap.repoId)!) : 'Repository'}
           </Link>
           : {roadmapNote}
         </p>
@@ -165,90 +172,124 @@ function PickWork({ tasks }: { tasks: readonly Task[] }) {
 
 function StatusLine() {
   const server = useServer();
+  const live = useConnection() === 'live';
   if (!server) return null;
+  const Icon = !live ? History : server.paused ? Pause : Play;
   return (
-    <section aria-label="Status" className="flex flex-wrap items-center gap-x-4 gap-y-1">
-      <span className="flex items-center gap-1.5 text-lg font-semibold">
-        {server.paused ? <Pause size={16} aria-hidden className="text-warning" /> : <Play size={16} aria-hidden className="text-success" />}
-        {server.paused ? 'Paused' : 'Running'}
-      </span>
-      {server.paused && server.pausedReason && <span className="text-muted">{server.pausedReason}</span>}
-      <span className="text-muted">{server.mode === 'demo' ? 'Demo mode' : 'Live mode'}</span>
-      <span className="text-muted">
-        Up <Elapsed since={server.startedAt} />
-      </span>
-      <span className="text-muted">
-        Policy v{server.policyVersion} · server {server.version}
-      </span>
+    <section aria-label="Status" className="flex items-center justify-between gap-3">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-muted">
+        <span className="flex items-center gap-1.5 text-lg font-semibold text-fg">
+          <Icon size={16} aria-hidden className={live && !server.paused ? 'text-success' : 'text-warning'} />
+          {!live ? 'Last snapshot' : server.paused ? 'Paused' : 'Running'}
+        </span>
+        {live && server.paused && server.pausedReason && <span className="break-words">{server.pausedReason}</span>}
+        {live && <span>Up <Elapsed since={server.startedAt} /></span>}
+        <span>Policy v{server.policyVersion} · server {server.version}</span>
+      </div>
+      <Link href={TREE_PATH} className={cn(LINK, 'ml-auto inline-flex h-7 shrink-0 items-center gap-1.5')}>
+        <ListTree size={15} aria-hidden />
+        Workflow tree
+      </Link>
+      <Link href={WORKSPACE_PATH} className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-accent-subtle px-2.5 font-medium text-accent-text hover:bg-active">
+        <Workflow size={15} aria-hidden />
+        Open workspace
+      </Link>
     </section>
   );
 }
 
 /* ───────────── what are agents doing? ───────────── */
 
-const SlotRow = memo(function SlotRow({ slot, run }: { slot: number; run: Run | undefined }) {
-  if (!run)
-    return (
-      <Row className="text-muted">
-        <CircleDashed size={14} aria-hidden className="shrink-0 text-faint" />
-        <span className="w-12 shrink-0">Slot {slot}</span>
-        Idle
-      </Row>
-    );
-  // two lines: who is working and for how long, then on what and its last step
+const SlotRow = memo(function SlotRow({ slot, run }: { slot: number; run: Run }) {
+  const task = useTask(run.taskId);
+  const detailsId = useId();
+  const title = task ? `${taskRef(task)} ${task.title}` : run.taskId;
+  const activity = run.lastActivity || STATE_META[run.stage].description;
+  const model = runModel(run);
   return (
-    <li className="flex flex-col gap-0.5 py-1.5">
-      <div className="flex items-center gap-3">
-        <StateIcon state={run.stage} />
-        <span className="w-12 shrink-0 text-muted">Slot {slot}</span>
-        <span className="shrink-0 capitalize">{run.role}</span>
-        <Mono className="min-w-0 flex-1 truncate text-muted">{run.model ?? run.provider}</Mono>
-        <span className="shrink-0">
-          <Elapsed since={run.startedAt} />
+    <li>
+      <Tooltip label={
+        <span role="tooltip" className="min-w-0 [overflow-wrap:anywhere]">
+          <strong className="block font-semibold">{title}</strong>
+          <span className="block text-muted">{STATE_META[run.stage].label} · {model}</span>
+          {activity}
         </span>
-      </div>
-      <div className="flex items-center gap-3 pl-[26px]">
-        <Link href={taskPath(run.taskId)} className="flex min-w-0 max-w-[55%] shrink-0 rounded-sm hover:underline">
-          <TaskLabel taskId={run.taskId} />
+      }>
+        <Link href={taskPath(run.taskId)} aria-label={title} aria-describedby={detailsId} className="group -mx-2 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 rounded-md px-2 py-1.5 text-sm text-muted hover:bg-raised">
+          <StateIcon state={run.stage} />
+          <span className="flex items-center gap-2">
+            <span className="flex-1 truncate text-base font-medium text-fg group-hover:underline">{title}</span>
+            <RunDuration run={run} />
+          </span>
+          <span id={detailsId} className="col-start-2">
+            <span className="flex items-center gap-2">
+              <span className="shrink-0">Slot {slot} · {ROLE_LABEL[run.role]}</span>
+              <Mono className="truncate">{model}</Mono>
+            </span>
+            <span className="block truncate">{activity}</span>
+          </span>
         </Link>
-        <span className="min-w-0 flex-1 break-words text-muted">{run.lastActivity ?? STATE_META[run.stage].description}</span>
-      </div>
+      </Tooltip>
     </li>
   );
 });
 
 function AgentSlots() {
+  const [showAll, setShowAll] = useState(false);
   const server = useServer();
+  const live = useConnection() === 'live';
   const runs = useRuns();
-  const running = useMemo(() => runs.filter((r) => r.status === 'running'), [runs]);
-  const ai = running.filter((r) => (AI_ROLES as readonly AgentRole[]).includes(r.role));
-  const validation = running.filter((r) => r.role === 'validate');
+  const { ai, validation } = useMemo(() => {
+    const ai: Run[] = [];
+    const validation: Run[] = [];
+    for (const run of runs) {
+      if (run.status === 'running') (run.role === 'validate' ? validation : ai).push(run);
+    }
+    return { ai, validation };
+  }, [runs]);
   const limit = server?.slots.aiLimit ?? 0;
-  // never hide a run: show every running agent even if the limit was just lowered
-  const slots = Array.from({ length: Math.max(limit, ai.length) }, (_, i) => ai[i]);
+  const idle = limit - ai.length;
   return (
     <Section
-      title="Agents"
+      title={live ? 'Agents' : 'Agents at last sync'}
       aside={
-        <Link href="/agents" className={LINK}>
-          {ai.length} of {limit} slots in use
-        </Link>
+        <>
+          <Link href="/agents" className={LINK}>
+            {ai.length} of {limit} slots in use
+          </Link>
+          {(ai.length > 0 || validation.length > 0) && (
+            <Link href={RUNNING_TREE_PATH} className={cn(LINK, 'inline-flex items-center gap-1')}>
+              <ListTree size={14} aria-hidden />
+              View in tree
+            </Link>
+          )}
+        </>
       }
     >
       <Rows label="Agent slots">
-        {slots.map((run, i) => (
-          <SlotRow key={run?.id ?? `idle-${i}`} slot={i + 1} run={run} />
+        {(showAll ? ai : ai.slice(0, AGENTS_SHOWN)).map((run, i) => (
+          <SlotRow key={run.id} slot={i + 1} run={run} />
         ))}
-        <Row className="text-muted">
-          <span className="min-w-0 flex-1 truncate">
-            Validation (build and tests, no AI slot): {validation.length} of {server?.slots.validationLimit ?? 0} running
-            {validation.length > 0 && ' — '}
-            {validation.map((r) => (
-              <Link key={r.id} href={taskPath(r.taskId)} className={cn(LINK, 'mr-2')}>
-                <TaskLabel taskId={r.taskId} withTitle={false} />
-              </Link>
-            ))}
-          </span>
+        {ai.length > AGENTS_SHOWN && (
+          <Row>
+            <Button variant="ghost" aria-expanded={showAll} onClick={() => setShowAll(!showAll)} icon={showAll ? <ChevronUp size={14} aria-hidden /> : <ChevronDown size={14} aria-hidden />}>
+              {showAll ? 'Show fewer agents' : `Show all ${ai.length} agents`}
+            </Button>
+          </Row>
+        )}
+        {idle > 0 && (
+          <Row className="text-muted">
+            <CircleDashed size={14} aria-hidden className="shrink-0 text-faint" />
+            {idle} idle {idle === 1 ? 'slot' : 'slots'}
+          </Row>
+        )}
+        <Row className="flex-wrap gap-y-1 text-muted">
+          <span>Validation (no AI slot) · {validation.length} of {server?.slots.validationLimit ?? 0}</span>
+          {validation.map((r) => (
+            <Link key={r.id} href={taskPath(r.taskId)} className={LINK}>
+              <TaskLabel taskId={r.taskId} withTitle={false} />
+            </Link>
+          ))}
         </Row>
       </Rows>
     </Section>
@@ -285,7 +326,12 @@ function Attention({ tasks }: { tasks: readonly Task[] }) {
     [tasks],
   );
   return (
-    <Section title="Needs your attention" aside={items.length > 0 && <Link href={`/tasks?status=${NEEDS_YOU}`} className={LINK}>{`View all ${items.length}`}</Link>}>
+    <Section title="Needs your attention" aside={
+      <>
+        <Link href={PR_REVIEW_PATH} className={cn(LINK, 'inline-flex items-center gap-1')}><GitPullRequest size={14} aria-hidden /> Review PRs</Link>
+        {items.length > 0 && <Link href={`/tasks?status=${NEEDS_YOU}`} className={LINK}>{`View all ${items.length}`}</Link>}
+      </>
+    }>
       {items.length ? (
         <Rows label="Tasks that need you">
           {items.slice(0, ATTENTION_SHOWN).map((t) => (
@@ -300,6 +346,37 @@ function Attention({ tasks }: { tasks: readonly Task[] }) {
 }
 
 /* ───────────── queue ───────────── */
+
+function RepositoryActivity({ tasks }: { tasks: readonly Task[] }) {
+  const repos = useRepos();
+  const active = useRunningTasks(true);
+  const [all, setAll] = useState(false);
+  const rows = useMemo(() => repoActivity(repos, tasks, active ?? NONE), [repos, tasks, active]);
+  if (rows.length < 2 && !rows.some(({ repo }) => hasHealthIssue(repo))) return null;
+  return (
+    <Section title="Repositories" aside={<Link href="/repositories" className={LINK}>Manage {rows.length}</Link>}>
+      <Rows label="Repository activity">
+        {(all ? rows : rows.slice(0, 5)).map(({ repo, running, ready, decisions }) => {
+          const id = encodeURIComponent(repo.id);
+          const name = repoSlug(repo);
+          return (
+            <li key={repo.id} className="flex flex-col gap-1 py-2">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <Link href={`${TREE_PATH}&repo=${id}`} className="min-w-24 flex-1 truncate rounded-sm font-medium hover:underline" title={name}>{name}</Link>
+                {running > 0 && <Link className={LINK} href={`${RUNNING_TREE_PATH}&repo=${id}`} aria-label={`${name}, ${running} running`}>{running} running</Link>}
+                {decisions > 0 && <Link className="rounded-sm text-warning hover:underline" href={`${TREE_PATH}&repo=${id}&status=g:attention`} aria-label={`${name}, ${decisions} blocked or failed`}>{decisions} stopped</Link>}
+                {ready > 0 && <Link className={LINK} href={`/pull-requests?segment=ready&repo=${id}`} aria-label={`${name}, ${ready} ready for merge review`}>{ready} ready</Link>}
+                {running + decisions + ready === 0 && <span className="text-sm text-muted">Sync <RelativeTime iso={repo.lastSyncedAt} /></span>}
+              </div>
+              {hasHealthIssue(repo) && <Link href="/repositories" className="break-words text-sm text-warning hover:underline">{repo.health === 'unreachable' ? 'Unreachable' : 'Degraded'}{repo.healthDetail && ` · ${repo.healthDetail}`}</Link>}
+            </li>
+          );
+        })}
+      </Rows>
+      {rows.length > 5 && <Button className="mt-1 self-start" variant="ghost" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${rows.length} repositories`}</Button>}
+    </Section>
+  );
+}
 
 function Queue({ tasks }: { tasks: readonly Task[] }) {
   const counts = useMemo(() => {
@@ -519,6 +596,7 @@ function Dashboard() {
   const pick = <PickWork tasks={tasks} />;
   const agents = <AgentSlots />;
   const attention = <Attention tasks={tasks} />;
+  const repositories = <RepositoryActivity tasks={tasks} />;
   const queue = <Queue tasks={tasks} />;
   const spend = <Spend />;
   const plan = <PlanUsage />;
@@ -529,13 +607,14 @@ function Dashboard() {
       <div className="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] items-start gap-x-12">
         <div className={COLUMN}>
           {status}
-          {pick}
           {attention}
+          {pick}
           {upcoming}
           {recent}
         </div>
         <div className={COLUMN}>
           {agents}
+          {repositories}
           {queue}
           {plan}
           {spend}
@@ -545,9 +624,10 @@ function Dashboard() {
   ) : (
     <Page wide>
       {status}
+      {attention}
+      {repositories}
       {pick}
       {agents}
-      {attention}
       {queue}
       {plan}
       {spend}

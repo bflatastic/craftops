@@ -1,5 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- Placeholder mark. Regenerate icons/ after editing: tauri icon src-tauri/app-icon.svg -->
-  <rect x="64" y="64" width="896" height="896" rx="208" fill="#191A1D"/>
-  <path d="M700 380A230 230 0 1 0 700 644" fill="none" stroke="#EDEDEF" stroke-width="96" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100">
+  <title>CraftOps Signal</title>
+  <defs>
+    <linearGradient id="indigo" x2="0.27" y2="1">
+      <stop stop-color="#797FF8"/>
+      <stop offset="1" stop-color="#4842CD"/>
+    </linearGradient>
+  </defs>
+  <rect id="tile" width="100" height="100" rx="23" fill="url(#indigo)"/>
+  <g id="signal">
+    <path fill="#FFFFFF" d="M77 26A35 35 0 1 0 77 74L65 62A18.6 18.6 0 1 1 65 38Z"/>
+    <circle cx="75.5" cy="50" r="9.8" fill="#91FFDC"/>
+  </g>
 </svg>

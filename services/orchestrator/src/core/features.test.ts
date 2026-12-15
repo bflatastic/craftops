@@ -22,9 +22,9 @@ describe('features from the roadmap documents', () => {
     expect(read(h)).toMatchObject({ ok: false, error: 'The roadmap of this repository is already being read.' });
     await h.settle();
 
-    expect(h.claude.calls).toHaveLength(1);
-    expect(h.claude.calls[0]).toMatchObject({ role: 'plan', readOnly: true, cwd: expect.stringContaining(roadmap(h).id) });
-    expect(h.claude.calls[0]!.prompt).toContain('Roadmap of acme/app\n\nNo documents are named: find them yourself.');
+    expect(h.codex.calls).toHaveLength(1);
+    expect(h.codex.calls[0]).toMatchObject({ role: 'plan', model: 'gpt-6.2-astra', reasoningEffort: 'high', readOnly: true, cwd: expect.stringContaining(roadmap(h).id) });
+    expect(h.codex.calls[0]!.prompt).toContain('Roadmap of acme/app\n\nNo documents are named: find them yourself.');
     expect(roadmap(h)).toMatchObject({ state: 'closed', stateReason: 'Found 2 features in ROADMAP.md. Pick the ones to work on.', plan: expect.stringContaining('Read ROADMAP.md') });
     expect(features(h).map((t) => [t.number, t.title, t.state, t.stateReason, t.startedAt])).toEqual([
       [1, 'Export the canvas as PNG', 'discovered', HELD_REASON, null],
@@ -72,6 +72,7 @@ describe('features from the roadmap documents', () => {
     h.policy('features:\n  documents:\n    - docs/parity.md\n    - TODO.md\n');
     await h.enable('draft_pr', false);
     const listed: PlanOutput = {
+      areas: [],
       documents: ['docs/parity.md'],
       features: [
         { title: 'Blend modes', brief: 'Add multiply and screen.', source: 'docs/parity.md', milestone: null, issue: null },
@@ -87,10 +88,10 @@ describe('features from the roadmap documents', () => {
       ],
       summary: 'Read docs/parity.md.',
     };
-    h.claude.script.plan = { output: listed };
+    h.codex.script.plan = { output: listed };
     read(h);
     await h.settle();
-    expect(h.claude.calls[0]!.prompt).toContain('Read exactly these documents:\n- docs/parity.md\n- TODO.md');
+    expect(h.codex.calls[0]!.prompt).toContain('Read exactly these documents:\n- docs/parity.md\n- TODO.md');
     expect(features(h).map((t) => [t.number, t.title, t.url])).toEqual([
       [1, 'Blend modes', 'https://github.com/acme/app/blob/main/docs/parity.md'],
       // a path that is not a plain path never becomes a link
@@ -104,11 +105,11 @@ describe('features from the roadmap documents', () => {
     // read again: what is tracked is named in the request, and comes back as nothing new
     read(h);
     await h.settle();
-    expect(h.claude.calls[1]!.prompt).toMatch(/Feature 1 Blend modes\nFeature 2 Odd source/);
+    expect(h.codex.calls[1]!.prompt).toMatch(/Feature 1 Blend modes\nFeature 2 Odd source/);
     expect(roadmap(h, 2)).toMatchObject({ state: 'closed', stateReason: 'Nothing new was found in docs/parity.md' });
     expect(features(h)).toHaveLength(5);
 
-    h.claude.script.plan = { output: { documents: [], features: [], summary: 'There is no such document.' } };
+    h.codex.script.plan = { output: { documents: [], features: [], summary: 'There is no such document.' } };
     read(h);
     await h.settle();
     expect(roadmap(h, 3).stateReason).toBe('No roadmap, parity, TODO or plan document was found');
@@ -122,13 +123,13 @@ describe('features from the roadmap documents', () => {
     const asked = h.issue('Please add PNG export', { body: 'I need PNG files for my slides.' });
     const theirs = h.pr('Zoom shortcuts').number;
     const feature = (title: string, issue: number | null) => ({ title, brief: `Build: ${title}.`, source: 'ROADMAP.md', milestone: null, issue });
-    h.claude.script.plan = {
+    h.codex.script.plan = {
       // two steps for one issue, a number that is no open issue, and the number of a pull request
       output: { documents: ['ROADMAP.md'], summary: 'Read ROADMAP.md.', features: [feature('Export the canvas as PNG', asked), feature('Export presets', asked), feature('Rulers', 999), feature('Guides', theirs)] },
     };
     read(h);
     await h.settle();
-    expect(h.claude.calls[0]!.prompt).toContain(`#${theirs} (pull request) Zoom shortcuts\n#${asked} (issue) Please add PNG export`);
+    expect(h.codex.calls[0]!.prompt).toContain(`#${theirs} (pull request) Zoom shortcuts\n#${asked} (issue) Please add PNG export`);
     // the last step finishes the issue; a number that is not an open issue is dropped
     expect(features(h).map((t) => [t.title, t.closesIssue])).toEqual([['Export the canvas as PNG', null], ['Export presets', asked], ['Rulers', null], ['Guides', null]]);
     expect(h.tasks().filter((t) => t.kind === 'issue' || t.kind === 'pr_review')).toEqual([]);
@@ -152,7 +153,7 @@ describe('features from the roadmap documents', () => {
     const tracked = h.issue('Add a ruler tool');
     await h.settle();
     expect(h.task(tracked).state).toBe('discovered');
-    h.claude.script.plan = { output: { documents: ['ROADMAP.md'], summary: 'Read again.', features: [feature('PNG export, again', asked), feature('Ruler tool', tracked), feature('Snapping', null)] } };
+    h.codex.script.plan = { output: { documents: ['ROADMAP.md'], summary: 'Read again.', features: [feature('PNG export, again', asked), feature('Ruler tool', tracked), feature('Snapping', null)] } };
     read(h);
     await h.settle();
     expect(features(h).map((t) => [t.number, t.title]).sort()).toEqual([[1, 'Export the canvas as PNG'], [2, 'Export presets'], [3, 'Rulers'], [4, 'Guides'], [5, 'Snapping']]);
@@ -166,7 +167,7 @@ describe('features from the roadmap documents', () => {
 
     await h.enable();
     const held = gate();
-    h.claude.script.plan = { until: held.promise };
+    h.codex.script.plan = { until: held.promise };
     const { taskId } = read(h);
     await h.pump(6);
     expect(h.detail(1, 'roadmap').runs[0]).toMatchObject({ role: 'plan', status: 'running' });

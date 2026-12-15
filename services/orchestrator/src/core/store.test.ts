@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TASK_STATES, ZERO_USAGE, canTransition } from '@craftops/contracts';
+import { TASK_STATES, ZERO_USAGE, canTransition, mergedEarlyReason } from '@craftops/contracts';
 import type { Repo, Task } from '@craftops/contracts';
 import { parsePolicyYaml } from '@craftops/policy';
 import { migrate, openDb } from '../db';
@@ -23,6 +23,33 @@ function setup() {
   store.feed.subscribe((b) => batches.push(b));
   return { store, batches };
 }
+
+describe('merged pull requests', () => {
+  it('keeps older and early merges when the latest 200 tasks are all ordinary closures', () => {
+    const { store } = setup();
+    const recorded = store.insertTask({ ...blank, id: 'implementation', state: 'completed', prNumber: 21, plan: 'Long plan', brief: 'Long brief', finishedAt: blank.createdAt });
+    const early = store.insertTask({ ...blank, id: 'review', kind: 'pr_review', state: 'closed', number: 22, stateReason: mergedEarlyReason(22), finishedAt: '2026-01-16T00:00:00Z' });
+    for (let i = 0; i < 201; i++) {
+      store.insertTask({ ...blank, id: 'closed-' + i, kind: 'pr_review', number: i + 100, state: 'closed', stateReason: 'Pull request was closed on GitHub', finishedAt: '2026-01-17T00:00:00Z' });
+    }
+    expect(store.recentlyFinishedTasks(200).every((task) => task.id.startsWith('closed-'))).toBe(true);
+    expect(store.mergedPullRequests()).toEqual([early, { ...recorded, plan: null, brief: null }]);
+    expect(store.task(recorded.id)).toEqual(recorded);
+  });
+
+  it('counts the same number in separate repositories and selects one canonical task per PR', () => {
+    const { store } = setup();
+    store.saveRepo({ ...repo, id: 'r2', name: 'tools' });
+    const completed = { ...blank, kind: 'pr_review', number: 42, state: 'completed', finishedAt: blank.createdAt } as const;
+    store.insertTask({ ...completed, id: 'old-review', finishedAt: '2026-01-01T00:00:00Z' });
+    const preferred = store.insertTask({ ...completed, id: 'implementation', kind: 'feature', number: 1, prNumber: 42 });
+    store.insertTask({ ...completed, id: 'early', state: 'closed', stateReason: mergedEarlyReason(42), finishedAt: '2026-01-18T00:00:00Z' });
+    const other = store.insertTask({ ...completed, id: 'other', repoId: 'r2', finishedAt: '2026-01-17T00:00:00Z' });
+    store.insertTask({ ...blank, id: 'non-pr', state: 'completed' });
+    store.insertTask({ ...completed, id: 'cancelled', number: 43, state: 'cancelled' });
+    expect(store.mergedPullRequests()).toEqual([other, preferred]);
+  });
+});
 
 describe('task transitions', () => {
   it('writes the task and its audit record together on a legal transition', () => {
@@ -93,7 +120,7 @@ describe('task transitions', () => {
 
 describe('migrations', () => {
   /** Fills a database of an older schema through today's store, which also writes columns that came later: they are lent for the writes and taken back. */
-  const LATER = [['repos', 'auto_start INTEGER NOT NULL DEFAULT 0'], ['tasks', 'started_at TEXT'], ['tasks', 'brief TEXT'], ['tasks', 'closes_issue INTEGER'], ['tasks', 'opened_at TEXT'], ['tasks', 'finished_at TEXT']] as const;
+  const LATER = [['repos', 'auto_start INTEGER NOT NULL DEFAULT 0'], ['repos', 'parity TEXT'], ['repos', 'parity_status TEXT'], ['tasks', 'started_at TEXT'], ['tasks', 'brief TEXT'], ['tasks', 'closes_issue INTEGER'], ['tasks', 'opened_at TEXT'], ['tasks', 'finished_at TEXT']] as const;
   function fillOld(db: ReturnType<typeof openDb>, fill: (store: ReturnType<typeof createStore>) => void): void {
     for (const [table, column] of LATER) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column}`);
     fill(createStore(db, () => Date.UTC(2026, 0, 15, 12)));
@@ -125,7 +152,7 @@ describe('migrations', () => {
     expect(store.runsOf('t1')).toHaveLength(1);
     // what was worked on counts as started, and what was only triaged waits to be picked; no repository starts work by itself
     expect([store.task('t1')?.startedAt, store.task('t2')?.startedAt]).toEqual([null, blank.createdAt]);
-    expect(store.repo('r1')?.autoStart).toBe(false);
+    expect(store.repo('r1')).toMatchObject({ autoStart: false, parity: null, parityStatus: null });
     // a task that had ended counts as finished when it was last written
     expect(store.task('t1')).toMatchObject({ openedAt: null, finishedAt: store.task('t1')!.updatedAt });
     expect(store.checksOf('t1')).toHaveLength(1);
@@ -146,7 +173,7 @@ describe('migrations', () => {
 
   it('moves stored policies off the names the service used on GitHub, so they still validate', () => {
     const db = openDb(':memory:');
-    migrate(db, 'core', MIGRATIONS.slice(0, -7));
+    migrate(db, 'core', MIGRATIONS.slice(0, 4));
     const old = 'eligibility:\n  trustedLabels:\n    - craftops\nbranches:\n  botPrefix: craftops/\npublishing:\n  prBodyTemplate: "Closes #{issue}\\n\\n_Opened as a draft by CraftOps. A human must review and merge._"\n';
     fillOld(db, (store) => store.saveRepo({ ...repo, policyOverride: 'branches:\n  botPrefix: "craftops/"\n' }));
     db.prepare("INSERT INTO policy_versions (repo_id, version, yaml, workflow_md, author, note, created_at) VALUES (NULL, 1, ?, ?, '{}', NULL, '2026-01-15T12:00:00.000Z')").run(old, 'label `craftops`, branch `craftops/issue-1`');

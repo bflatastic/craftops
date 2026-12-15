@@ -1,6 +1,6 @@
 import type { TaskState } from '@craftops/contracts';
 import { STATE_META, fontWeight, layout, radius, space, type ThemeColors, type Tone } from '@craftops/design-tokens';
-import { useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { ActivityIndicator, FlatList, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, TextInput, View, type PressableProps, type StyleProp, type TextInputProps, type TextProps, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -221,13 +221,28 @@ export interface ChipOption<V> {
 /** Single-choice filter that scrolls sideways, so it never wraps or clips at large text sizes. */
 export function Chips<V extends string | number>({ label, options, value, onChange, disabled = false }: { label: string; options: readonly ChipOption<V>[]; value: V; onChange: (id: V) => void; disabled?: boolean }) {
   const c = useColors();
+  const strip = useRef<ComponentRef<typeof ScrollView>>(null);
+  const active = useRef<ComponentRef<typeof View>>(null);
+
+  // Overview shortcuts can select an offscreen chip. Leave the strip alone on live count changes.
+  useLayoutEffect(() => {
+    const viewport = strip.current?.getNativeScrollRef();
+    const chip = active.current?.getBoundingClientRect();
+    if (!viewport || !chip) return;
+    const bounds = viewport.getBoundingClientRect();
+    if (chip.left >= bounds.left && chip.right <= bounds.right) return;
+    const x = viewport.scrollLeft + chip.left - bounds.left - Math.max(0, (bounds.width - chip.width) / 2);
+    strip.current?.scrollTo({ x: Math.max(0, x), animated: false });
+  }, [value]);
+
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.chips} accessibilityRole="radiogroup" accessibilityLabel={label}>
+    <ScrollView ref={strip} horizontal scrollsToTop={false} showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.chips} accessibilityRole="radiogroup" accessibilityLabel={label}>
       {options.map((option) => {
         const selected = option.id === value;
         return (
           <Pressable
             key={option.id}
+            ref={selected ? active : undefined}
             onPress={() => onChange(option.id)}
             disabled={disabled}
             accessibilityRole="radio"
@@ -236,7 +251,7 @@ export function Chips<V extends string | number>({ label, options, value, onChan
             style={[styles.chipTarget, disabled && styles.inactive]}
           >
             <View style={[styles.chip, { backgroundColor: selected ? c.accentSubtle : c.surfaceRaised }]}>
-              <T variant="secondary" color={selected ? 'accent' : 'textMuted'} weight={selected ? 'semibold' : 'regular'}>
+              <T variant="secondary" color={selected ? 'accent' : 'textMuted'} weight="medium">
                 {option.label}
               </T>
               {option.count === undefined ? null : (

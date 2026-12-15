@@ -1,13 +1,13 @@
-import { ACTIVE_STATES, AI_ROLES, HELD_REASON, awaitsStart, canTransition, isActive, ownWork, taskRef } from '@craftops/contracts';
+import { ACTIVE_STATES, AI_ROLES, HARD_RULES, HELD_REASON, awaitsStart, canTransition, isActive, ownWork, taskRef } from '@craftops/contracts';
 import type { AgentRole, PlanDispatch, Policy, RoleModel, SchedulerDecision, ScopeLock, Task, TaskState } from '@craftops/contracts';
 
 /** An empty path ("./", ".") is the repository root, so it locks everything. */
 const normalise = (p: string) => p.replaceAll('\\', '/').replace(/^(\.\/)+|^\.$/, '').replace(/\/+$/, '') || '*';
-const pathsOverlap = (a: string, b: string) => a === '*' || b === '*' || a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+const covers = (prefix: string, path: string) => prefix === '*' || prefix === path || path.startsWith(`${prefix}/`);
 
 export function scopesOverlap(a: string[], b: string[]): boolean {
   const other = b.map(normalise);
-  return a.map(normalise).some((x) => other.some((y) => pathsOverlap(x, y)));
+  return a.map(normalise).some((x) => other.some((y) => covers(x, y) || covers(y, x)));
 }
 
 /**
@@ -44,8 +44,7 @@ const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 function modelFor(role: Exclude<AgentRole, 'validate'>, task: Task, { models, review }: Policy): RoleModel {
   const large = task.complexity === 'large';
   if (role === 'triage') return models.triage;
-  // reading the documents against the code and cutting the work up is the implementer's kind of thinking
-  if (role === 'plan') return models.implement;
+  if (role === 'plan') return models.plan;
   if (role === 'implement') return models.allowComplexEscalation && large ? models.implementComplex : models.implement;
   return review.escalateComplexReview && large ? models.reviewComplex : models.review;
 }
@@ -69,8 +68,21 @@ export const planDispatch: PlanDispatch = (input) => {
 
   // Held locks plus the scope granted earlier in this pass.
   const locks: ScopeLock[] = [...input.locks];
-  const scopeBlockers = (t: Task) => {
+  const reserve = (t: Task, paths: string[]) => {
+    if (paths.length) locks.push({ taskId: t.id, repoId: t.repoId, paths });
+  };
+  const missingLocks = (t: Task) => {
     const mine = heldAlone(t.scope, policyOf(t));
+    if (!mine.length) return mine;
+    const held = locks.filter((l) => l.taskId === t.id && l.repoId === t.repoId).flatMap((l) => l.paths.map(normalise));
+    if (!held.length) return mine;
+    return mine.filter((path) => {
+      const target = normalise(path);
+      return !held.some((prefix) => covers(prefix, target));
+    });
+  };
+  const scopeBlockers = (t: Task, mine = missingLocks(t)) => {
+    if (!mine.length) return [];
     return [...new Set(locks.filter((l) => l.taskId !== t.id && l.repoId === t.repoId && scopesOverlap(mine, l.paths)).map((l) => l.taskId))];
   };
   const names = (ids: string[]) => ids.map((id) => { const t = byId.get(id); return t ? label(t) : id; }).join(', ');
@@ -107,7 +119,8 @@ export const planDispatch: PlanDispatch = (input) => {
       blocked =
         budgetReason ??
         (backoff > 0 ? `${provider} is rate limited for another ${Math.ceil(backoff / 60_000)} min` : null) ??
-        // a task someone asked to run now takes a slot beyond the limits
+        (count('ai') >= HARD_RULES.maxConcurrentAgents ? `All ${HARD_RULES.maxConcurrentAgents} agent slots are in use` : null) ??
+        // Run now may skip configured limits below the hard ceiling.
         (input.runNow?.includes(t.id)
           ? null
           : (full('agent slot', 'ai', concurrency.global) ??
@@ -116,7 +129,7 @@ export const planDispatch: PlanDispatch = (input) => {
     }
     if (blocked) return explain(t, blocked);
     take(slotKeys(role, t.repoId, provider));
-    if (lockPaths.length) locks.push({ taskId: t.id, repoId: t.repoId, paths: lockPaths });
+    reserve(t, lockPaths);
     return { type: 'start', taskId: t.id, stage, role, provider, model: model.model, ...(reasoningEffort && { reasoningEffort }), lockPaths };
   };
 
@@ -157,14 +170,20 @@ export const planDispatch: PlanDispatch = (input) => {
       case 'waiting_dependency':
         return unmet(t).length ? holdForDependencies(t) : move(t, 'queued', t.dependsOn.length ? 'Dependencies completed' : 'Ready to start');
       case 'waiting_scope_lock': {
-        const blockers = scopeBlockers(t);
-        if (!blockers.length) return move(t, 'queued', 'Scope is free again');
+        const mine = missingLocks(t);
+        const blockers = scopeBlockers(t, mine);
+        if (!blockers.length) {
+          // Requeueing takes a pass. Keep the waiter's turn against later arrivals
+          // in this pass only. The next pass rechecks before taking a real lock.
+          if (ready && ownWork(t) && !unmet(t).length) reserve(t, mine);
+          return move(t, 'queued', 'Scope is free again');
+        }
         // two tasks that each hold files the other waits for would wait forever: one gives way, and says so
         const rival = blockers.flatMap((id) => byId.get(id) ?? []).find((b) => b.state === 'waiting_scope_lock' && scopeBlockers(b).includes(t.id) && yieldsTo(t, b));
         return rival ? move(t, 'blocked', `${label(t)} and ${label(rival)} each wait for files the other holds. This one was set aside so the other can finish: retry it afterwards`, [rival.id]) : null;
       }
       case 'rate_limited': {
-        const own = ownWork(t) || t.kind === 'roadmap' ? modelFor('implement', t, policy) : null;
+        const own = t.kind === 'roadmap' ? policy.models.plan : ownWork(t) ? modelFor('implement', t, policy) : null;
         const other = own && standIn(own, policy);
         return ready && (!own || other || !out(own.provider)) ? move(t, 'queued', other ? `Continuing on ${other.provider}` : 'Rate limit window has passed') : null;
       }
@@ -177,21 +196,29 @@ export const planDispatch: PlanDispatch = (input) => {
         // never triaged (retried after triage failed or refused it): without a scope it would run unlocked, so triage comes first
         if (!t.scope.length) return start(t, 'queued', 'triage', []);
         if (unmet(t).length) return holdForDependencies(t);
-        const blockers = scopeBlockers(t);
+        const mine = missingLocks(t);
+        const blockers = scopeBlockers(t, mine);
         if (blockers.length) return move(t, 'waiting_scope_lock', `Waiting for ${names(blockers)} to release overlapping files`, blockers);
-        return start(t, 'planning', 'implement', heldAlone(t.scope, policy));
+        return start(t, 'planning', 'implement', mine);
       }
       default: {
-        // active stage without a run (finished stage or crash): it already holds its locks
+        // A correction or resumed writer can need locks released between runs,
+        // including when sharing was switched off during validation.
         const role = STAGE_ROLE[t.state];
-        return role && ready ? start(t, t.state, role, []) : null;
+        if (!role || !ready) return null;
+        if (role === 'implement' && ownWork(t)) {
+          const mine = missingLocks(t);
+          const blockers = scopeBlockers(t, mine);
+          return blockers.length ? explain(t, `Waiting for ${names(blockers)} to finish editing shared files`) : start(t, t.state, role, mine);
+        }
+        return start(t, t.state, role, []);
       }
     }
   };
 
   const prFirst = globalPolicy.eligibility.prioritizeCommunityPrs;
   const repoPriority = (t: Task) => repos.get(t.repoId)?.priority ?? 3;
-  return tasks
+  const ordered = tasks
     .filter((t) => MANAGED.has(t.state) && !inFlight.has(t.id))
     .sort(
       (a, b) =>
@@ -202,6 +229,46 @@ export const planDispatch: PlanDispatch = (input) => {
         repoPriority(a) - repoPriority(b) ||
         compare(a.createdAt, b.createdAt) ||
         compare(a.id, b.id),
-    )
-    .flatMap((t) => decide(t) ?? []);
+    );
+
+  // When slots are scarce, spread equally ranked new changes across different files.
+  // A tie-break only: keep the oldest task first, finish existing work and fill every
+  // remaining slot in this same pass. Guessed directory scopes are too broad to use.
+  const assigned = new Set<string>();
+  const files = (t: Task) => t.scope.filter((p) => /\.[\w-]+$/.test(p)).map((p) => `${t.repoId}:${normalise(p)}`);
+  for (const run of input.activeRuns) {
+    const task = byId.get(run.taskId);
+    if (!task || run.role !== 'implement') continue;
+    // A policy change can make more of an in-flight writer's scope exclusive.
+    if (ownWork(task)) reserve(task, missingLocks(task));
+    for (const file of files(task)) assigned.add(file);
+  }
+  const decisions: SchedulerDecision[] = [];
+  const deferred: Task[] = [];
+  let first = true;
+  const dispatch = (task: Task) => {
+    const decision = decide(task);
+    if (!decision) return;
+    decisions.push(decision);
+    if (decision.type === 'start' && decision.role === 'implement') {
+      first = false;
+      for (const file of files(task)) assigned.add(file);
+    }
+  };
+  let group = '';
+  for (const t of ordered) {
+    const key = `${isActive(t.state)}:${t.priority}:${prFirst && ownWork(t)}:${repoPriority(t)}`;
+    if (key !== group) {
+      deferred.forEach(dispatch);
+      deferred.length = 0;
+      group = key;
+      first = true;
+    }
+    const fresh = t.state === 'queued' && !t.headSha && ownWork(t) && policyOf(t).concurrency.shareFiles;
+    // Spreading work must not let a younger task jump the line for an exclusive file.
+    if (fresh && !first && !input.runNow?.includes(t.id) && files(t).some((p) => assigned.has(p)) && !heldAlone(t.scope, policyOf(t)).length) deferred.push(t);
+    else dispatch(t);
+  }
+  deferred.forEach(dispatch);
+  return decisions;
 };

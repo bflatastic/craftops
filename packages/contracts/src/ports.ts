@@ -72,6 +72,19 @@ export interface DiscussionEntry {
   body: string;
 }
 
+/** An unresolved, current review thread. Identity comes from GitHub's opening comment, never the text or replies. */
+export interface PullRequestThread {
+  id: string;
+  author: string;
+  isBot: boolean;
+  url: string;
+  path: string;
+  line: number | null;
+  severity?: 'critical' | 'major' | 'minor' | 'unknown';
+}
+export const isCodeRabbitThread = (thread: Pick<PullRequestThread, 'author' | 'isBot'>): boolean =>
+  thread.isBot && /^coderabbitai(?:\[bot\])?$/i.test(thread.author);
+
 export interface CiCheck {
   name: string;
   status: 'pending' | 'passed' | 'failed' | 'skipped';
@@ -97,6 +110,8 @@ export interface GitHubPort {
   listRepos(): Promise<Array<RepoRef & { defaultBranch: string }>>;
   /** open issues and PRs, plus anything updated since `since` (so closes/merges are observed) */
   listWorkItems(repo: RepoRef, since?: string): Promise<WorkItem[]>;
+  /** Planning needs only the open item index, without a separate detail request per PR. */
+  listOpenTitles?(repo: RepoRef): Promise<Pick<WorkItem, 'kind' | 'number' | 'title'>[]>;
   getWorkItem(repo: RepoRef, number: number): Promise<WorkItem | null>;
   getChecks(repo: RepoRef, sha: string, baseRef?: string): Promise<CiCheck[]>;
   /** The end of a failed check's log, up to its last error: what tells a fixer why it failed. `url` is the check's own (`CiCheck.url`). Null when there is no log to read: not a GitHub Actions job, or the log is gone. */
@@ -104,6 +119,8 @@ export interface GitHubPort {
   getPullRequestDiff(repo: RepoRef, number: number): Promise<string>;
   /** everything said on a pull request so far, oldest first */
   getPullRequestDiscussion(repo: RepoRef, number: number): Promise<DiscussionEntry[]>;
+  /** Rejects incomplete results and mismatched refs. Concurrent reads for one repository can share a request. */
+  getPullRequestThreads?(repo: RepoRef, number: number, expectedHeadSha?: string, expectedBaseRef?: string): Promise<PullRequestThread[]>;
   /** the comments on an issue, oldest first */
   getIssueComments(repo: RepoRef, number: number): Promise<DiscussionEntry[]>;
   /** true when the account already commented on another issue or pull request of this owner that involves `login`; `except` is the pull request being answered now */
@@ -118,11 +135,11 @@ export interface GitHubPort {
   /** Takes the bot's own pull request out of draft. Does nothing when it is not a draft. */
   markReadyForReview(repo: RepoRef, number: number): Promise<void>;
   /**
-   * Marks the pull request ready and squashes it into one commit, only while its head is still `sha` (the reviewed commit).
-   * The commit is named by `title`, or as the pull request is when there is none. Rejects when
+   * Returns the merge commit SHA. The reviewed head `sha` must become a parent, preserving all original commits.
+   * Every repository uses this method, with no squash or rebase fallback. Rejects when
    * GitHub refuses: a 4xx `status` (other than 408 and 429) is a refusal that will not go away by itself (branch rules, a conflict, a moved head, missing permission).
    */
-  mergePullRequest(repo: RepoRef, number: number, sha: string, title: string | null): Promise<void>;
+  mergePullRequest(repo: RepoRef, number: number, sha: string, title: string | null, expectedBaseRef?: string): Promise<string>;
   /**
    * Deletes a branch of this repository whose pull request was merged, only while it still points at `sha` (the merged
    * commit) and no open pull request builds on it or comes from it. False when it was left alone, or is gone already.
@@ -193,16 +210,18 @@ export const ReviewOutput = z.object({
 });
 export type ReviewOutput = z.infer<typeof ReviewOutput>;
 
-/** What reading a repository's planning documents gives: the work that is still to do, cut into pieces of one pull request each. */
+/** Work still to do from the repository's plans or a reference app comparison, one pull request per feature. */
 export const PlanOutput = z.object({
-  /** paths of the documents the features were taken from; empty when the repository has none */
+  /** planning document paths, or public source URLs for a comparison */
   documents: z.array(z.string()),
+  /** Public workflow headings from a reference comparison. Older outputs and local scans have none. */
+  areas: z.array(z.string()).default([]),
   features: z.array(
     z.object({
       title: z.string(),
       /** what to build and how to tell it is done, complete enough to work from without the document */
       brief: z.string(),
-      /** path of the document it comes from */
+      /** document path or source URL from `documents` that supports this feature */
       source: z.string(),
       /** the documents' own short name of the milestone or phase the feature belongs to ("M2"); null when they have none */
       milestone: z.string().nullable(),
@@ -240,16 +259,21 @@ export interface AgentRunRequest {
   screen?: boolean;
   /** the rules let this run search the web and open public web pages */
   web?: boolean;
+  /** a read-only comparison of the checkout with a reference app, using provider search when `web` is enabled */
+  research?: boolean;
   /** the checkout's own Claude Code setup (CLAUDE.md, `.claude`, `.mcp.json`) is as its base branch has it, so the run may load it; never set for a setup the work itself changed */
   projectSetup?: boolean;
-  /** the run's build and test commands (those starting with one of `commands`) wait for one of `slots` shared by all runs */
-  builds?: { slots: number; commands: string[] };
+  /** Command hooks share the configured slots. Writers without hooks also count toward compiler parallelism. */
+  builds?: { slots: number; commands: string[]; concurrentBuilds?: number };
 }
 
 export type AgentEvent =
   | { type: 'log'; line: string }
   | { type: 'tool'; name: string; summary: string }
   | { type: 'usage'; usage: Usage };
+
+/** Retry hints parsed from untrusted error text can hold a provider for at most one hour. */
+export const MAX_RETRY_AFTER_MS = 3_600_000;
 
 export interface AgentRunResult {
   status: 'succeeded' | 'failed' | 'cancelled' | 'timeout';
@@ -339,6 +363,10 @@ export interface WorkspacePort {
   /** Commit everything in the worktree. Returns null when there is nothing to commit. */
   commitAll(path: string, message: string): Promise<{ sha: string } | null>;
   diff(path: string, baseSha: string): Promise<{ patch: string; files: ChangedFile[] }>;
+  /** Changes since the previous review, when the two revisions can be compared locally. */
+  revisionPatch?(path: string, previousSha: string, headSha: string): Promise<string | undefined>;
+  /** Read a managed task's changes since baseSha, including tracked edits. Refuse a moved head or untracked work. */
+  fixReference?(taskId: string, baseSha: string, headSha: string): Promise<string>;
   headSha(path: string): Promise<string>;
   /**
    * The files of the checkout's agent setup (CLAUDE.md, `.claude`, `.mcp.json`, at any depth) that are not as the base branch has them:
@@ -356,6 +384,10 @@ export interface WorkspacePort {
   push(path: string, input: { branch: string; remoteUrl: string; authHeader: string | null; onto?: string }): Promise<{ sha: string }>;
   /** Merges the fetched `baseRef` into the checkout without committing. `conflicts`: the files left with conflict markers. `baseSha`: the base commit that was merged. */
   mergeBase(path: string, baseRef: string): Promise<{ baseSha: string; conflicts: string[] }>;
+  /** For a failed CI revision, merge a newer base into a clean published bot branch. Null leaves the checkout untouched. */
+  refreshForCi?(path: string, input: { branch: string; headSha: string; baseRef: string; baseSha: string }): Promise<{ baseSha: string; conflicts: string[] } | null>;
+  /** Fold a proven upstream conflict into an existing bot revision. A cleanly mergeable branch stays untouched. */
+  mergeConflictingBase?(path: string, input: { branch: string; headSha: string; baseRef: string; baseSha: string }): Promise<{ baseSha: string; conflicts: string[] } | null>;
   remove(taskId: string): Promise<void>;
   /** which isolation runners are usable on this host */
   capabilities(): Promise<{ container: boolean; detail: string }>;
@@ -413,7 +445,7 @@ export type PolicyParseResult = { ok: true; policy: Policy } | { ok: false; issu
 export interface PublicationRequest {
   repo: Repo;
   policy: Policy;
-  operation: 'push_branch' | 'create_draft_pr' | 'comment' | 'merge' | 'delete_branch' | 'ask_reporter';
+  operation: 'push_branch' | 'create_draft_pr' | 'comment' | 'preflight_comment' | 'merge' | 'delete_branch' | 'ask_reporter';
   branch: string | null;
   base: string | null;
   /** true when GitHub reports the target branch as protected */

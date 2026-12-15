@@ -69,11 +69,19 @@ export function isBuild(command: string, phrases: readonly string[]): boolean {
   const key = phrases.join('\n');
   if (compiled.key !== key) {
     const names = phrases.map((phrase) => phrase.trim()).filter(Boolean).map((phrase) => literal(phrase).replace(/\s+/g, '\\s+'));
-    const wrapper = String.raw`(?:(?:timeout(?:\s+(?:-\S+|\d[\w.]*))+|time|env|nice|nohup)\s+)*`;
-    const assignments = String.raw`(?:\w+=(?:"[^"]*"|'[^']*'|\S*)\s+)*`;
-    compiled = { key, test: names.length ? new RegExp(String.raw`(?:^|[;&|(\n])\s*${wrapper}${assignments}(?:\.[\\/])?(?:${names.join('|')})(?![\w-])`) : null };
+    const wrapper = String.raw`(?:timeout(?:\s+(?:-\S+|\d[\w.]*))+|time|env|nice|nohup|setsid|do|then|\w+=(?:"[^"]*"|'[^']*'|[^\s"']*))\s+`;
+    const shell = String.raw`(?:ba|da|z)?sh\s+-[a-zA-Z]*c\s+['"]?`;
+    const prefix = `(?:${wrapper}|${shell})*`;
+    compiled = { key, test: names.length ? new RegExp(String.raw`(?:^|[;&|(\n])\s*${prefix}(?:\.[\\/])?(?:${names.join('|')})(?![\w-])`) : null };
   }
   return compiled.test?.test(command) ?? false;
+}
+
+/** A detached shell releases its build slot before the compiler and its children finish. */
+export function detachedBuild(command: string): boolean {
+  // A quoted sh -c argument is an executable script. Keep its operators visible.
+  const shell = command.replace(/\b(?:ba|da|z)?sh\s+-[a-zA-Z]*c\s+(['"])(.*?)\1/gs, '($2)').replace(/"(?:\\.|[^"\\])*"|'[^']*'|\\./g, '');
+  return /(?:^|[;&|(\s])(?:nohup|setsid|disown)\b|(?<![&<>|])&(?![&>])/.test(shell);
 }
 
 /** What makes the agents' Rust builds go through the compiler cache; empty without one. */
@@ -84,7 +92,7 @@ let cache: Record<string, string> = {};
  * compile, which each would otherwise build from scratch. Its server is started here, so it belongs to no run and
  * ending a run's processes never ends it. Returns where the cache program is, or null without one.
  */
-export function startCompilerCache(): string | null {
+export function startCompilerCache(dataDir?: string): string | null {
   const program = (process.env.PATH ?? '')
     .split(delimiter)
     .flatMap((dir) => ['sccache.exe', 'sccache'].map((name) => join(dir, name)))
@@ -96,8 +104,11 @@ export function startCompilerCache(): string | null {
     SCCACHE_IDLE_TIMEOUT: '0',
     // a compile the cache cannot serve runs without it instead of failing
     SCCACHE_IGNORE_SERVER_IO_ERROR: '1',
-    // where the cache is and how large it may get stay the person's to set
-    ...Object.fromEntries(['SCCACHE_DIR', 'SCCACHE_CACHE_SIZE'].flatMap((key) => (process.env[key] ? [[key, process.env[key]]] : []))),
+    // Keep agent builds off the default workstation daemon. Different daemons must
+    // also have different cache directories. Keep explicit local settings intact.
+    ...(dataDir && !process.env.SCCACHE_DIR && !process.env.SCCACHE_SERVER_PORT
+      ? { SCCACHE_SERVER_PORT: '43326', SCCACHE_DIR: join(dataDir, 'compiler-cache') } : {}),
+    ...Object.fromEntries(['SCCACHE_DIR', 'SCCACHE_CACHE_SIZE', 'SCCACHE_SERVER_PORT'].flatMap((key) => (process.env[key] ? [[key, process.env[key]]] : []))),
   };
   try {
     // a server that already runs answers "address in use", which is fine
@@ -113,5 +124,8 @@ export function startCompilerCache(): string | null {
  * the same time fit the computer together, and Rust builds use the compiler cache. A tool that does not know a variable
  * ignores it.
  */
-export const buildEnv = (builds: AgentRunRequest['builds']): Record<string, string> =>
-  builds ? { ...cache, CARGO_BUILD_JOBS: String(Math.max(1, Math.floor(availableParallelism() / Math.max(1, builds.slots)))) } : {};
+export function buildEnv(builds: AgentRunRequest['builds']): Record<string, string> {
+  if (!builds) return {};
+  const concurrent = Math.max(1, builds.slots, builds.concurrentBuilds ?? 0);
+  return { ...cache, CARGO_BUILD_JOBS: String(Math.max(1, Math.floor(availableParallelism() / concurrent))) };
+}

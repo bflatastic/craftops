@@ -1,26 +1,34 @@
-import { isTerminal, KIND_LABELS, KIND_SOURCE, ownWork, taskRef, type Check, type Finding, type Run, type Task, type TaskDetail as TaskDetailData } from '@craftops/contracts';
-import { ArrowDownToLine, ChevronDown, ChevronRight, ExternalLink as ExternalIcon, CircleCheck, CircleDashed, CircleHelp, CircleMinus, CircleX, Maximize2, MessageSquareWarning, Minimize2, TriangleAlert, X } from 'lucide-react';
+import { isTerminal, KIND_LABELS, KIND_SOURCE, ownWork, relatedTasks, taskRef, type Check, type Finding, type Run, type Task, type TaskDetail as TaskDetailData } from '@craftops/contracts';
+import { ArrowDownToLine, ArrowLeft, ChevronDown, ChevronRight, ExternalLink as ExternalIcon, CircleCheck, CircleDashed, CircleHelp, CircleMinus, CircleX, GitBranch, Maximize2, MessageSquareWarning, Minimize2, TriangleAlert, Workflow, X } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'wouter';
-import { taskPath } from '../app/router';
+import { NEW_TASK_ID, relatedTaskPath, taskBackPath, taskOrigin, taskPath, useHashSearch, workspacePath } from '../app/router';
+import { RunStatus, runDuration, runModel, runRole } from '../app/RunStatus';
 import { useSession } from '../app/session';
-import { useQuery, useRepoNames, useTask } from '../app/store';
+import { useConnection, useQuery, useRepoMap, useRepoNames, useTask, useTasks } from '../app/store';
 import { TaskLabel } from '../app/TaskLabel';
 import { parseDiff, type DiffRow } from '../lib/diff';
-import { formatDuration, shortSha } from '../lib/format';
-import { groupOf, stateLabel } from '../lib/tasks';
-import { Badge, Button, cn, DataState, DefList, EmptyState, ErrorState, ExternalLink, IconButton, Money, Mono, openLink, RelativeTime, Rows, SkeletonRows, StatusBadge, Switch, TabPanel, Tabs, Tokens, VirtualList, type TabDef, type VirtualListHandle } from '../ui';
+import { formatDateTime, formatDuration, shortSha } from '../lib/format';
+import { groupOf, isCurrentReview, stateLabel } from '../lib/tasks';
+import { Badge, Button, cn, DataState, DefList, EmptyState, ErrorState, ExternalLink, IconButton, Money, Mono, openLink, RelativeTime, Rows, SkeletonRows, StatusBadge, Switch, TabPanel, Tabs, Tokens, VirtualList, type QueryLike, type TabDef, type VirtualListHandle } from '../ui';
 import { ActionOutcomeLine, TaskActionButtons, useTaskActions } from './taskActions';
-import { TaskChat } from './TaskChat';
+import { KeptSteps, TaskChat } from './TaskChat';
 
 type TabId = 'chat' | 'summary' | 'timeline' | 'logs' | 'changes' | 'checks' | 'review';
 const LOG_CAP = 2000;
 
-const TaskLink = ({ id }: { id: string }) => (
-  <Link href={taskPath(id)} className="inline-flex min-w-0 max-w-full rounded-sm text-accent-text hover:underline">
-    <TaskLabel taskId={id} />
-  </Link>
-);
+function TaskLinks({ ids, from }: { ids: readonly string[]; from: string }) {
+  const search = useHashSearch();
+  return (
+    <span className="flex flex-col items-start gap-1">
+      {ids.map((id) => (
+        <Link key={id} href={relatedTaskPath(id, from, search)} className="inline-flex min-w-0 max-w-full rounded-sm text-accent-text hover:underline">
+          <TaskLabel taskId={id} />
+        </Link>
+      ))}
+    </span>
+  );
+}
 
 const Stale = ({ children = 'STALE' }: { children?: ReactNode }) => (
   <Badge tone="warning">
@@ -44,25 +52,15 @@ const Heading = ({ children }: { children: ReactNode }) => <h3 className="pt-4 p
 
 /* ───────────── Summary ───────────── */
 
-const RUN_STATUS = {
-  running: { label: 'Running', icon: CircleDashed, tone: 'text-accent-text' },
-  succeeded: { label: 'Succeeded', icon: CircleCheck, tone: 'text-success' },
-  failed: { label: 'Failed', icon: CircleX, tone: 'text-danger' },
-  cancelled: { label: 'Cancelled', icon: CircleMinus, tone: 'text-muted' },
-  timeout: { label: 'Timed out', icon: CircleX, tone: 'text-danger' },
-} as const;
-
 function RunRow({ run }: { run: Run }) {
-  const status = RUN_STATUS[run.status];
   return (
     <li className="flex flex-col gap-0.5 py-1.5">
       <div className="flex items-center gap-2">
-        <status.icon size={14} aria-hidden className={cn('shrink-0', status.tone)} />
-        <span className="shrink-0">{status.label}</span>
+        <RunStatus run={run} />
         <span className="min-w-0 flex-1 truncate text-muted">
-          {run.role} · {run.model ?? run.provider}
+          {runRole(run)} · {runModel(run)}
         </span>
-        <span className="shrink-0 text-muted">{formatDuration(Date.parse(run.endedAt ?? run.heartbeatAt) - Date.parse(run.startedAt))}</span>
+        <span className="shrink-0 text-muted">{runDuration(run)}</span>
         <span className="shrink-0">
           <Money value={run.usage.costUsd} estimated={run.usage.estimated} />
         </span>
@@ -78,6 +76,12 @@ function RunRow({ run }: { run: Run }) {
 }
 
 function Summary({ task, detail }: { task: Task; detail: TaskDetailData }) {
+  const tasks = useTasks();
+  const search = useHashSearch();
+  const enabled = useRepoMap().get(task.repoId)?.enabled;
+  const comparison = task.kind === 'roadmap' && !!task.brief;
+  const related = relatedTasks(task, detail);
+  const dependents = useMemo(() => tasks.filter((t) => t.dependsOn.includes(task.id)).map((t) => t.id), [tasks, task.id]);
   // the revision limit lives in the policy, not in the task
   const policy = useQuery((api) => api.policy(task.repoId), [task.repoId]);
   const maxRevisions = (policy.data?.effective as { review?: { maxRevisions?: number } } | undefined)?.review?.maxRevisions;
@@ -85,19 +89,35 @@ function Summary({ task, detail }: { task: Task; detail: TaskDetailData }) {
     <div className="overflow-y-auto px-4 py-4">
       {task.brief && (
         <>
-          <Heading>What to build</Heading>
+          <Heading>{comparison ? 'Reference app' : 'What to build'}</Heading>
           <p className="whitespace-pre-wrap break-words">{task.brief}</p>
         </>
       )}
-      <Heading>Plan</Heading>
-      {task.plan ? <p className="whitespace-pre-wrap break-words">{task.plan}</p> : <p className="text-muted">No plan yet — it is written when an agent starts planning.</p>}
+      {related?.title === 'Proposed features' && (
+        <>
+          <Heading>{related.title}</Heading>
+          <TaskLinks ids={related.ids} from={task.id} />
+        </>
+      )}
+      {(task.plan || !isTerminal(task.state)) && (
+        <>
+          <Heading>{comparison ? 'Comparison report' : 'Plan'}</Heading>
+          {task.plan ? <p className="select-text whitespace-pre-wrap break-words">{task.plan}</p> : <p className="text-muted">{comparison ? 'The report will appear here when research finishes.' : 'No plan yet — it is written when an agent starts planning.'}</p>}
+        </>
+      )}
+      {comparison && enabled && task.state === 'closed' && task.plan && tasks.some((t) => t.id === task.id) && (
+        <Link href={taskPath(NEW_TASK_ID, `${search ? search + '&' : ''}report=${encodeURIComponent(task.id)}`)} className="mt-3 inline-flex h-7 items-center rounded-md bg-accent-subtle px-2.5 font-medium text-accent-text hover:bg-active">
+          Draft roadmap update
+        </Link>
+      )}
 
       <Heading>Scope and dependencies</Heading>
       <DefList
         items={[
           ['Scope paths', task.scope.length ? <span className="flex flex-col">{task.scope.map((p) => <Mono key={p}>{p === '*' ? '* (whole repository)' : p}</Mono>)}</span> : <span className="text-muted">Not scoped yet</span>],
-          ['Depends on', task.dependsOn.length ? <span className="flex flex-col items-start">{task.dependsOn.map((id) => <TaskLink key={id} id={id} />)}</span> : <span className="text-muted">Nothing</span>],
-          ['Blocked by', detail.blockedByTaskIds.length ? <span className="flex flex-col items-start">{detail.blockedByTaskIds.map((id) => <TaskLink key={id} id={id} />)}</span> : <span className="text-muted">No task is holding this scope</span>],
+          ['Depends on', task.dependsOn.length ? <TaskLinks ids={task.dependsOn} from={task.id} /> : <span className="text-muted">Nothing</span>],
+          ['Blocked by', detail.task.version !== task.version ? <span className="text-muted">Checking blockers…</span> : related?.title === 'Blocked by' ? <TaskLinks ids={related.ids} from={task.id} /> : <span className="text-muted">No active task blocker</span>],
+          ...(dependents.length ? [['Required by', <TaskLinks key="dependents" ids={dependents} from={task.id} />] as [string, ReactNode]] : []),
         ]}
       />
 
@@ -139,7 +159,7 @@ function Summary({ task, detail }: { task: Task; detail: TaskDetailData }) {
       />
 
       <Heading>Runs</Heading>
-      {detail.runs.length ? <Rows label="Runs">{detail.runs.map((r) => <RunRow key={r.id} run={r} />)}</Rows> : <p className="text-muted">No agent has run for this task yet.</p>}
+      {detail.runs.length ? <Rows label="Runs">{detail.runs.map((r) => <RunRow key={r.id} run={r} />)}</Rows> : <p className="text-muted">No runs recorded for this task.</p>}
     </div>
   );
 }
@@ -183,8 +203,9 @@ const LogLine = memo(function LogLine({ text }: { text: string }) {
   return <div className="h-5 whitespace-pre px-4 font-mono text-sm leading-5">{text}</div>;
 });
 
-function Logs({ taskId, initial }: { taskId: string; initial: readonly string[] }) {
+function Logs({ taskId, runningId, initial }: { taskId: string; runningId?: string; initial: readonly string[] }) {
   const { realtime } = useSession().client;
+  const live = useConnection() === 'live';
   // `longest` only grows: a trimmed long line leaves the width as it was, which is cheaper than measuring every line per append
   const [{ lines, longest: columns }, setLog] = useState(() => {
     const first = initial.slice(-LOG_CAP);
@@ -196,6 +217,7 @@ function Logs({ taskId, initial }: { taskId: string; initial: readonly string[] 
 
   // live lines are buffered and appended once per frame, so a burst is one render
   useEffect(() => {
+    if (!runningId) return;
     let buffer: string[] = [];
     let frame = 0;
     let unannounced = 0;
@@ -206,8 +228,15 @@ function Logs({ taskId, initial }: { taskId: string; initial: readonly string[] 
       setLog((prev) => ({ lines: [...prev.lines, ...batch].slice(-LOG_CAP), longest: longest(batch, prev.longest) }));
     };
     const unsubscribe = realtime.subscribeLogs(taskId, (incoming, replay) => {
-      // what the run logged before this tab opened came with the task (`initial`)
-      if (replay) return;
+      if (realtime.runLog(taskId)?.runId !== runningId) return;
+      // A replay replaces the tail, including lines missed during a disconnect.
+      if (replay) {
+        buffer = [];
+        unannounced = 0;
+        const lines = incoming.slice(-LOG_CAP);
+        setLog({ lines, longest: longest(lines, 0) });
+        return;
+      }
       buffer.push(...incoming);
       unannounced += incoming.length;
       frame ||= requestAnimationFrame(flush);
@@ -221,7 +250,7 @@ function Logs({ taskId, initial }: { taskId: string; initial: readonly string[] 
       cancelAnimationFrame(frame);
       clearInterval(announce);
     };
-  }, [realtime, taskId]);
+  }, [realtime, taskId, runningId]);
 
   useEffect(() => {
     if (follow) list.current?.scrollToEnd();
@@ -233,7 +262,7 @@ function Logs({ taskId, initial }: { taskId: string; initial: readonly string[] 
       <div className="flex h-9 shrink-0 items-center gap-3 border-b border-line px-4">
         <Switch label="Follow tail" checked={follow} onChange={setFollow} />
         <span className="min-w-0 flex-1 truncate text-right text-sm text-muted">
-          {lines.length >= LOG_CAP ? `Showing the last ${LOG_CAP} lines` : `${lines.length} lines`} · live, sanitized by the server
+          {lines.length >= LOG_CAP ? `Showing the last ${LOG_CAP} lines` : `${lines.length} lines`} · {runningId && live ? 'live' : 'last saved'}, sanitized by the server
         </span>
         <IconButton label="Jump to latest" onClick={() => setFollow(true)}>
           <ArrowDownToLine size={15} aria-hidden />
@@ -288,13 +317,14 @@ const DiffLine = memo(function DiffLine({ row }: { row: DiffRow }) {
   );
 });
 
-function Changes({ detail }: { detail: TaskDetailData }) {
+export function Changes({ detail }: { detail: TaskDetailData }) {
   // parsed only when this tab is mounted
   const parsed = useMemo(() => (detail.diff ? parseDiff(detail.diff) : null), [detail.diff]);
   const items = useMemo(() => parsed?.rows.map((row, i) => ({ row, key: String(i) })) ?? [], [parsed]);
   const width = useMemo(() => `${Math.min(400, items.reduce((max, { row }) => Math.max(max, 'text' in row ? row.text.length : row.path.length), 0)) + 14}ch`, [items]);
   const list = useRef<VirtualListHandle>(null);
-  if (!detail.changedFiles.length && !parsed) return <EmptyState title="No changes yet. The diff appears once an agent has committed work." />;
+  const finished = isTerminal(detail.task.state);
+  if (!detail.changedFiles.length && !parsed) return <EmptyState title={finished ? 'No diff was saved for this task.' : 'No changes yet. The diff appears once an agent has committed work.'} />;
   return (
     <div className="flex h-full min-h-0 flex-col">
       <ul aria-label="Changed files" className="max-h-36 shrink-0 overflow-y-auto border-b border-line py-1">
@@ -317,7 +347,7 @@ function Changes({ detail }: { detail: TaskDetailData }) {
       {items.length ? (
         <VirtualList items={items} getKey={(r) => r.key} rowHeight={20} label="Unified diff" handleRef={list} contentWidth={width} renderRow={(r) => <DiffLine row={r.row} />} />
       ) : (
-        <EmptyState title="The file list is known but the patch is not available yet." />
+        <EmptyState title={finished ? 'Only the file list was saved.' : 'The file list is known but the patch is not available yet.'} />
       )}
     </div>
   );
@@ -335,14 +365,15 @@ const CHECK_STATUS = {
 function CheckRow({ check, head }: { check: Check; head: string | null }) {
   const [open, setOpen] = useState(false);
   const status = CHECK_STATUS[check.status];
+  const current = !!head && check.sha === head;
   return (
     <li>
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="focus-inset flex min-h-8 w-full items-center gap-2 px-4 py-1 text-left hover:bg-raised">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="focus-inset flex min-h-8 w-full items-center gap-2 px-4 py-1 text-left hover:bg-raised @max-[400px]:flex-wrap @max-[400px]:gap-y-0.5 @max-[400px]:py-2">
         {open ? <ChevronDown size={14} aria-hidden className="shrink-0 text-faint" /> : <ChevronRight size={14} aria-hidden className="shrink-0 text-faint" />}
-        <status.icon size={14} aria-hidden className={cn('shrink-0', status.tone)} />
+        <status.icon size={14} aria-hidden className={cn('shrink-0', current ? status.tone : 'text-muted')} />
         <span className="w-14 shrink-0">{status.label}</span>
-        <span className="min-w-0 flex-1 truncate font-medium">{check.name}</span>
-        <Badge>{check.source === 'ci' ? 'CI' : 'Local'}</Badge>
+        <span className="min-w-0 flex-1 truncate font-medium @max-[400px]:order-last @max-[400px]:flex-[1_0_100%] @max-[400px]:pl-[22px]" title={check.name}>{check.name}</span>
+        {current ? <Badge>{check.source === 'ci' ? 'CI' : 'Local'}</Badge> : <Stale>{head ? 'Older' : 'Unverified'}</Stale>}
         <span className="w-16 shrink-0 text-sm text-muted">{check.required ? 'Required' : 'Optional'}</span>
         <span className="w-14 shrink-0 text-right text-muted">{check.durationMs === null ? '—' : formatDuration(check.durationMs)}</span>
       </button>
@@ -363,8 +394,12 @@ function CheckRow({ check, head }: { check: Check; head: string | null }) {
   );
 }
 
-function Checks({ task, detail }: { task: Task; detail: TaskDetailData }) {
-  if (!detail.checks.length) return <EmptyState title="No validation evidence yet. Checks run before any review tokens are spent." />;
+export function Checks({ task, detail }: { task: Task; detail: TaskDetailData }) {
+  const sorted = useMemo(() => {
+    const rank = (check: Check) => check.sha !== task.headSha ? 10 : ({ failed: 0, pending: 2, skipped: 4, passed: 6 }[check.status] + Number(!check.required));
+    return [...detail.checks].sort((a, b) => rank(a) - rank(b));
+  }, [detail.checks, task.headSha]);
+  if (!detail.checks.length) return <EmptyState title={isTerminal(task.state) ? 'No checks were recorded for this task.' : 'No validation evidence yet. Checks run before any review tokens are spent.'} />;
   const stale = detail.checks.some((c) => task.headSha && c.sha !== task.headSha);
   return (
     <div className="overflow-y-auto">
@@ -374,8 +409,8 @@ function Checks({ task, detail }: { task: Task; detail: TaskDetailData }) {
           Some evidence is for an older commit than the head ({shortSha(task.headSha)}) and does not count.
         </p>
       )}
-      <ul aria-label="Checks" className="divide-y divide-line border-b border-line">
-        {detail.checks.map((c) => (
+      <ul aria-label="Checks" className="@container divide-y divide-line border-b border-line">
+        {sorted.map((c) => (
           <CheckRow key={c.id} check={c} head={task.headSha} />
         ))}
       </ul>
@@ -412,21 +447,23 @@ function FindingItem({ finding }: { finding: Finding }) {
   );
 }
 
-function Review({ task, detail }: { task: Task; detail: TaskDetailData }) {
+export function Review({ task, detail }: { task: Task; detail: TaskDetailData }) {
   const verdict = task.reviewVerdict ? VERDICT[task.reviewVerdict] : null;
+  const current = isCurrentReview(task) && !detail.reviewStale;
   const blocking = detail.findings.filter((f) => f.severity === 'blocking');
   const optional = detail.findings.filter((f) => f.severity !== 'blocking');
-  if (!verdict && !detail.findings.length) return <EmptyState title="Not reviewed yet. An independent agent reviews the diff after validation passes." />;
+  if (!verdict && !detail.findings.length) return <EmptyState title={isTerminal(task.state) ? 'No review was recorded for this task.' : 'Not reviewed yet. An independent agent reviews the diff after validation passes.'} />;
   return (
     <div className="overflow-y-auto pb-4">
       <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
         {verdict ? (
           <>
-            <verdict.icon size={16} aria-hidden className={verdict.tone} />
-            <span className="font-semibold">{verdict.label}</span>
+            {current ? <verdict.icon size={16} aria-hidden className={verdict.tone} /> : <TriangleAlert size={16} aria-hidden className="text-warning" />}
+            <span className="font-semibold">{current ? verdict.label : `Previous review · ${verdict.label}`}</span>
+            {!current && <span className="text-warning">No matching review for the current head</span>}
           </>
         ) : (
-          <span className="text-muted">No verdict yet</span>
+          <span className="text-muted">No verdict recorded</span>
         )}
         {task.reviewedSha && (
           <>
@@ -454,10 +491,50 @@ function Review({ task, detail }: { task: Task; detail: TaskDetailData }) {
 
 /* ───────────── pane ───────────── */
 
-export function TaskDetail({ id, expanded, onToggleExpand, onClose }: { id: string; expanded: boolean; onToggleExpand: () => void; onClose: () => void }) {
+function RunInspection({ run, kept, onClose }: { run: Run; kept: boolean; onClose: () => void }) {
+  return (
+    <div className="flex h-full flex-col gap-3 overflow-auto p-4">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="font-semibold">{runRole(run)} · {formatDateTime(run.startedAt)}</h3>
+        <Button onClick={onClose}>Latest log</Button>
+      </div>
+      <Rows label="Selected run"><RunRow run={run} /></Rows>
+      {run.sha && <Mono>{run.sha}</Mono>}
+      {kept ? <KeptSteps key={run.id} run={run} fullOutput /> : <p className="text-muted">No saved output for this run.</p>}
+    </div>
+  );
+}
+
+/** The live and saved output panes share the same handoff rules in Tasks and the workspace. */
+export function RunOutput({ detail, loading, runId, runningId, onLatest }: { detail: TaskDetailData; loading: boolean; runId?: string | null; runningId?: string; onLatest: () => void }) {
+  const selected = runId ? detail.runs.find((run) => run.id === runId) : undefined;
+  if (selected && selected.status !== 'running') return <RunInspection run={selected} kept={detail.runLogs.includes(selected.id)} onClose={onLatest} />;
+  if (runId && runId !== runningId) {
+    return loading ? <SkeletonRows rows={5} /> : <EmptyState title="This run is no longer available." action={<Button onClick={onLatest}>Latest log</Button>} />;
+  }
+  // Never mount the next agent's log with the previous REST response during a handoff.
+  const currentTail = detail.runs.find((run) => run.status === 'running')?.id === runningId;
+  if (!currentTail && loading) return <SkeletonRows rows={5} />;
+  return <Logs key={runningId ?? 'latest'} taskId={detail.task.id} runningId={runningId} initial={currentTail ? detail.logTail : []} />;
+}
+
+interface DetailProps {
+  id: string;
+  query: QueryLike<TaskDetailData>;
+  expanded: boolean;
+  onToggleExpand: () => void;
+  onClose: () => void;
+  runId: string | null;
+  runningId: string | undefined;
+  onClearRun: () => void;
+}
+
+export function TaskDetail({ id, query, expanded, onToggleExpand, onClose, runId, runningId, onClearRun }: DetailProps) {
   const live = useTask(id);
-  // refetch whenever the task changes on the server, so evidence, timeline and diff stay current
-  const query = useQuery((api) => api.task(id), [id, live?.version]);
+  const search = useHashSearch();
+  const params = new URLSearchParams(search);
+  const from = params.getAll('via').at(-1);
+  const origin = taskOrigin(params);
   const repoNames = useRepoNames();
   const actions = useTaskActions((ids) => ids.includes(id) && onClose());
   // until a tab is picked, a task CraftOps still works on itself opens on its chat
@@ -499,10 +576,20 @@ export function TaskDetail({ id, expanded, onToggleExpand, onClose }: { id: stri
   }
 
   const needsAttention = groupOf(task.state) === 'attention';
-  const tab = picked ?? (ownWork(task) && !isTerminal(task.state) ? 'chat' : 'summary');
+  const related = relatedTasks(task, detail);
+  const tab = runId ? 'logs' : picked ?? (ownWork(task) && !isTerminal(task.state) ? 'chat' : 'summary');
+  const changeTab = (next: TabId) => {
+    if (runId) onClearRun();
+    setTab(next);
+  };
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex shrink-0 flex-col gap-2 border-b border-line px-4 pt-2.5 pb-3">
+      <header className="flex max-h-[48%] shrink-0 flex-col gap-2 overflow-y-auto border-b border-line px-4 pt-2.5 pb-3">
+        {(from || origin) && (
+          <Link href={taskBackPath(search)} className="inline-flex min-w-0 shrink-0 items-center gap-1.5 self-start rounded-sm text-accent-text hover:underline">
+            <ArrowLeft size={14} aria-hidden /> Back to {from ? <TaskLabel taskId={from} /> : origin?.label}
+          </Link>
+        )}
         <div className="flex items-start gap-2">
           <h2 className="min-w-0 flex-1 break-words text-md font-semibold">
             <span className="font-normal text-muted">{taskRef(task)}</span> {task.title}
@@ -513,16 +600,26 @@ export function TaskDetail({ id, expanded, onToggleExpand, onClose }: { id: stri
           <StatusBadge state={task.state} className="text-fg" />
           <span>{repoNames.get(task.repoId) ?? task.repoId}</span>
           <span>{KIND_LABELS[task.kind]}</span>
+          {(from || !params.has('workspace')) && (
+            <Link href={workspacePath({ task: id, run: runId })} className="inline-flex items-center gap-1 rounded-sm text-accent-text hover:underline">
+              <Workflow size={14} aria-hidden /> Show in workspace
+            </Link>
+          )}
           <ExternalLink url={task.url}>{KIND_SOURCE[task.kind]} on GitHub</ExternalLink>
           {task.closesIssue !== null && repoNames.has(task.repoId) && <ExternalLink url={`https://github.com/${repoNames.get(task.repoId)}/issues/${task.closesIssue}`}>Closes issue #{task.closesIssue}</ExternalLink>}
           {task.prUrl && task.prUrl !== task.url && <ExternalLink url={task.prUrl}>Pull request #{task.prNumber}</ExternalLink>}
         </div>
         {task.stateReason && <p className={cn('break-words', needsAttention ? 'text-warning' : 'text-muted')}>{task.stateReason}</p>}
+        {related?.title === 'Blocked by' && related.ids.map((blocker) => (
+          <Link key={blocker} href={relatedTaskPath(blocker, id, search)} className="inline-flex min-w-0 shrink-0 items-center gap-1.5 self-start rounded-sm text-accent-text hover:underline">
+            <GitBranch size={14} aria-hidden /> <span className="shrink-0 font-medium">Show blocker</span> <TaskLabel taskId={blocker} />
+          </Link>
+        ))}
         {task.state === 'ready_for_merge' && task.prUrl && (
           <div>
             {/* merging happens on GitHub: by the human, or by the server when the rules turn it on */}
             <Button variant="primary" icon={<ExternalIcon size={14} aria-hidden />} onClick={() => openLink(task.prUrl!)}>
-              Open on GitHub to merge
+              {isCurrentReview(task) && task.reviewVerdict === 'approve' && task.validatedSha === task.headSha ? 'Open on GitHub to merge' : 'Review on GitHub'}
             </Button>
           </div>
         )}
@@ -532,7 +629,7 @@ export function TaskDetail({ id, expanded, onToggleExpand, onClose }: { id: stri
         <ActionOutcomeLine outcome={actions.outcome} />
         {actions.dialog}
       </header>
-      <Tabs tabs={tabs} value={tab} onChange={setTab} className="flex-1">
+      <Tabs tabs={tabs} value={tab} onChange={changeTab} className="flex-1">
         <DataState query={query} rows={8}>
           {(data) => (
             <>
@@ -546,7 +643,7 @@ export function TaskDetail({ id, expanded, onToggleExpand, onClose }: { id: stri
                 <Timeline detail={data} />
               </TabPanel>
               <TabPanel value="logs">
-                <Logs taskId={task.id} initial={data.logTail} />
+                <RunOutput detail={data} loading={query.loading} runId={runId} runningId={runningId} onLatest={() => changeTab('logs')} />
               </TabPanel>
               <TabPanel value="changes">
                 <Changes detail={data} />

@@ -128,11 +128,12 @@ without the runtime needs network access during installation.
 
 ## Icons
 
-`src-tauri/app-icon.svg` is a placeholder mark. After changing it, regenerate the icon set and delete the
-mobile/Store variants the command also writes (`icons/android`, `icons/ios`, `Square*`, `StoreLogo.png`, `64x64.png`):
+The title bar, pairing screen and favicon use `apps/desktop/src-tauri/app-icon.svg` directly.
+Keep its `tile` and `signal` layers separate. After editing it, regenerate the native desktop,
+tray, launcher, splash and notification assets from the repository root.
 
 ```sh
-pnpm --filter @craftops/desktop tauri icon src-tauri/app-icon.svg
+pnpm --filter @craftops/desktop icons
 ```
 
 ## Code signing

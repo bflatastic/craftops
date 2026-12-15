@@ -39,6 +39,7 @@ describe('normalizeWebhook', () => {
     ['pull_request', { action: 'synchronize', number: 7, pull_request, repository }, { kind: 'pull_request', action: 'synchronize', number: 7, headSha: SHA }],
     ['pull_request_review', { action: 'submitted', pull_request, repository }, { kind: 'pull_request', action: 'submitted', number: 7, headSha: SHA }],
     ['pull_request_review_comment', { action: 'created', pull_request, repository }, { kind: 'pull_request', action: 'created', number: 7, headSha: SHA }],
+    ['pull_request_review_thread', { action: 'resolved', pull_request, repository }, { kind: 'pull_request', action: 'resolved', number: 7, headSha: SHA }],
     ['check_suite', { action: 'completed', check_suite: { head_sha: SHA, pull_requests: [{ number: 7 }] }, repository }, { kind: 'check', action: 'completed', number: 7, headSha: SHA }],
     ['check_run', { action: 'completed', check_run: { head_sha: SHA, pull_requests: [] }, repository }, { kind: 'check', action: 'completed', number: null, headSha: SHA }],
     ['status', { sha: SHA, state: 'success', repository }, { kind: 'check', action: '', number: null, headSha: SHA }],

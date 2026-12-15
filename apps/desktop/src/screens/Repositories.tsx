@@ -1,12 +1,14 @@
-import { PRIORITY_LABELS, REPO_LIMITS, REPO_MODE_LABELS, WORK_LABELS, automaticNote, enableNote, grantsMore, repoGrants, type Repo, type RepoPatch } from '@craftops/contracts';
-import { CircleAlert, CircleCheck, CircleHelp, CircleX, RefreshCw } from 'lucide-react';
+import { PRIORITY_LABELS, REPO_LIMITS, REPO_MODE_LABELS, WORK_LABELS, ParitySettings, automaticNote, canStartParity, enableNote, grantsMore, parityDraft, repoGrants, verifyParity, type Policy, type Repo, type RepoPatch } from '@craftops/contracts';
+import { CircleAlert, CircleCheck, CircleHelp, CircleX, Globe, RefreshCw } from 'lucide-react';
 import { createContext, memo, use, useDeferredValue, useMemo, useState } from 'react';
 import { Link } from 'wouter';
+import { COMPARE_PATH, TREE_PATH } from '../app/router';
 import { SnapshotGate } from '../app/Shell';
 import { useSession } from '../app/session';
-import { useAction, useGate, useRepos, useTasks } from '../app/store';
+import { useAction, useGate, useQuery, useRealtime, useRepos, useTasks } from '../app/store';
 import { wordMatcher } from '../lib/fuzzy';
-import { ActionError, Badge, Button, cn, ConfirmDialog, EmptyState, RelativeTime, SearchInput, Select, Switch, toast, VirtualTable, type Column, type SelectOption } from '../ui';
+import { hasHealthIssue } from '../lib/repositories';
+import { ActionError, Badge, Button, cn, ConfirmDialog, EmptyState, RelativeTime, SearchInput, Select, Switch, TextField, toast, VirtualTable, type Column, type SelectOption } from '../ui';
 
 const MODE_OPTIONS: ReadonlyArray<SelectOption<Repo['mode']>> = (['read_only', 'draft_pr'] as const).map((value) => ({ value, label: REPO_MODE_LABELS[value] }));
 const WORK_OPTIONS: ReadonlyArray<SelectOption<keyof typeof WORK_LABELS>> = (['pick', 'automatic'] as const).map((value) => ({ value, label: WORK_LABELS[value] }));
@@ -40,6 +42,49 @@ function Permission({ name, mode, note }: { name: string; mode: Repo['mode']; no
 /** What setting a repository to work by itself starts. Reads the tasks only while the question is open. */
 function AutomaticNote({ repo }: { repo: Repo }) {
   return <p>{automaticNote(repo, useTasks())}</p>;
+}
+
+/** A draft stays local to this one confirmation, even if the table updates behind it. */
+function EnableRepository({ repo, onClose }: { repo: Repo; onClose: () => void }) {
+  const { api } = useSession().client;
+  const live = useRealtime((s) => s.snapshot?.server.mode === 'live');
+  const [product, setProduct] = useState('');
+  const policy = useQuery((client) => client.policy(repo.id), [repo.id], live ? repo.id : null);
+  const webOff = (policy.data?.effective as Policy | undefined)?.web?.access === false;
+  const unavailable = !live ? 'Connect a live server to compare apps.' : webOff ? 'Web access is off for this repository. You can change it in Rules.' : null;
+  const target = Number(parityDraft(repo).target);
+  const requested = !repo.parity && !unavailable && !!product.trim();
+  const note = !repo.autoStart && !unavailable && (requested || repo.parity) ? 'You choose which issues, pull requests and features to start.' : enableNote(repo);
+  return (
+    <ConfirmDialog
+      open
+      onOpenChange={(open) => !open && onClose()}
+      title={`Enable ${repoName(repo)}?`}
+      confirmLabel="Enable repository"
+      description={
+        <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto">
+          <Permission name={repoName(repo)} mode={repo.mode} note={note} />
+          <div className="border-t border-line pt-3">
+            {repo.parity ? (
+              <p>{unavailable ?? `Saved reference discovery will resume. ${repo.parity.autoStart && canStartParity({ ...repo, enabled: true }) ? 'New proposals start automatically.' : 'You choose which proposals to start.'}`}</p>
+            ) : (
+              <TextField label="Reference app (optional)" value={product} onChange={setProduct} disabled={!!unavailable}
+                maxLength={100} autoComplete="off" placeholder="Public product name"
+                description={unavailable ?? `Enter a name to start ongoing web research using your budget. CraftOps keeps up to ${target} feature gaps ready for review. You choose what to build.`} />
+            )}
+          </div>
+        </div>
+      }
+      onConfirm={async () => {
+        const input = requested ? ParitySettings.safeParse({ product, target, autoStart: false }) : null;
+        if (input && !input.success) throw new Error(input.error.issues[0]?.message);
+        const parity = input?.data;
+        const saved = await api.patchRepo(repo.id, { enabled: true, ...(parity && { parity }) });
+        if (parity) verifyParity(saved, parity);
+        toast.success(`Updated ${repoName(repo)}`);
+      }}
+    />
+  );
 }
 
 interface RepoControls {
@@ -82,11 +127,20 @@ const COLUMNS: ReadonlyArray<Column<Repo>> = [
     className: 'flex-[3]',
     cell: (r) => (
       <>
-        <span className="truncate font-medium">{repoName(r)}</span>
-        <span className="shrink-0 font-mono text-sm text-muted">{r.defaultBranch}</span>
+        {r.enabled ? (
+          <Link href={`${TREE_PATH}&repo=${encodeURIComponent(r.id)}`} className="truncate rounded-sm font-medium hover:text-accent-text hover:underline" title={`Open workflows for ${repoName(r)}`}>{repoName(r)}</Link>
+        ) : <span className="truncate font-medium">{repoName(r)}</span>}
+        <span className="max-w-24 truncate font-mono text-sm text-muted max-[1350px]:hidden">{r.defaultBranch}</span>
         {r.policyOverride && (
           <Link href="/rules" title="This repository overrides the global policy. Open Rules to view it." className="shrink-0 rounded-sm">
             <Badge tone="info">Policy override</Badge>
+          </Link>
+        )}
+        {r.enabled && (
+          <Link href={`${COMPARE_PATH}?repo=${encodeURIComponent(r.id)}`} aria-label={`Compare reference app for ${repoName(r)}`}
+            title={r.parity ? `Manage discovery for ${repoName(r)}` : `Compare reference app for ${repoName(r)}`}
+            className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-sm py-1 text-sm text-accent-text hover:underline">
+            <Globe size={14} aria-hidden /><span className="max-[1200px]:sr-only">{r.parity ? 'Discovery' : 'Compare'}</span>
           </Link>
         )}
       </>
@@ -141,19 +195,28 @@ export function RepoList() {
 
   const sorted = useMemo(() => [...repos].sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.priority - b.priority || repoName(a).localeCompare(repoName(b))), [repos]);
   const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState('all');
+  const enabled = useMemo(() => repos.filter((r) => r.enabled), [repos]);
+  const unhealthy = useMemo(() => enabled.filter(hasHealthIssue), [enabled]);
   // typing stays instant with hundreds of repositories: the list catches up after the keystroke
   const deferredQuery = useDeferredValue(query);
   const visible = useMemo(() => {
     const matches = wordMatcher(deferredQuery);
-    return sorted.filter((repo) => matches(repoName(repo)));
-  }, [sorted, deferredQuery]);
+    return sorted.filter((repo) => matches(repoName(repo)) && (filter === 'all' || !enabled.length || (repo.enabled && (filter === 'enabled' || hasHealthIssue(repo)))));
+  }, [sorted, deferredQuery, filter, enabled.length]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-3 border-b border-line px-4 py-1.5">
         <span className="min-w-0 flex-1 text-muted">
-          {gate ?? `${repos.filter((r) => r.enabled).length} of ${repos.length} enabled. Nothing is discovered or run in a repository until it is enabled.`} <ActionError error={action.error} />
+          {gate ?? (enabled.length ? `${enabled.length} of ${repos.length} enabled` : 'Nothing is discovered or run in a repository until it is enabled.')} <ActionError error={action.error} />
         </span>
+        {enabled.length > 0 && (
+          <>
+            <Link href={COMPARE_PATH} className="inline-flex items-center gap-1 rounded-sm text-accent-text hover:underline"><Globe size={14} aria-hidden /> Compare reference app</Link>
+            <Select inline label="Show" value={filter} onChange={setFilter} options={[{ value: 'all', label: 'All' }, { value: 'enabled', label: 'Enabled' }, { value: 'unhealthy', label: `Health issues (${unhealthy.length})` }]} />
+          </>
+        )}
         <SearchInput label="Search repositories" value={query} onChange={setQuery} className="w-56!" />
         <Button icon={<RefreshCw size={14} aria-hidden />} pending={action.pending === 'sync'} disabled={!!action.pending} disabledReason={gate} onClick={() => action.run('sync', () => api.syncRepos(), (list) => `Synced ${list.length} repositories from GitHub`)}>
           Sync from GitHub
@@ -166,16 +229,18 @@ export function RepoList() {
       ) : (
         <EmptyState title={sorted.length ? 'No repository matches.' : 'No repositories yet. Sync to read the repositories CraftOps can reach on GitHub.'} />
       )}
-      {confirm && (
+      {confirm?.patch.enabled ? (
+        <EnableRepository key={confirm.repo.id} repo={repos.find((repo) => repo.id === confirm.repo.id) ?? confirm.repo} onClose={() => setConfirm(null)} />
+      ) : confirm && (
         <ConfirmDialog
           open
           onOpenChange={(open) => !open && setConfirm(null)}
           {...(confirm.patch.autoStart
             ? { title: `Set ${repoName(confirm.repo)} to ${WORK_LABELS.automatic}?`, confirmLabel: `Set to ${WORK_LABELS.automatic}`, description: <AutomaticNote repo={confirm.repo} /> }
             : {
-                title: confirm.patch.enabled ? `Enable ${repoName(confirm.repo)}?` : `Allow draft pull requests in ${repoName(confirm.repo)}?`,
-                confirmLabel: confirm.patch.enabled ? 'Enable repository' : 'Allow draft PRs',
-                description: <Permission name={repoName(confirm.repo)} mode={confirm.patch.mode ?? confirm.repo.mode} note={confirm.patch.enabled ? enableNote(confirm.repo) : null} />,
+                title: `Allow draft pull requests in ${repoName(confirm.repo)}?`,
+                confirmLabel: 'Allow draft PRs',
+                description: <Permission name={repoName(confirm.repo)} mode={confirm.patch.mode ?? confirm.repo.mode} note={null} />,
               })}
           onConfirm={async () => {
             await api.patchRepo(confirm.repo.id, confirm.patch);

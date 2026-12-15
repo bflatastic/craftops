@@ -57,10 +57,14 @@ const ROOMY_BYTES = 50 * 1024 ** 3;
 /** maxRetries covers EBUSY/EPERM/ENOTEMPTY, which Windows reports while a handle is still closing */
 const RM = { recursive: true, force: true, maxRetries: 8, retryDelay: 250 } as const;
 
+async function matchesFile(file: string, expected: string): Promise<boolean> {
+  const stat = await lstat(file).catch(() => null);
+  return !!stat?.isFile() && stat.size === Buffer.byteLength(expected) && (await readFile(file, 'utf8')) === expected;
+}
+
 /** Puts `file` back to `expected` when it is anything else: edited, replaced by a directory or a link, or gone. True when it had to. */
 async function restore(file: string, expected: string): Promise<boolean> {
-  const stat = await lstat(file).catch(() => null);
-  if (stat?.isFile() && stat.size === Buffer.byteLength(expected) && (await readFile(file, 'utf8')) === expected) return false;
+  if (await matchesFile(file, expected)) return false;
   await rm(file, RM);
   await writeFile(file, expected);
   return true;
@@ -135,13 +139,14 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
   }
   const succeeds = async (target: Tree | string, args: string[]) => (await gitRaw(target, args)).code === 0;
   const head = async (tree: Tree) => (await git(tree, ['rev-parse', 'HEAD'])).trim();
+  const merging = (tree: Tree) => existsSync(join(tree.gitDir, 'MERGE_HEAD'));
   /**
    * Making the checkout again loses nothing: it is on `branch` (null: at a commit that is checked out by force anyway), and holds
    * no change, staged or not, no untracked file git does not ignore and no merge in progress.
    */
   const movable = async (tree: Tree, branch: string | null) =>
     (branch === null || (await git(tree, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim() === branch) &&
-    !existsSync(join(tree.gitDir, 'MERGE_HEAD')) &&
+    !merging(tree) &&
     (await succeeds(tree, ['diff', '--cached', '--quiet'])) &&
     (await git(tree, ['ls-files', '-z', '--modified', '--deleted', '--others', '--exclude-standard'])) === '';
 
@@ -158,6 +163,31 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
 
   /** The mirror's configuration decides what its git commands may run and where they connect, so it must be exactly what `git init` wrote. */
   const mirrorIntact = async (bare: string) => !(await restore(join(bare, 'config'), await readFile(`${bare}.config`, 'utf8')));
+
+  // Only consecutive requests with the same upstream and credentials may share a fetch. An
+  // intervening request for a different upstream could replace the refs before checkout.
+  const fetching = new Map<string, { auth: Auth; done: Promise<void> }>();
+  function fetchMirror(bare: string, auth: Auth): Promise<void> {
+    const current = fetching.get(bare);
+    if (current && current.auth.url === auth.url && current.auth.header === auth.header) return current.done;
+    const done: Promise<void> = locked(bare, async () => {
+      try {
+        if (!existsSync(`${bare}.config`)) {
+          // Always record a freshly generated configuration, even after an interrupted first run.
+          await rm(join(bare, 'config'), { force: true });
+          await git(bare, ['init', '--bare', '--quiet']);
+          await copyFile(join(bare, 'config'), `${bare}.config`);
+        }
+        if (!(await mirrorIntact(bare))) throw tampered(['the mirror configuration']);
+        await git(bare, ['fetch', '--quiet', '--prune', '--no-tags', auth.url, '+refs/heads/*:refs/remotes/origin/*'], auth);
+      } finally {
+        // Drop credentials and the result on success or failure, before any checkout starts.
+        if (fetching.get(bare)?.done === done) fetching.delete(bare);
+      }
+    });
+    fetching.set(bare, { auth, done });
+    return done;
+  }
 
   async function load(taskId: string): Promise<Tree | null> {
     const text = await readFile(stateFile(taskId), 'utf8').catch(() => null);
@@ -214,6 +244,53 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
     return { container: true, detail: `${label} is available; validation runs in ${container.image} without network access.` };
   }
 
+  // Pin the exact commit before merging. Another task fetching into this mirror can move the remote ref in the meantime.
+  const baseTip = async (tree: Tree, baseRef: string) => (await git(tree, ['rev-parse', '--verify', `refs/remotes/origin/${baseRef}`])).trim();
+  type BaseUpdate = Parameters<NonNullable<WorkspacePort['refreshForCi']>>[1];
+  async function advancedBase(path: string, { branch, headSha, baseRef, baseSha }: BaseUpdate) {
+    assertRef('branch', branch);
+    assertRef('base ref', baseRef);
+    assertSha(headSha);
+    assertSha(baseSha);
+    if (branch === baseRef || !branch.startsWith(opts.botPrefix) || headSha === baseSha) return null;
+    const tree = await open(path);
+    const tip = await baseTip(tree, baseRef);
+    if (tip === baseSha || (await head(tree)) !== headSha) return null;
+    if ((await git(tree, ['merge-base', headSha, tip])).trim() !== baseSha) return null;
+    return { tree, tip };
+  }
+
+  const conflictPaths = async (tree: Tree) => (await git(tree, ['diff', '--name-only', '--diff-filter=U', '-z'])).split('\0').filter(Boolean);
+
+  /** Disable whitespace warnings. Git still checks conflict markers, including custom marker sizes. */
+  async function checkMergeMarkers(tree: Tree, staged = false) {
+    const check = await gitRaw(tree, ['-c', 'core.whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab',
+      'diff', '--no-ext-diff', '--no-textconv', '--check', ...(staged ? ['--cached'] : []), 'HEAD', '--']);
+    if (check.stopped || check.code !== 0) throw named('GitError', 'Cannot commit the merge until Git verifies that all conflict markers are resolved.');
+  }
+
+  /** A retry can find a partially resolved merge. Reuse its pinned parent without resetting any edits. */
+  async function resumeMerge(tree: Tree, tip: string, { branch, headSha, baseSha }: BaseUpdate) {
+    const pending = (await git(tree, ['rev-parse', '--verify', 'MERGE_HEAD'])).trim();
+    assertSha(pending);
+    if (!(await matchesFile(join(tree.gitDir, 'MERGE_HEAD'), `${pending}\n`)) ||
+      !(await matchesFile(join(tree.gitDir, 'ORIG_HEAD'), `${headSha}\n`)) ||
+      (await git(tree, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim() !== branch || (await head(tree)) !== headSha ||
+      (pending !== tip && !(await succeeds(tree, ['merge-base', '--is-ancestor', pending, tip]))) ||
+      (await git(tree, ['merge-base', headSha, pending])).trim() !== baseSha) {
+      throw named('GitError', 'The interrupted merge no longer matches this branch and base. The workspace was left unchanged.');
+    }
+    return { baseSha: pending, conflicts: await conflictPaths(tree) };
+  }
+
+  async function mergeInto(tree: Tree, baseSha: string) {
+    // The caller commits the merge together with the resolved conflicts, keeping both parents.
+    const merge = await gitRaw(tree, [...author, 'merge', '--quiet', '--no-commit', '--no-ff', '--no-overwrite-ignore', baseSha]);
+    const conflicts = await conflictPaths(tree);
+    if (merge.stopped || (merge.code !== 0 && (merge.code !== 1 || !conflicts.length))) throw named('GitError', `git merge failed (exit ${merge.code}): ${redactSecrets(merge.stderr.trim())}`);
+    return { baseSha, conflicts };
+  }
+
   return {
     async prepare({ taskId, repo, cloneUrl, authHeader, baseRef, branch, checkoutSha, startSha, locations }) {
       assertSegment('task id', taskId);
@@ -232,16 +309,11 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
       const auth = { url: cloneUrl, header: authHeader };
       const hasRef = (ref: string) => succeeds(bare, ['show-ref', '--verify', '--quiet', ref]);
 
+      // Queue both operations before yielding so no other fetch can slip between them.
+      const fetched = fetchMirror(bare, auth);
       return locked(bare, async () => {
-        if (!existsSync(`${bare}.config`)) {
-          // the known-good copy always comes from a configuration git has just generated, also after an interrupted first run
-          await rm(join(bare, 'config'), { force: true });
-          await git(bare, ['init', '--bare', '--quiet']);
-          await copyFile(join(bare, 'config'), `${bare}.config`);
-        }
+        await fetched;
         if (!(await mirrorIntact(bare))) throw tampered(['the mirror configuration']);
-        // fetched by URL every time: no remote (and so no URL or credential) is ever stored in the repository config
-        await git(bare, ['fetch', '--quiet', '--prune', '--no-tags', cloneUrl, '+refs/heads/*:refs/remotes/origin/*'], auth);
         for (const sha of [checkoutSha, startSha]) {
           if (sha && !(await succeeds(bare, ['cat-file', '-e', `${sha}^{commit}`]))) await git(bare, ['fetch', '--quiet', '--no-tags', cloneUrl, sha], auth);
         }
@@ -297,8 +369,13 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
       const tree = await open(path);
       const nested = await dropNestedRepos(tree);
       if (nested.length) throw tampered(nested);
+      const inMerge = merging(tree);
+      // Preserve unmerged index entries for retry, then verify the final index including newly added files.
+      if (inMerge) await checkMergeMarkers(tree);
       await git(tree, ['add', '-A']);
-      if (await succeeds(tree, ['diff', '--cached', '--quiet'])) return null;
+      if (inMerge) await checkMergeMarkers(tree, true);
+      // A valid resolution can keep our entire tree. The merge still needs to record the other parent.
+      if (!inMerge && await succeeds(tree, ['diff', '--cached', '--quiet'])) return null;
       await git(tree, [...author, 'commit', '--quiet', '--no-verify', '-m', message]);
       return { sha: await head(tree) };
     },
@@ -337,6 +414,42 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
     },
 
     headSha: async (path) => head(await open(path)),
+
+    async revisionPatch(path, previousSha, headSha) {
+      assertSha(previousSha);
+      assertSha(headSha);
+      const tree = await open(path);
+      // Never diff against a mutable ref. After a force push, shallow fetch or
+      // cleanup, the prior review may not apply. Fall back to full review.
+      if (previousSha === headSha || !(await succeeds(tree, ['merge-base', '--is-ancestor', previousSha, headSha]))) return undefined;
+      const result = await gitRaw(tree, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '-M', previousSha, headSha, '--']);
+      return result.code === 0 && !result.stopped ? result.stdout : undefined;
+    },
+
+    async fixReference(taskId, baseSha, headSha) {
+      assertSegment('task id', taskId);
+      assertSha(baseSha);
+      assertSha(headSha);
+      const tree = await load(taskId);
+      if (!tree || !existsSync(tree.path) || !existsSync(join(tree.gitDir, 'HEAD'))) {
+        throw named('InvalidInputError', 'The source task has no local workspace to read.');
+      }
+      // Even a damaged source stays as found. Preparing or repairing it here could discard the operator's edits.
+      if (!(await matchesFile(join(tree.path, '.git'), tree.dotGit)) || !(await matchesFile(join(tree.bare, 'config'), await readFile(`${tree.bare}.config`, 'utf8')))) {
+        throw named('WorktreeTamperedError', 'The source workspace has unexpected Git metadata. Check the source task first.');
+      }
+      const checkHead = async () => {
+        if ((await head(tree)) !== headSha) throw named('InvalidInputError', 'The source task moved to a different commit. Refresh it before transferring fixes.');
+      };
+      await checkHead();
+      if (await git(tree, ['ls-files', '--others', '--exclude-standard', '-z'])) {
+        throw named('InvalidInputError', 'The source task has untracked files that would be left out. Resolve them before transferring fixes.');
+      }
+      // One endpoint compares the base to the working files, including both staged and unstaged edits.
+      const patch = await git(tree, ['--no-optional-locks', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '--no-renames', baseSha, '--']);
+      await checkHead();
+      return patch;
+    },
 
     async setupChanges(path, baseSha) {
       assertSha(baseSha);
@@ -420,15 +533,52 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
     async mergeBase(path, baseRef) {
       assertRef('base ref', baseRef);
       const tree = await open(path);
-      const base = `refs/remotes/origin/${baseRef}`;
       // an interrupted run can leave a half-finished merge behind: start from the commit again
       await gitRaw(tree, ['merge', '--abort']);
       await git(tree, ['reset', '--quiet', '--hard', 'HEAD']);
-      // nothing is committed here: the caller commits the merge together with the resolved conflicts
-      const merge = await gitRaw(tree, [...author, 'merge', '--quiet', '--no-commit', '--no-ff', base]);
-      const conflicts = (await git(tree, ['diff', '--name-only', '--diff-filter=U', '-z'])).split('\0').filter(Boolean);
-      if (merge.code !== 0 && !conflicts.length) throw named('GitError', `git merge failed (exit ${merge.code}): ${redactSecrets(merge.stderr.trim())}`);
-      return { baseSha: (await git(tree, ['rev-parse', base])).trim(), conflicts };
+      return mergeInto(tree, await baseTip(tree, baseRef));
+    },
+
+    async refreshForCi(path, input) {
+      const candidate = await advancedBase(path, input);
+      if (!candidate) return null;
+      const { tree, tip } = candidate;
+      const { branch, headSha } = input;
+      // Only the published head on this branch can receive an opportunistic update. Never reset pending work.
+      const remote = await gitRaw(tree, ['show-ref', '--verify', '--hash', `refs/remotes/origin/${branch}`]);
+      if (remote.code !== 0 || remote.stdout.trim() !== headSha) return null;
+      if (merging(tree)) return resumeMerge(tree, tip, input);
+      if (!(await movable(tree, branch))) return null;
+      return mergeInto(tree, tip);
+    },
+
+    async mergeConflictingBase(path, input) {
+      const candidate = await advancedBase(path, input);
+      if (!candidate) return null;
+      const { tree, tip } = candidate;
+      const { branch, headSha, baseRef } = input;
+      // Git previews the pinned commits without changing the worktree, index or refs. Older Git
+      // versions reject --write-tree with a usage error. Leave those to the normal PR checks.
+      const interrupted = merging(tree);
+      if (!interrupted) {
+        const preview = await gitRaw(tree, ['merge-tree', '--write-tree', '--name-only', '-z', '--no-messages', headSha, tip]);
+        if (preview.code === 0 || preview.code === 129) return null;
+        // Status 1 plus a tree ID and at least one conflicted path distinguishes a conflict from an error.
+        if (preview.stopped || preview.code !== 1 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})\0[^\0]+\0/.test(preview.stdout)) {
+          throw named('GitError', `git merge-tree failed (exit ${preview.code}): ${redactSecrets(preview.stderr.trim())}`);
+        }
+      }
+      return locked(tree.bare, async () => {
+        // The local correction may be ahead of its published branch or still unpublished.
+        const remote = await gitRaw(tree, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`]);
+        if (remote.code === 0) {
+          const published = remote.stdout.trim();
+          if (published !== headSha && !(await succeeds(tree, ['merge-base', '--is-ancestor', published, headSha]))) return null;
+        } else if (remote.code !== 1) return null;
+        if (interrupted) return resumeMerge(tree, await baseTip(tree, baseRef), input);
+        if (!(await movable(tree, branch)) || (await head(tree)) !== headSha || (await baseTip(tree, baseRef)) !== tip) return null;
+        return mergeInto(tree, tip);
+      });
     },
 
     async remove(taskId) {

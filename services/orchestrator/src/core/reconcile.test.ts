@@ -9,6 +9,128 @@ const transitions = (h: Harness, number: number, kind: 'issue' | 'pr_review' = '
 const reviews = (h: Harness) => h.codex.calls.filter((c) => c.role === 'review').length;
 const NOT_READY: TaskState[] = ['ready_for_merge', 'completed'];
 
+describe('independent CI reads', () => {
+  async function ready(count: number) {
+    const h = harness();
+    await h.enable();
+    const prs = Array.from({ length: count }, (_, i) => h.pr(`Change ${i + 1}`));
+    await h.settle();
+    h.policy('publishing:\n  autoMergeReviewedPrs: true\n');
+    const merged = () => h.github.publications().filter((call) => call.method === 'mergePullRequest').map((call) => call.args[1]);
+    return { h, prs, merged };
+  }
+
+  it('overlaps only two reads, applies results in order and merges serially', async () => {
+    const { h, prs, merged } = await ready(5);
+    const getChecks = h.github.getChecks;
+    const merge = h.github.mergePullRequest;
+    let reads = 0, active = 0, peak = 0, merging = 0, peakMerges = 0;
+    const second = gate();
+    h.github.getChecks = async (...args) => {
+      const index = ++reads;
+      peak = Math.max(peak, ++active);
+      const checks = await getChecks(...args);
+      if (index === 1) await second.promise;
+      if (index === 2) second.open();
+      active--;
+      return checks;
+    };
+    h.github.mergePullRequest = async (...args) => {
+      peakMerges = Math.max(peakMerges, ++merging);
+      const result = await merge(...args);
+      merging--;
+      return result;
+    };
+    await h.round();
+    expect({ reads, peak, peakMerges }).toEqual({ reads: 5, peak: 2, peakMerges: 1 });
+    expect(merged()).toEqual(prs.map((pr) => pr.number));
+    await h.core.stop();
+  });
+
+  it.each(['CI', 'mergeability'])('holds a PR with unreadable %s without starving later PRs or trusting stale checks', async (read) => {
+    const { h, prs, merged } = await ready(3);
+    const first = prs[0]!;
+    const { getChecks, getWorkItem } = h.github;
+    h.clock.advance(5 * 60_000);
+    if (read === 'CI') {
+      h.github.getChecks = async (...args) => {
+        if (args[1] === first.pr!.headSha) throw new Error('502 Gateway error');
+        return getChecks(...args);
+      };
+    } else {
+      h.github.getWorkItem = async (...args) => {
+        if (args[1] === first.number) throw new Error('502 Gateway error');
+        return getWorkItem(...args);
+      };
+    }
+    await h.round();
+    expect(merged()).toEqual(prs.slice(1).map((pr) => pr.number));
+    expect(h.task(first.number, 'pr_review')).toMatchObject({ state: 'waiting_ci', stateReason: expect.stringContaining('502 Gateway error') });
+    expect(h.core.repos()[0]?.health).toBe('ok');
+    Object.assign(h.github, { getChecks, getWorkItem });
+    await h.round();
+    expect(merged().at(-1)).toBe(first.number);
+    await h.core.stop();
+  });
+
+  it('discards an in-flight result when the operator pauses and resumes the same commit', async () => {
+    const { h, prs, merged } = await ready(2);
+    const task = h.task(prs[0]!.number, 'pr_review');
+    const reading = gate(), release = gate();
+    h.github.intercept.getChecks = async () => {
+      reading.open();
+      await release.promise;
+    };
+    const pass = h.round();
+    await reading.promise;
+    h.core.taskAction(task.id, { action: 'pause' }, USER);
+    h.core.taskAction(task.id, { action: 'resume' }, USER);
+    release.open();
+    await pass;
+    expect(merged()).toEqual([prs[1]!.number]);
+    expect(h.task(task.number, 'pr_review').state).toBe('ready_for_merge');
+    await h.round();
+    expect(merged().at(-1)).toBe(task.number);
+    await h.core.stop();
+  });
+
+  it('stops after a rate-limited batch and respects GitHub’s retry deadline', async () => {
+    const { h, prs, merged } = await ready(4);
+    const getChecks = h.github.getChecks;
+    let reads = 0;
+    h.github.getChecks = async (...args) => {
+      if (++reads === 1) throw Object.assign(new Error('GitHub rate limit'), { retryAfterMs: 90_000 });
+      return getChecks(...args);
+    };
+    await h.round();
+    h.clock.advance(89_999);
+    await h.round();
+    expect(reads).toBe(2);
+    expect(merged()).toEqual([]);
+    h.clock.advance(1);
+    await h.round();
+    expect(merged()).toEqual(prs.map((pr) => pr.number));
+    await h.core.stop();
+  });
+
+  it('stops reading and discards the batch if the repository is disabled mid-read', async () => {
+    const { h, prs, merged } = await ready(3);
+    const repo = h.core.repos()[0]!;
+    const getChecks = h.github.getChecks;
+    let reads = 0;
+    h.github.getChecks = async (...args) => {
+      if (++reads === 2) h.core.patchRepo(repo.id, { enabled: false }, USER);
+      return getChecks(...args);
+    };
+    h.github.setChecks(REPO, prs[0]!.pr!.headSha, [{ name: 'ci/test', status: 'failed' }]);
+    await h.round();
+    expect(reads).toBe(2);
+    expect(merged()).toEqual([]);
+    expect(h.task(prs[0]!.number, 'pr_review').state).toBe('ready_for_merge');
+    await h.core.stop();
+  });
+});
+
 describe('CI decides "ready" (H1, H2)', () => {
   it('never marks a community PR ready while a required check is missing, pending or failed', async () => {
     const h = harness();
@@ -392,6 +514,30 @@ describe('reopened issues and pull requests', () => {
     expect(h.task(number).openedAt).toBeNull();
     await h.round();
     expect(h.task(number).openedAt).toBe(h.github.item(REPO, number).createdAt);
+    await h.core.stop();
+  });
+
+  it('checks several review replies together without fetching the full discussions or flooding GitHub', async () => {
+    const h = harness();
+    await h.enable();
+    h.codex.script.review = { output: { verdict: 'request_changes', summary: 'Fix needed.', findings: [{ severity: 'blocking', file: 'src/list.ts', line: 3, title: 'Empty list', rationale: 'The index is invalid.', suggestion: 'Add a guard.' }] } };
+    const prs = Array.from({ length: 6 }, (_, n) => h.pr(`Fix list ${n}`));
+    await h.settle();
+    h.clock.advance(60_000);
+    for (const pr of prs) h.github.say(REPO, pr.number, 'someone-else', 'Following.');
+    const comments = h.github.getIssueComments;
+    let active = 0, peak = 0, reads = 0, discussions = 0;
+    h.github.getIssueComments = async (...args) => {
+      reads++;
+      peak = Math.max(peak, ++active);
+      const result = await comments(...args);
+      active--;
+      return result;
+    };
+    h.github.getPullRequestDiscussion = async () => { discussions++; return []; };
+    await h.round();
+    expect({ reads, peak, discussions }).toEqual({ reads: 6, peak: 4, discussions: 0 });
+    expect(reviews(h)).toBe(6);
     await h.core.stop();
   });
 

@@ -163,7 +163,8 @@ describe('DEFAULT_WORKFLOW_MD', () => {
   it('states what CraftOps never does and that the file grants nothing', () => {
     expect(DEFAULT_WORKFLOW_MD).toContain('It grants no permission');
     expect(DEFAULT_WORKFLOW_MD).toContain('## What CraftOps will never do');
-    expect(DEFAULT_WORKFLOW_MD).toContain('Merge a pull request');
+    expect(DEFAULT_WORKFLOW_MD).toContain('always uses a merge commit');
+    expect(DEFAULT_WORKFLOW_MD).toContain('Squash or rebase a pull request');
   });
 
   it('replaces only the text an earlier version shipped, never one somebody edited', () => {

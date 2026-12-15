@@ -36,6 +36,10 @@ describe('policySections', () => {
     // the model the role had is not one Codex takes: it becomes Codex's own default
     expect(getAt(edited, def.path)).toBe('default');
     expect(optionsFor(def, getAt(edited, def.path), 'codex')).toEqual(MODEL_IDS.codex);
+    const astra = 'gpt-6.3-astra';
+    expect(optionsFor(def, 'default', 'codex')).toContain(astra);
+    expect(optionsFor(def, 'default', 'claude')).not.toContain(astra);
+    expect(getAt(setField(edited, def.path, astra), def.path)).toBe(astra);
     // a model both providers know by the same name stays, and so does one typed into the YAML for the same provider
     expect(getAt(setField(setAt(DEFAULT_POLICY, def.path, 'default'), ['models', 'implement', 'provider'], 'codex'), def.path)).toBe('default');
     expect(optionsFor(def, 'gpt-next', 'codex')).toEqual([...MODEL_IDS.codex!, 'gpt-next']);

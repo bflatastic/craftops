@@ -42,7 +42,10 @@ export function checkPublication(req: PublicationRequest): GateResult {
   need(repo.mode === 'draft_pr', 'Repository is read-only: publishing needs the "draft PR" mode.');
   need(task.repoId === repo.id, 'Task belongs to a different repository.');
 
-  if (operation === 'comment') {
+  if (operation === 'preflight_comment') {
+    need(policy.publishing.postReviewComments && !!policy.publishing.preflightComment.trim(), 'Automated screening messages are off.');
+    need(task.kind === 'pr_review' && task.contributorOwned && task.state === 'changes_requested' && !!task.headSha && task.reviewedSha !== task.headSha, 'Only a community PR waiting for its first review can receive this message.');
+  } else if (operation === 'comment') {
     need(policy.publishing.postReviewComments, 'Posting review comments is turned off in the rules.');
     need(reviewed, STALE_REVIEW);
   } else if (operation === 'push_branch' || operation === 'create_draft_pr' || operation === 'merge') {

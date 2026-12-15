@@ -17,12 +17,15 @@ import type {
   Provider,
   Repo,
   RepoPatch,
+  ReferenceApp,
   ScreenPort,
   SendMessageBody,
   ServerStatus,
   SetupHealth,
   Snapshot,
+  Task,
   TaskAction,
+  SendFixes,
   TaskDetail,
   UsageReport,
   WorkspacePort,
@@ -80,9 +83,11 @@ export interface Core {
   readonly db: Db;
 
   snapshot(): Snapshot;
+  mergedPullRequests(): Task[];
   taskDetail(id: string): TaskDetail | null;
   /** Never throws for an illegal action: returns ok=false with a plain-language error. */
   taskAction(id: string, action: TaskAction, actor: Actor): ActionResult;
+  sendFixes(id: string, input: SendFixes, actor: Actor): Promise<ActionResult>;
   /**
    * Adds an operator's message to a task's chat. The implementer reads it when the run in progress has ended, or at once
    * with `now`, which stops that run. A refused message returns ok=false with the reason in plain words.
@@ -114,7 +119,7 @@ export interface Core {
   patchRepo(id: string, patch: RepoPatch, actor: Actor): Repo | null;
   syncRepos(actor: Actor): Promise<Repo[]>;
   /** Starts a roadmap task for the repository: its planning documents are read and what is still to build is listed as feature tasks. `taskId` is that task. */
-  readRoadmap(repoId: string, actor: Actor): ActionResult;
+  readRoadmap(repoId: string, actor: Actor, reference?: ReferenceApp): ActionResult;
 
   setupHealth(): Promise<SetupHealth>;
   /** The sign-ins work runs on, for the HTTP layer to add to and remove from; null where there are none to manage. */

@@ -1,17 +1,21 @@
 import { randomUUID } from 'node:crypto';
-import { ZERO_USAGE, canTransition, isActive, isTerminal } from '@craftops/contracts';
+import { ZERO_USAGE, canTransition, isActive, isTerminal, mergedEarlyReason, ownWork, taskRef } from '@craftops/contracts';
 import type { Repo, Task, WorkItem } from '@craftops/contracts';
-import { ownWork, taskRef } from '@craftops/contracts';
 import { branchNameFor, checkEligibility, isBotBranch, priorityFor } from '@craftops/policy';
-import { errorText } from './engine';
+import { errorText, retryHint } from './engine';
 import type { Ctx, Engine } from './engine';
-import { cleanCi, mergedEarlyReason } from './pipeline';
+import { ciVerdict, cleanCi } from './pipeline';
+import { blockingThreads, samePullRequest } from './preflight';
 import { thankable } from './prompts';
 
 const GITHUB = { kind: 'github', id: 'github' } as const;
 const DEFAULT_RECONCILE_MS = 60_000;
 /** listings overlap by this much, so clock skew between us and GitHub never hides a close or a merge */
 const SYNC_OVERLAP_MS = 120_000;
+/** Bound simultaneous reads during catch-up, when every outstanding question is checked. */
+const COMMENT_BATCH = 4;
+/** Each getChecks already fans out into several GitHub requests for checks, statuses and branch rules. */
+const CI_BATCH = 2;
 /** accounts whose pull request can stand in for CraftOps' own work on an issue: the ones with write access */
 const WRITE_ACCESS: ReadonlySet<string> = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const NEW_COMMITS = 'New commits pushed — re-reviewing';
@@ -23,11 +27,12 @@ const login = (name: string) => name.replace(/\[bot\]$/i, '').toLowerCase();
 const sameLabels = (a: string[], b: string[]) => a.length === b.length && a.every((label) => b.includes(label));
 
 /** Deterministic reconciliation with GitHub: no model is involved in anything here. */
-export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | 'settleCi' | 'markReady' | 'autoMerge' | 'checkConflict' | 'resolveFailedCi' | 'deleteMergedBranch' | 'askReporter'>) {
+export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | 'settleCi' | 'markReady' | 'autoMerge' | 'checkConflict' | 'mayFix' | 'resolveFailedCi' | 'deleteMergedBranch' | 'askReporter'>) {
   const { store } = ctx;
   const { github } = ctx.ports;
   let lastRun = -Infinity;
   const dirty = new Set<string>();
+  const retryAt = new Map<string, number>();
   /** last reason an item was refused, so the same refusal is reported once */
   const refused = new Map<string, string>();
   let bot: string | undefined;
@@ -139,15 +144,65 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
     if (item.state === 'closed') return itemClosed(task, 'Pull request was closed on GitHub');
     // while a fix of ours is not pushed yet, the task is ahead of GitHub, which still has the commit the fix sits on
     const moved = pr.headSha !== task.headSha && pr.headSha !== store.note.get('fix_base', task.id);
-    if (moved) {
+    const retargeted = task.baseRef !== pr.baseRef || task.branch !== pr.headRef;
+    const reason = retargeted ? 'Pull request branches changed. Revalidating against the new target.' : NEW_COMMITS;
+    if (moved || retargeted) {
       // record the new commit first: whatever was validated or reviewed belongs to the old one (reviewedSha no longer matches headSha)
-      abort(task, NEW_COMMITS);
+      abort(task, reason);
       store.backoffs.clear('task', task.id);
       // the author's new commit starts over: a fix in the making is dropped, and the fixes are counted from zero
-      for (const note of ['fix_base', 'fix_commits', 'fix_gave_up', 'fix_up_to_date'] as const) store.note.set(note, task.id, null);
-      store.updateTask(task.id, { headSha: pr.headSha, baseSha: pr.baseSha, baseRef: pr.baseRef, branch: pr.headRef, attempts: 0, revision: 0 });
+      for (const note of ['fix_base', 'fix_commits', 'fix_gave_up', 'fix_up_to_date', 'fix_transfer'] as const) store.note.set(note, task.id, null);
+      // A retarget can leave the SHA unchanged. An approval, skipped CI, or
+      // permission to fix a different branch cannot carry over to this one.
+      if (retargeted) {
+        for (const key of ['ci_skipped', 'ci_failed', 'conflict', 'merge_refused', 'merge_probe', 'taken_over', 'reviewed_paths', 'up_to_date_rounds'] as const) store.note.set(key, task.id, null);
+        store.publications.drop(task.id, 'comment', pr.headSha);
+        store.setChecks(task.id, pr.headSha, 'ci', []);
+        store.setChecks(task.id, pr.headSha, 'local', []);
+      }
+      store.updateTask(task.id, { headSha: pr.headSha, baseSha: pr.baseSha, baseRef: pr.baseRef, branch: pr.headRef, attempts: 0, revision: 0,
+        ...(retargeted && { validatedSha: null, reviewedSha: null, reviewVerdict: null, ...(task.state === 'paused' && { pausedFrom: 'queued' as const }) }) });
     }
-    if (stillEligible(repo, task, item) && moved) requeue(task.id, NEW_COMMITS, { previousSha: task.headSha, sha: pr.headSha });
+    if (stillEligible(repo, task, item) && (moved || retargeted)) requeue(task.id, reason, { previousSha: task.headSha, sha: pr.headSha, previousBase: task.baseRef, base: pr.baseRef });
+  }
+
+  /** Revisit only the failed signal. No checkout, model or active worker is
+   * retained while we wait. Every released PR starts again at validation. */
+  async function recheckPreflights(repo: Repo, prs: Map<number, WorkItem | null>) {
+    const waiting = store.note.tasks('preflight').flatMap((id) => {
+      const task = store.task(id);
+      return task?.repoId === repo.id && task.state === 'changes_requested' && task.headSha ? [task] : [];
+    });
+    for (let i = 0; i < waiting.length; i += COMMENT_BATCH) {
+      const batch = waiting.slice(i, i + COMMENT_BATCH);
+      const results = await Promise.allSettled(batch.map(async (task) => {
+        const reason = store.note.get('preflight', task.id);
+        const policy = ctx.policy(repo.id);
+        const { review, validation } = policy;
+        if (reason === 'threads') return !(await blockingThreads(github, repo, task, review.codeRabbit));
+        if (!review.screenContributors) return true;
+        if (reason === 'ci') {
+          if (!validation.requireCi) return true;
+          const checks = cleanCi(await github.getChecks(repo, task.headSha!, task.baseRef ?? undefined));
+          if (checks.length && ciVerdict(checks, short(task.headSha!)).status !== 'failed') return true;
+          if (!policy.publishing.fixReviewedPrs || validation.runContributorCode !== 'host' || repo.mode !== 'draft_pr') return false;
+        }
+        const item = prs.get(task.number) ?? await github.getWorkItem(repo, task.number);
+        if (!item?.pr || !samePullRequest(task, item)) return false;
+        if (reason === 'conflict' && item.pr.mergeable === true) return true;
+        return engine.mayFix(task, repo, policy, item.pr, reason === 'conflict');
+      }));
+      for (const [index, result] of results.entries()) {
+        const task = batch[index]!;
+        if (result.status === 'rejected') {
+          if (retryHint(result.reason) !== null) throw result.reason;
+          const reason = `Waiting before review. Could not verify the blocker. Retrying on the next sync. ${errorText(result.reason)}`;
+          if (store.task(task.id)?.version === task.version && task.stateReason !== reason) store.updateTask(task.id, { stateReason: reason });
+        } else if (result.value && store.task(task.id)?.version === task.version && store.repo(repo.id)?.enabled) {
+          store.transition(task.id, 'queued', { actor: GITHUB, reason: 'Review or repair can proceed. Rechecking the pull request.' });
+        }
+      }
+    }
   }
 
   /**
@@ -191,34 +246,93 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
     }
   }
 
-  /** Looks for conflicts with the base branch on pull requests that wait. Reads CI for tasks that wait for it and acts on a check that failed, and again for tasks already marked ready: a check that fails or re-runs later takes "ready" back. */
+  /** Only independent reads overlap. Conflict resolution, CI decisions and merges stay in task order. */
   async function checkCi(repo: Repo): Promise<void> {
     const { requireCi } = ctx.policy(repo.id).validation;
-    for (const listed of store.tasksIn(repo.id)) {
-      let task = listed;
-      // only reached after a crash between the two transitions of a publication
-      if (task.state === 'draft_pr') task = store.transition(task.id, requireCi ? 'waiting_ci' : 'ready_for_merge', { reason: requireCi ? 'Waiting for CI' : 'The pull request is ready for a human to review and merge' });
-      // a base branch that moved on can leave a waiting pull request in conflict: that is dealt with before its CI is read
-      if (task.state === 'waiting_ci' || task.state === 'ready_for_merge') {
-        await engine.checkConflict(task.id);
-        task = store.mustTask(task.id);
+    const enabled = () => store.repo(repo.id)?.enabled && ctx.policy(repo.id).validation.requireCi === requireCi;
+    const unchanged = (task: Task) => store.task(task.id)?.version === task.version;
+    const waiting = (task: Task) => task.state === 'waiting_ci' || task.state === 'ready_for_merge';
+    const unavailable = (task: Task, error: unknown) => {
+      if (retryHint(error) !== null) throw error;
+      if (!enabled() || !unchanged(task)) return;
+      const reason = `Could not refresh PR checks for ${short(task.headSha!)}. Retrying on the next sync. ${errorText(error)}`;
+      if (task.state === 'ready_for_merge') store.transition(task.id, 'waiting_ci', { actor: GITHUB, reason });
+      else if (task.stateReason !== reason) store.updateTask(task.id, { stateReason: reason });
+    };
+    const inspect = async (task: Task, step: (id: string) => Promise<void>) => {
+      try {
+        await step(task.id);
+        return true;
+      } catch (error) {
+        unavailable(task, error);
+        return false;
       }
-      const sha = task.headSha;
-      if (sha === null || (task.state !== 'waiting_ci' && !(requireCi && task.state === 'ready_for_merge'))) continue;
-      engine.settleCi(task.id, sha, requireCi ? cleanCi(await github.getChecks(repo, sha, task.baseRef ?? undefined)) : []);
-      // a failed check on a reviewed pull request is fixed here, or its author is told
-      await engine.resolveFailedCi(task.id);
+    };
+    const pending = store.tasksIn(repo.id).filter((t) => waiting(t) || t.state === 'draft_pr');
+    const checked: Task[] = [];
+    for (let i = 0; i < pending.length; i += CI_BATCH) {
+      const batch: Task[] = [];
+      for (let task of pending.slice(i, i + CI_BATCH)) {
+        if (!enabled()) return;
+        if (task.headSha === null || !unchanged(task)) continue;
+        // Recover a crash between the two transitions of a publication.
+        if (task.state === 'draft_pr') task = store.transition(task.id, requireCi ? 'waiting_ci' : 'ready_for_merge', { reason: requireCi ? 'Waiting for CI' : 'The pull request is ready for a human to review and merge' });
+        if (await inspect(task, engine.checkConflict)) batch.push(task);
+      }
+      if (!enabled()) return;
+      const ready = batch.filter(unchanged);
+      const results = await Promise.allSettled(ready.map(async (task) =>
+        requireCi ? github.getChecks(repo, task.headSha!, task.baseRef ?? undefined) : []));
+      // Drain the batch before stopping on a rate limit. A single unavailable check otherwise holds only its PR.
+      for (const read of results) if (read.status === 'rejected' && retryHint(read.reason) !== null) throw read.reason;
+      for (const [index, read] of results.entries()) {
+        if (!enabled()) return;
+        const task = ready[index]!;
+        if (!unchanged(task)) continue;
+        if (read.status === 'rejected') {
+          unavailable(task, read.reason);
+          continue;
+        }
+        const settle = requireCi || task.state === 'waiting_ci';
+        if (settle) engine.settleCi(task.id, task.headSha!, cleanCi(read.value));
+        const current = store.task(task.id);
+        if (!current || current.headSha !== task.headSha || !waiting(current)) continue;
+        if (!settle || await inspect(current, engine.resolveFailedCi)) checked.push(current);
+      }
     }
-    // straight after CI was read again: a merge never rests on a check result older than this pass
-    for (const task of store.tasksIn(repo.id)) {
-      if (task.state !== 'waiting_ci' && task.state !== 'ready_for_merge') continue;
+    // A task that became ready during these reads needs its own fresh check on the next pass.
+    for (const task of checked) {
+      if (!enabled()) return;
+      if (!unchanged(task)) continue;
       await engine.markReady(task.id);
-      if (task.state === 'ready_for_merge') await engine.autoMerge(task.id);
+      if (task.state === 'ready_for_merge' && enabled() && unchanged(task)) await engine.autoMerge(task.id);
     }
   }
 
   /** The repositories whose waiting pull requests and issues were all looked at for an answer since this process started. */
   const answersRead = new Set<string>();
+  async function* replies(repo: Repo, items: WorkItem[], all: boolean, review: boolean) {
+    const listed = new Set(items.filter((item) => !!item.pr === review && item.state === 'open').map((item) => item.number));
+    const waiting = store.tasksIn(repo.id).flatMap((task) => {
+      if (!all && !listed.has(task.number)) return [];
+      if (review ? task.kind !== 'pr_review' || task.state !== 'changes_requested' || task.author === bot || store.note.get('preflight', task.id) !== null
+        : task.kind !== 'issue' || task.state !== 'waiting_reporter') return [];
+      const event = store.events({ taskId: task.id, type: review ? 'review.recorded' : 'publication.question', limit: 1 })[0];
+      if (!event || (review && event.data.sha !== task.headSha)) return [];
+      return [{ task, since: Date.parse(event.ts) }];
+    });
+    // Read in parallel, apply in task order. No writes are left running if a read fails.
+    for (let i = 0; i < waiting.length; i += COMMENT_BATCH) {
+      const batch = waiting.slice(i, i + COMMENT_BATCH);
+      yield* await Promise.all(batch.map(async ({ task, since }) => {
+        const comments = await github.getIssueComments(repo, task.number);
+        const answer = comments.findLast((entry) => Date.parse(entry.at) > since &&
+          (review ? entry.author === task.author : thankable(entry.author, bot ?? '') !== null));
+        return { task, answer };
+      }));
+    }
+  }
+
   /**
    * An author who answers the review without pushing (the finding was dealt with already, or is wrong) gets the pull
    * request reviewed again, and that review reads the answer. Asked about: the pull requests that changed on GitHub
@@ -227,13 +341,8 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
    * not. An author who is this account is left out: its comments cannot be told from the review's.
    */
   async function reviewAnswers(repo: Repo, items: WorkItem[], all: boolean): Promise<void> {
-    const listed = new Set(items.filter((item) => item.pr && item.state === 'open').map((item) => item.number));
-    for (const task of store.tasksIn(repo.id)) {
-      if (task.kind !== 'pr_review' || task.state !== 'changes_requested' || task.author === bot || !(all || listed.has(task.number))) continue;
-      const review = store.events({ taskId: task.id, type: 'review.recorded', limit: 1 })[0];
-      if (!review || review.data.sha !== task.headSha) continue;
-      const answer = (await github.getPullRequestDiscussion(repo, task.number)).findLast((entry) => entry.kind === 'comment' && entry.author === task.author);
-      if (!answer || Date.parse(answer.at) <= Date.parse(review.ts)) continue;
+    for await (const { task, answer } of replies(repo, items, all, true)) {
+      if (!answer) continue;
       store.write(() => {
         const now = store.mustTask(task.id);
         if (now.state !== 'changes_requested' || now.headSha !== task.headSha) return;
@@ -252,13 +361,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
    * bots do not: they cannot be told from the question, and are no answer.
    */
   async function reporterAnswers(repo: Repo, items: WorkItem[], all: boolean): Promise<void> {
-    const listed = new Set(items.filter((item) => !item.pr && item.state === 'open').map((item) => item.number));
-    for (const task of store.tasksIn(repo.id)) {
-      if (task.kind !== 'issue' || task.state !== 'waiting_reporter' || !(all || listed.has(task.number))) continue;
-      // not posted yet: there is nothing to answer
-      const asked = store.events({ taskId: task.id, type: 'publication.question', limit: 1 })[0];
-      if (!asked) continue;
-      const answer = (await github.getIssueComments(repo, task.number)).findLast((entry) => thankable(entry.author, bot ?? '') !== null && Date.parse(entry.at) > Date.parse(asked.ts));
+    for await (const { task, answer } of replies(repo, items, all, false)) {
       if (!answer) continue;
       store.write(() => {
         if (store.task(task.id)?.state !== 'waiting_reporter') return;
@@ -277,10 +380,12 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
   }
 
   async function reconcileRepo(repo: Repo): Promise<void> {
+    if (ctx.now() < (retryAt.get(repo.id) ?? 0)) return;
     try {
       const syncedAt = store.iso();
       bot ??= await github.botLogin();
       const items = (await github.listWorkItems(repo, repo.lastSyncedAt ? new Date(Date.parse(repo.lastSyncedAt) - SYNC_OVERLAP_MS).toISOString() : undefined)).sort((a, b) => a.number - b.number);
+      ctx.references.remember(repo, items);
       const prs = new Map<number, WorkItem | null>(items.filter((i) => i.pr).map((i) => [i.number, i]));
       const closed = new Set(items.filter((i) => !i.pr && i.state === 'closed').map((i) => i.number));
       // pull requests this pass has to know about that the listing does not carry: never mistake a merge for a plain close
@@ -309,6 +414,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
               if (isTerminal(task.state)) continue;
               if (item.merged) merged(task, item.number);
               else if (item.state === 'closed') leave(task, 'closed', `Pull request #${item.number} was closed without merging`);
+              else if (item.pr!.baseRef !== repo.defaultBranch) leave(task, 'blocked', 'The pull request target changed. Check the base branch before continuing.');
               else observeOwnHead(task, item.pr!.headSha);
               continue;
             }
@@ -327,6 +433,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
         }),
       );
       await checkCi(repo);
+      await recheckPreflights(repo, prs);
       for (const pending of store.publications.pending('delete_branch')) if (store.task(pending.taskId)?.repoId === repo.id) await engine.deleteMergedBranch(pending.taskId);
       // a question that could not be posted when its run ended (paused, or GitHub out of reach) is posted now
       for (const pending of store.publications.pending('ask_reporter')) if (store.task(pending.taskId)?.repoId === repo.id) await engine.askReporter(pending.taskId);
@@ -338,6 +445,8 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
       const latest = store.repo(repo.id);
       if (latest && (latest.health !== 'ok' || latest.lastSyncedAt !== syncedAt)) store.saveRepo({ ...latest, health: 'ok', healthDetail: null, lastSyncedAt: syncedAt });
     } catch (error) {
+      const delay = retryHint(error);
+      if (delay !== null) retryAt.set(repo.id, ctx.now() + delay);
       const detail = errorText(error);
       const latest = store.repo(repo.id);
       if (latest && (latest.health !== 'unreachable' || latest.healthDetail !== detail)) {

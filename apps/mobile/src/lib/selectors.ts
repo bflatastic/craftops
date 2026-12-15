@@ -1,10 +1,19 @@
-import type { RealtimeState } from '@craftops/api-client';
-import { ATTENTION_STATES, awaitsStart, unreadNotices, type ActivityEvent, type AgentAccount, type Repo, type Run, type Task, type TaskState } from '@craftops/contracts';
+import { makeRunningTaskSelector, type RealtimeState } from '@craftops/api-client';
+import { ATTENTION_STATES, awaitsStart, isMergedPullRequest, mergedCountsByRepo, unreadNotices, type ActivityEvent, type AgentAccount, type Repo, type Run, type Task, type TaskDetail, type TaskState } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META, isShelved, type StateMeta } from '@craftops/design-tokens';
 
+/** These shortcuts overlap. A PR ready to review also contributes to the Needs you tab badge. */
+export const TASK_QUEUES = [
+  { id: 'needs-you', label: 'Needs you' },
+  { id: 'ready_for_merge', label: 'Ready PRs' },
+  { id: 'running', label: 'Running' },
+  { id: 'not-started', label: 'Not started' },
+  { id: 'waiting_ci', label: STATE_META.waiting_ci.label },
+  { id: 'changes_requested', label: STATE_META.changes_requested.label },
+] as const;
+export const TASK_FILTERS = [{ id: 'open', label: 'Open' }, ...TASK_QUEUES, ...STATE_GROUPS] as const;
 export type Group = StateMeta['group'];
-/** `open` is the default list: everything that is not finished. */
-export type GroupFilter = Group | 'open';
+export type GroupFilter = (typeof TASK_FILTERS)[number]['id'];
 export type Level = ActivityEvent['level'];
 export type LevelFilter = Level | 'all';
 
@@ -15,6 +24,23 @@ const NONE: never[] = [];
 export const selectTasks = (s: RealtimeState): Task[] => s.snapshot?.tasks ?? NONE;
 export const selectRuns = (s: RealtimeState): Run[] => s.snapshot?.runs ?? NONE;
 export const selectRepos = (s: RealtimeState): Repo[] => s.snapshot?.repos ?? NONE;
+
+/** Repository sync timestamps and health reports don't change the task filters or row labels. */
+export type QueueRepo = Pick<Repo, 'id' | 'owner' | 'name' | 'enabled' | 'autoStart'>;
+const queueRepos = new WeakMap<Repo[], QueueRepo[]>();
+let previousRepos: QueueRepo[] = NONE;
+export function selectQueueRepos(s: RealtimeState): QueueRepo[] {
+  const repos = selectRepos(s);
+  const cached = queueRepos.get(repos);
+  if (cached) return cached;
+  const unchanged = repos.length === previousRepos.length && repos.every((repo, i) => {
+    const prev = previousRepos[i]!;
+    return repo === prev || (repo.id === prev.id && repo.owner === prev.owner && repo.name === prev.name && repo.enabled === prev.enabled && repo.autoStart === prev.autoStart);
+  });
+  if (!unchanged) previousRepos = repos;
+  queueRepos.set(repos, previousRepos);
+  return previousRepos;
+}
 export const selectEvents = (s: RealtimeState): ActivityEvent[] => s.snapshot?.recentEvents ?? NONE;
 export const selectServer = (s: RealtimeState) => s.snapshot?.server ?? null;
 export const selectUsage = (s: RealtimeState) => s.snapshot?.usage ?? null;
@@ -23,6 +49,67 @@ export const selectAccounts = (s: RealtimeState): AgentAccount[] => s.snapshot?.
 export const selectLive = (s: RealtimeState) => s.status === 'live';
 /** What a list should render before there is any data at all. */
 export const selectPhase = (s: RealtimeState): 'ready' | 'loading' | 'error' => (s.snapshot ? 'ready' : s.status === 'offline' || s.status === 'unauthorized' ? 'error' : 'loading');
+
+/** Look up many rows against the same immutable snapshot without scanning it once per run or link. */
+function indexById<T extends { id: string }>() {
+  const cache = new WeakMap<T[], ReadonlyMap<string, T>>();
+  return (items: T[]) => {
+    let index = cache.get(items);
+    if (!index) {
+      index = new Map(items.map((item) => [item.id, item]));
+      cache.set(items, index);
+    }
+    return index;
+  };
+}
+const tasksById = indexById<Task>();
+export const reposById = indexById<QueueRepo>();
+export const selectTask = (s: RealtimeState, id: string) => tasksById(selectTasks(s)).get(id);
+/** Links and evidence for an older revision must not appear beside the current task. */
+export function currentDetail<T extends Pick<TaskDetail, 'task'>>(task: Task, fetched: T | null): T | null {
+  return fetched?.task.id === task.id && fetched.task.version === task.version && fetched.task.headSha === task.headSha ? fetched : null;
+}
+
+/** A review tracks the source PR directly. A task can also open its own, separately numbered PR. */
+export function pullRequestOf(task: Task, repo?: string) {
+  const review = task.kind === 'pr_review';
+  const number = task.prNumber ?? (review ? task.number : null);
+  if (number === null) return null;
+  const fallback = review && number === task.number ? task.url : repo?.includes('/') ? `https://github.com/${repo}/pull/${number}` : null;
+  return { number, url: task.prUrl ?? fallback };
+}
+
+/** An early GitHub merge stays closed for scheduling and actions. Its visible outcome is still Merged. */
+export const displayState = (task: Task): TaskState => isMergedPullRequest(task) ? 'completed' : task.state;
+
+/** The history endpoint returns one row per PR. Totals stay independent of search. */
+export function mergeFilters(history: readonly Task[], repos: QueueRepo[]) {
+  const labels = reposById(repos);
+  const totals = mergedCountsByRepo(history, repos);
+  const sameOwner = repos.every((repo) => repo.owner === repos[0]?.owner);
+  const options = Array.from(totals, ([id, count]) => {
+    const repo = labels.get(id);
+    return { id, count, label: repo ? (sameOwner ? repo.name : repoLabel(repo)) : id };
+  }).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  return [{ id: '', label: 'All', count: history.length }, ...options];
+}
+
+export function filterMerges(history: Task[], repoId: string, query: string) {
+  const needle = query.trim().toLowerCase();
+  if (!repoId && !needle) return history;
+  return history.filter((task) => {
+    if (repoId && repoId !== task.repoId) return false;
+    if (!needle) return true;
+    const number = String(task.prNumber ?? task.number);
+    if (needle.startsWith('#')) return number.startsWith(needle.slice(1));
+    return number.startsWith(needle) || task.title.toLowerCase().includes(needle) || ('@' + task.author).toLowerCase().includes(needle);
+  });
+}
+
+const NO_RUNNING: ReadonlySet<string> = new Set();
+export const selectRunningTasks = makeRunningTaskSelector();
+export const selectRunningRun = (s: RealtimeState, id: string) => selectRunningTasks(s).has(id) ? selectRuns(s).find((run) => run.taskId === id && run.status === 'running') : undefined;
+export { relatedTasks } from '@craftops/contracts';
 
 const groupOf = (task: Task) => STATE_META[task.state].group;
 const GROUP_ORDER = Object.fromEntries(STATE_GROUPS.map((group, index) => [group.id, index])) as Record<Group, number>;
@@ -42,28 +129,35 @@ export const countNeedsYou = (s: RealtimeState) => selectTasks(s).reduce((n, t) 
 /** Found in an enabled repository where the user picks the work, and not asked for yet: nothing runs for it until it is started. */
 export const waitsForStart = (task: Task, repo: Pick<Repo, 'enabled' | 'autoStart'> | undefined) => !!repo?.enabled && awaitsStart(task, repo);
 /** What the user can start, most important first, then the oldest. */
-export function pickable(tasks: Task[], repos: Repo[]): Task[] {
-  const byId = new Map(repos.map((repo) => [repo.id, repo]));
+export function pickable(tasks: Task[], repos: QueueRepo[]): Task[] {
+  const byId = reposById(repos);
   return tasks.filter((t) => waitsForStart(t, byId.get(t.repoId))).sort(byWorkOrder);
 }
 
-/** Work that is going on or coming up: not finished, not set aside, and not something that waits to be started. */
-const isOpen = (task: Task, repos: ReadonlyMap<string, Repo>) => !isShelved(task.state) && !waitsForStart(task, repos.get(task.repoId));
+export const isGroupFilter = (value: unknown): value is GroupFilter => TASK_FILTERS.some((g) => g.id === value);
+const EMPTY_COUNTS = Object.fromEntries(TASK_FILTERS.map(({ id }) => [id, 0])) as Record<GroupFilter, number>;
 
-export const isGroupFilter = (value: unknown): value is GroupFilter => value === 'open' || STATE_GROUPS.some((g) => g.id === value);
+function inGroup(task: Task, group: GroupFilter, repo: QueueRepo | undefined, running: ReadonlySet<string>, searching = false) {
+  switch (group) {
+    case 'open': return !isShelved(task.state) && (searching || !waitsForStart(task, repo));
+    case 'needs-you': return needsAttention(task.state);
+    case 'not-started': return waitsForStart(task, repo);
+    case 'running': return running.has(task.id);
+    default: return task.state === group || groupOf(task) === group;
+  }
+}
 
-/**
- * Tasks per state group, plus `all` and `open`: all but what is done, set aside, or found and not started yet.
- * `repos` tells which tasks wait to be started; they are listed under Backlog.
- */
-export function groupCounts(tasks: Task[], repoId: string | null = null, repos: Repo[] = NONE): Record<GroupFilter | 'all', number> {
-  const byId = new Map(repos.map((repo) => [repo.id, repo]));
-  const counts = { all: 0, open: 0, attention: 0, active: 0, review: 0, waiting: 0, backlog: 0, aside: 0, done: 0 };
+/** Count each task once in its state group and in every matching shortcut, in one pass. */
+export function groupCounts(tasks: Task[], repoId: string | null = null, repos: QueueRepo[] = NONE, running = NO_RUNNING): Record<GroupFilter | 'all', number> {
+  const byId = reposById(repos);
+  const counts = { ...EMPTY_COUNTS, all: 0 };
   for (const task of tasks) {
     if (repoId && task.repoId !== repoId) continue;
+    const repo = byId.get(task.repoId);
     counts.all++;
     counts[groupOf(task)]++;
-    if (isOpen(task, byId)) counts.open++;
+    if (inGroup(task, 'open', repo, running)) counts.open++;
+    for (const { id } of TASK_QUEUES) if (inGroup(task, id, repo, running)) counts[id]++;
   }
   return counts;
 }
@@ -76,14 +170,14 @@ export interface TaskFilter {
 }
 
 /** `repos` tells which tasks wait to be started: the open list leaves those out, unless a search asks for one. */
-export function filterTasks(tasks: Task[], { group, repoId, query }: TaskFilter, repos: Repo[] = NONE): Task[] {
+export function filterTasks(tasks: Task[], { group, repoId, query }: TaskFilter, repos: QueueRepo[] = NONE, running = NO_RUNNING): Task[] {
   const needle = query.trim().toLowerCase().replace(/^#/, '');
-  const byId = new Map(repos.map((repo) => [repo.id, repo]));
+  const byId = reposById(repos);
   return tasks
     .filter(
       (t) =>
-        (group !== 'open' ? groupOf(t) === group : needle ? !isShelved(t.state) : isOpen(t, byId)) &&
         (!repoId || t.repoId === repoId) &&
+        inGroup(t, group, byId.get(t.repoId), running, !!needle) &&
         (!needle || t.title.toLowerCase().includes(needle) || [t.number, t.prNumber].some((n) => n !== null && String(n).startsWith(needle))),
     )
     .sort(group === 'done' ? byFinished : byWorkOrder);
@@ -100,7 +194,7 @@ export function activeWorkers(runs: Run[], tasks: Task[]): Worker[] {
   return runs
     .filter((run) => run.status === 'running')
     .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
-    .map((run) => ({ run, task: tasks.find((t) => t.id === run.taskId) }));
+    .map((run) => ({ run, task: tasksById(tasks).get(run.taskId) }));
 }
 
 /** Live events plus fetched history: one entry per event, newest first, restricted to `level`. */

@@ -1,4 +1,4 @@
-import { ATTENTION_STATES, awaitsApproval, awaitsStart, canRetry, canRunNow, canTakeOver, canTransition, isActive, isTerminal, openedAtOf, TASK_STATES, TaskKind, taskRef, type ActionResult, type AgentRole, type Repo, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
+import { ATTENTION_STATES, awaitsApproval, awaitsStart, canRetry, canRunNow, canTakeOver, canTransition, isActive, isMergedPullRequest, isTerminal, openedAtOf, TASK_STATES, TaskKind, taskRef, type ActionResult, type AgentRole, type Repo, type Task, type TaskAction, type TaskState } from '@craftops/contracts';
 import { isShelved, STATE_GROUPS, STATE_META, type StateMeta } from '@craftops/design-tokens';
 import { wordMatcher } from './fuzzy';
 
@@ -12,15 +12,17 @@ export type SortKey = (typeof SORT_KEYS)[number];
 export const NEEDS_YOU = 'needs-you';
 /** status filter for what the Overview offers under "Pick what to work on" */
 export const NOT_STARTED = 'not-started';
+/** A live run can be triaging a discovered issue, or validating a contributor's PR. */
+export const RUNNING = 'running';
 /** repo id → the repository settings that decide what a task may do */
 export type RepoLookup = ReadonlyMap<string, Pick<Repo, 'enabled' | 'autoStart'>>;
 const NO_REPOS: RepoLookup = new Map();
 export interface TaskView {
-  view: 'table' | 'board';
+  view: 'table' | 'board' | 'tree';
   q: string;
   /** repo id, '' = all */
   repo: string;
-  /** '' = all open work, `NEEDS_YOU`, `NOT_STARTED`, `g:<group>` or a single state */
+  /** '' = all open work, `NEEDS_YOU`, `NOT_STARTED`, `RUNNING`, `g:<group>` or a single state */
   status: string;
   kind: '' | Task['kind'];
   /** '' = all, or '0'…'3' */
@@ -46,10 +48,10 @@ export function parseView(search: string): TaskView {
   const status = p.get('status') ?? '';
   const sort = oneOf(p.get('sort'), SORT_KEYS, DEFAULT_VIEW.sort);
   return {
-    view: oneOf(p.get('view'), ['table', 'board'], 'table'),
+    view: oneOf(p.get('view'), ['table', 'board', 'tree'], 'table'),
     q: p.get('q') ?? '',
     repo: p.get('repo') ?? '',
-    status: status === NEEDS_YOU || status === NOT_STARTED || (TASK_STATES as readonly string[]).includes(status) || STATE_GROUPS.some((g) => `g:${g.id}` === status) ? status : '',
+    status: [NEEDS_YOU, NOT_STARTED, RUNNING, ...TASK_STATES].includes(status) || STATE_GROUPS.some((g) => `g:${g.id}` === status) ? status : '',
     kind: oneOf(p.get('kind'), ['', ...TaskKind.options], ''),
     priority: oneOf(p.get('priority'), ['', '0', '1', '2', '3'], ''),
     blocker: p.get('blocker') === '1',
@@ -76,6 +78,7 @@ export function serializeView(view: TaskView): string {
 export const groupOf = (state: TaskState): StateMeta['group'] => STATE_META[state].group;
 /** The one definition of "needs your attention": blocked, failed and ready for merge review. */
 export const needsYou = (task: Task) => (ATTENTION_STATES as readonly TaskState[]).includes(task.state);
+export const isCurrentReview = (task: Task) => !!task.headSha && task.headSha === task.reviewedSha && !!task.reviewVerdict;
 /** Found in an enabled repository where the user picks the work, and not asked for yet: nothing runs for it until it is started. */
 export const waitsForStart = (task: Task, repos: RepoLookup) => {
   const repo = repos.get(task.repoId);
@@ -91,12 +94,32 @@ export const searchText = (task: Task, repoNames: ReadonlyMap<string, string>) =
 /** Something other than a free slot is holding the task back. */
 export const hasBlocker = (task: Task) => groupOf(task.state) === 'waiting' || groupOf(task.state) === 'attention';
 
-export function filterTasks(tasks: readonly Task[], view: TaskView, repoNames: ReadonlyMap<string, string>, repos: RepoLookup = NO_REPOS): Task[] {
+export type PullRequestSegment = 'attention' | 'new' | 'awaiting' | 'changes' | 'ready' | 'merged';
+
+/** The inspector and the queue must agree on the tab containing a given pull request. */
+export function segmentOf(t: Task): PullRequestSegment | null {
+  if (t.kind !== 'pr_review' && t.prNumber === null) return null;
+  if (isMergedPullRequest(t)) return 'merged';
+  if (t.state === 'ready_for_merge') return 'ready';
+  if (t.state === 'changes_requested') return 'changes';
+  const group = groupOf(t.state);
+  if (group === 'done') return null;
+  if (group === 'review') return 'awaiting';
+  return t.reviewedSha ? 'awaiting' : 'new';
+}
+
+export function filterTasks(tasks: readonly Task[], view: TaskView, repoNames: ReadonlyMap<string, string>, repos: RepoLookup = NO_REPOS, running?: ReadonlySet<string>): Task[] {
   const matches = wordMatcher(view.q);
   const group = view.status.startsWith('g:') ? view.status.slice(2) : null;
+  const statusMatches = (task: Task) => {
+    if (view.status === NEEDS_YOU) return needsYou(task);
+    if (view.status === NOT_STARTED) return waitsForStart(task, repos);
+    if (view.status === RUNNING) return running?.has(task.id);
+    return group ? groupOf(task.state) === group : task.state === view.status;
+  };
   return tasks.filter((t) => {
     if (view.repo && t.repoId !== view.repo) return false;
-    if (view.status === NEEDS_YOU ? !needsYou(t) : view.status === NOT_STARTED ? !waitsForStart(t, repos) : group ? groupOf(t.state) !== group : view.status && t.state !== view.status) return false;
+    if (view.status && !statusMatches(t)) return false;
     // finished work, and what was set aside, is listed on request only: the toggle, or a status filter that names it
     if (!view.done && !view.status && isShelved(t.state)) return false;
     // so is what nobody asked for yet: every enabled repository brings its open issues, and the list is for the work that is going on

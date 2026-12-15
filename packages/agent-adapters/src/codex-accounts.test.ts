@@ -72,6 +72,22 @@ describe('codex accounts', () => {
     expect(accounts.pick()).toMatchObject({ id: OWN, dir: undefined });
   });
 
+  it('recognises an early reset without clearing a separate cooldown or trusting a partial reading', async () => {
+    const { accounts, limits, clock } = setup();
+    const resetsAt = new Date(clock.now + 86_400_000).toISOString();
+    limits[''] = [{ label: 'This week', percent: 100, resetsAt }];
+    await accounts.refresh();
+    limits[''] = [{ label: '5-hour limit', percent: 1, resetsAt }];
+    await accounts.refresh();
+    expect(accounts.list()[0]!.outUntil).toBe(resetsAt);
+    limits[''] = [{ label: 'This week', percent: 0, resetsAt }];
+    await accounts.refresh();
+    expect(accounts.list()[0]!.outUntil).toBeNull();
+    accounts.out(OWN, 60_000);
+    await accounts.refresh();
+    expect(accounts.list()[0]!.outUntil).toBe(new Date(clock.now + 60_000).toISOString());
+  });
+
   it('signs a new account in with the page and the one-time code the CLI gives', async () => {
     const { accounts, signIns } = setup();
     await accounts.refresh();

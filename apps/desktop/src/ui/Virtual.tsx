@@ -5,9 +5,9 @@ import { cn } from './base';
 import { ContextMenu, type MenuItemDef } from './overlays';
 
 /** Scroll offsets survive unmounts (list → detail → back) keyed by `scrollKey`. */
-const savedOffsets = new Map<string, number>();
+const savedOffsets = new Map<string, { top: number; key?: string | null }>();
 
-const ROW_ROLE = { grid: 'row', listbox: 'option', list: 'listitem', log: undefined } as const;
+const ROW_ROLE = { grid: 'row', listbox: 'option', list: 'listitem', log: undefined, tree: 'treeitem' } as const;
 
 export interface VirtualListHandle {
   scrollToIndex: (index: number) => void;
@@ -24,6 +24,9 @@ export interface VirtualListProps<T> {
   label: string;
   rowHeight?: number;
   role?: keyof typeof ROW_ROLE;
+  /** A flat, virtualized tree needs explicit hierarchy information for assistive technology. */
+  treeItem?: (item: T) => { level: number; expanded?: boolean; position: number; siblings: number };
+  initialKey?: string | null;
   /** sticky header row rendered inside the scroller (tables) */
   header?: ReactNode;
   scrollKey?: string;
@@ -45,14 +48,23 @@ export interface VirtualListProps<T> {
   className?: string;
 }
 
-export function VirtualList<T>({ items, getKey, renderRow, label, rowHeight = 32, role = 'list', header, scrollKey, primary, isSelected, onOpen, onToggle, onEndReached, onAtEndChange, handleRef, contentWidth, activeDetail, className }: VirtualListProps<T>) {
+export function VirtualList<T>({ items, getKey, renderRow, label, rowHeight = 32, role = 'list', treeItem, initialKey, header, scrollKey, primary, isSelected, onOpen, onToggle, onEndReached, onAtEndChange, handleRef, contentWidth, activeDetail, className }: VirtualListProps<T>) {
   const scroller = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
-  const [cursor, setCursor] = useState(-1);
-  const active = Math.min(cursor, items.length - 1);
+  const [initial] = useState(() => initialKey ? items.findIndex((item, i) => getKey(item, i) === initialKey) : -1);
+  const [cursor, setCursor] = useState(initial);
+  // Expanding a branch or receiving a live update can move the focused row.
+  const [cursorKey, setCursorKey] = useState(initialKey);
+  const keyed = treeItem && cursorKey ? items.findIndex((item, i) => getKey(item, i) === cursorKey) : -1;
+  const active = keyed >= 0 ? keyed : Math.min(cursor, items.length - 1);
+  const moveTo = (index: number) => {
+    setCursor(index);
+    if (treeItem) setCursorKey(items[index] && getKey(items[index], index));
+  };
   const headerHeight = header ? rowHeight : 0;
   // a primary list always takes the cursor so global j/k can walk it, even when rows have nothing to open
   const interactive = !!(onOpen || onToggle || primary);
+  const saved = scrollKey ? savedOffsets.get(scrollKey) : undefined;
 
   const virtualizer = useVirtualizer({
     count: items.length,
@@ -64,7 +76,8 @@ export function VirtualList<T>({ items, getKey, renderRow, label, rowHeight = 32
     scrollPaddingStart: headerHeight,
     // room for the pinned detail line, so it never covers the cursor row
     scrollPaddingEnd: activeDetail ? rowHeight * 2 : 0,
-    initialOffset: (scrollKey && savedOffsets.get(scrollKey)) || 0,
+    // A fresh deep link takes precedence over a saved position for a different branch.
+    initialOffset: saved && (!initialKey || saved.key === initialKey) ? saved.top : Math.max(0, initial - 1) * rowHeight,
     // first paint (and non-layout environments) renders a screenful instead of nothing
     initialRect: { width: 800, height: 640 },
   });
@@ -79,7 +92,7 @@ export function VirtualList<T>({ items, getKey, renderRow, label, rowHeight = 32
 
   const onScroll = () => {
     const el = scroller.current!;
-    if (scrollKey) savedOffsets.set(scrollKey, el.scrollTop);
+    if (scrollKey) savedOffsets.set(scrollKey, { top: el.scrollTop, key: initialKey });
     const nowAtEnd = el.scrollHeight - el.scrollTop - el.clientHeight < rowHeight;
     if (nowAtEnd !== atEnd.current) {
       atEnd.current = nowAtEnd;
@@ -108,6 +121,26 @@ export function VirtualList<T>({ items, getKey, renderRow, label, rowHeight = 32
       case 'End':
         next = last;
         break;
+      case 'ArrowRight':
+      case 'ArrowLeft': {
+        if (!treeItem || !item) return;
+        e.preventDefault();
+        const { expanded, level } = treeItem(item);
+        const right = e.key === 'ArrowRight';
+        if (expanded === !right) {
+          onOpen?.(item);
+          return;
+        }
+        if (right) {
+          if (!expanded || active === last || treeItem(items[active + 1]!).level <= level) return;
+          next = active + 1;
+        } else {
+          if (level === 1) return;
+          next = active - 1;
+          while (next > 0 && treeItem(items[next]!).level >= level) next--;
+        }
+        break;
+      }
       case 'Enter':
         if (item && onOpen) {
           e.preventDefault();
@@ -125,7 +158,7 @@ export function VirtualList<T>({ items, getKey, renderRow, label, rowHeight = 32
         return;
     }
     e.preventDefault();
-    setCursor(next);
+    moveTo(next);
     virtualizer.scrollToIndex(next);
   };
 
@@ -146,23 +179,29 @@ export function VirtualList<T>({ items, getKey, renderRow, label, rowHeight = 32
       data-active-key={activeItem ? getKey(activeItem, active) : undefined}
       onScroll={onScroll}
       onKeyDown={interactive ? onKeyDown : undefined}
-      onFocus={interactive ? (e) => e.target === e.currentTarget && cursor < 0 && setCursor(0) : undefined}
+      onFocus={interactive ? (e) => e.target === e.currentTarget && cursor < 0 && moveTo(0) : undefined}
       className={cn('group/list relative min-h-0 flex-1 overflow-y-auto', contentWidth && 'overflow-x-auto', interactive ? 'outline-none' : 'focus-inset', className)}
     >
       {header && <div className="sticky top-0 z-10 bg-bg">{header}</div>}
       <div className="relative w-full" style={{ height: virtualizer.getTotalSize(), minWidth: contentWidth }}>
         {virtualizer.getVirtualItems().map((v) => {
           const item = items[v.index]!;
+          const node = treeItem?.(item);
           return (
             <div
               key={v.key}
               id={`${listId}-${v.key}`}
               role={rowRole}
+              aria-level={node?.level}
+              aria-expanded={node?.expanded}
+              aria-setsize={node?.siblings}
+              aria-posinset={node?.position}
               aria-rowindex={role === 'grid' ? v.index + (header ? 2 : 1) : undefined}
               aria-selected={rowRole && isSelected ? isSelected(item) : undefined}
               data-row-key={v.key}
               data-active={v.index === active || undefined}
-              onMouseDown={interactive ? () => setCursor(v.index) : undefined}
+              onMouseDown={interactive ? () => moveTo(v.index) : undefined}
+              onClick={node && onOpen ? () => onOpen(item) : undefined}
               // the cursor ring also stays while this list's context menu is open, so the menu's target is visible
               className="absolute top-0 left-0 w-full outline-ring group-focus-visible/list:data-[active]:outline-2 group-focus-visible/list:data-[active]:-outline-offset-2 in-data-popup-open:data-[active]:outline-2 in-data-popup-open:data-[active]:-outline-offset-2"
               style={{ height: v.size, transform: `translateY(${v.start - headerHeight}px)` }}

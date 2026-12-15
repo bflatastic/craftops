@@ -96,6 +96,19 @@ describe('planDispatch: slots', () => {
     expect(of(decisions, tasks[2]!)).toEqual({ type: 'explain', taskId: tasks[2]!.id, reason: 'Waiting for a free agent slot (2 of 2 in use)' });
   });
 
+  it('allows 50 concurrent agents and holds the 51st even with Run now, leaving validation independent', () => {
+    const cap = policy({ concurrency: { global: 50, perRepo: 50 } });
+    const tasks = Array.from({ length: 50 }, () => task());
+    const urgent = task();
+    const check = task({ state: 'validating' });
+    const decisions = plan({ tasks: [...tasks, urgent, check], globalPolicy: cap, runNow: [urgent.id] });
+    expect(starts(decisions).filter((d) => d.role !== 'validate')).toHaveLength(50);
+    expect(of(decisions, check)).toMatchObject({ type: 'start', role: 'validate' });
+    expect(of(decisions, urgent)).toMatchObject({ type: 'explain', reason: 'All 50 agent slots are in use' });
+    const busy = plan({ tasks: [urgent], activeRuns: tasks.map(() => run()), runNow: [urgent.id] });
+    expect(starts(busy)).toHaveLength(0);
+  });
+
   it('starts a task someone asked to run now beyond the agent limits, and counts it against them for the others', () => {
     const [first, waits, now] = [task({ state: 'discovered' }), task({ state: 'discovered' }), task({ state: 'discovered' })];
     const tight = policy({ concurrency: { global: 1, perRepo: 1, perProvider: { claude: 1 } } });
@@ -160,6 +173,18 @@ describe('planDispatch: slots', () => {
 });
 
 describe('planDispatch: scope locks', () => {
+  it('starts independent files first when slots are scarce, without delaying overlapping work in a free slot', () => {
+    const a = task({ scope: ['docs/ui-parity.md'] });
+    const b = task({ scope: ['./docs/ui-parity.md'] });
+    const c = task({ scope: ['docs/playback.md'] });
+    const tasks = [a, b, c];
+    expect(starts(plan({ tasks })).map((d) => d.taskId)).toEqual([a.id, c.id]);
+    expect(starts(plan({ tasks, globalPolicy: roomy })).map((d) => d.taskId)).toEqual([a.id, c.id, b.id]);
+    expect(starts(plan({ tasks: [a, b] }))).toHaveLength(2);
+    expect(starts(plan({ tasks, runNow: [b.id] })).map((d) => d.taskId)).toEqual([a.id, b.id]);
+    expect(starts(plan({ tasks: [a, b, { ...c, priority: 3 }] })).map((d) => d.taskId)).toEqual([a.id, b.id]);
+  });
+
   it('by default lets tasks work on the same files side by side, and holds only shared files alone', () => {
     const a = task({ scope: ['src/canvas/', 'package.json'] });
     const b = task({ scope: ['src/canvas/tools/x.ts'] });
@@ -198,6 +223,59 @@ describe('planDispatch: scope locks', () => {
     expect(of(held, queued)).toMatchObject({ type: 'move', to: 'waiting_scope_lock', blockedByTaskIds: [holder.id] });
     expect(of(held, waiting)).toBeUndefined();
     expect(of(plan({ tasks: [holder, waiting] }), waiting)).toMatchObject({ type: 'move', to: 'queued' });
+  });
+
+  it.each([true, false])('keeps an older waiter ahead of new work while requeueing (shareFiles %s)', (shareFiles) => {
+    const globalPolicy = shareFiles ? roomy : turns;
+    const scope = ['package.json'];
+    const older = task({ state: 'waiting_scope_lock', headSha: 'abc', scope });
+    const newer = task({ scope });
+    const independent = task();
+    const tasks = [newer, older, independent];
+    const released = plan({ tasks, globalPolicy });
+    expect(of(released, older)).toMatchObject({ type: 'move', to: 'queued' });
+    expect(of(released, newer)).toMatchObject({ type: 'move', to: 'waiting_scope_lock', blockedByTaskIds: [older.id] });
+    expect(starts(released).map((d) => d.taskId)).toEqual([independent.id]);
+    const next = plan({ tasks: [{ ...newer, state: 'waiting_scope_lock' }, { ...older, state: 'queued' }], globalPolicy });
+    expect(starts(next)).toMatchObject([{ taskId: older.id, lockPaths: scope }]);
+
+    // Backoff, unfinished dependencies and higher priority work all take precedence.
+    expect(of(plan({ tasks, globalPolicy, taskNotBefore: { [older.id]: NOW + MIN } }), newer)?.type).toBe('start');
+    expect(of(plan({ tasks: [{ ...older, dependsOn: [newer.id] }, newer], globalPolicy }), newer)?.type).toBe('start');
+    expect(of(plan({ tasks: [older, { ...newer, priority: 1 }], globalPolicy }), newer)?.type).toBe('start');
+  });
+
+  it('keeps a requeued writer first for an exclusive file even when another file overlaps', () => {
+    const unrelated = task({ scope: ['src/app.ts'] });
+    const older = task({ scope: ['src/app.ts', 'package.json'] });
+    const newer = task({ state: 'waiting_scope_lock', scope: ['package.json'] });
+    const decisions = plan({ tasks: [newer, older, unrelated], globalPolicy: roomy });
+    expect(starts(decisions).map((d) => d.taskId)).toEqual([unrelated.id, older.id]);
+    expect(of(decisions, newer)).toBeUndefined();
+  });
+
+  it('reacquires only missing strict locks when sharing was switched off during validation', () => {
+    const scope = ['src/', 'docs/guide.md'];
+    const revision = task({ state: 'revising', headSha: 'abc', scope });
+    const other = task({ scope: ['src/app.ts'] });
+    const input = { tasks: [other, revision], globalPolicy: turns };
+    const initial = plan(input);
+    expect(of(initial, revision)).toMatchObject({ type: 'start', stage: 'revising', lockPaths: scope });
+    expect(of(initial, other)).toMatchObject({ type: 'move', to: 'waiting_scope_lock', blockedByTaskIds: [revision.id] });
+
+    const own = { taskId: revision.id, repoId: 'r1', paths: ['./docs/', 'src/other.ts'] };
+    expect(of(plan({ ...input, locks: [own] }), revision)).toMatchObject({ type: 'start', lockPaths: ['src/'] });
+    expect(of(plan({ ...input, locks: [{ ...own, paths: scope }] }), revision)).toMatchObject({ type: 'start', lockPaths: [] });
+    const held = { taskId: 'another', repoId: 'r1', paths: other.scope };
+    expect(of(plan({ ...input, locks: [own, held] }), revision)).toMatchObject({ type: 'explain', reason: expect.stringContaining(held.taskId) });
+  });
+
+  it('respects a writer already running without an exclusive lock when sharing is disabled', () => {
+    const writer = task({ state: 'implementing', scope: ['src/'] });
+    const next = task({ scope: ['src/app.ts'] });
+    const input = { tasks: [writer, next], activeRuns: [run({ taskId: writer.id })] };
+    expect(of(plan({ ...input, globalPolicy: turns }), next)).toMatchObject({ type: 'move', to: 'waiting_scope_lock', blockedByTaskIds: [writer.id] });
+    expect(of(plan({ ...input, globalPolicy: roomy }), next)).toMatchObject({ type: 'start', lockPaths: [] });
   });
 
   it('treats "*" as a lock on the whole repository, but only that repository', () => {

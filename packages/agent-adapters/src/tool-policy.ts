@@ -8,8 +8,8 @@ export interface ToolDecision {
 const ALLOW: ToolDecision = { allow: true };
 const deny = (reason: string): ToolDecision => ({ allow: false, reason });
 
-const FILE_TOOLS = new Set(['Read', 'Grep', 'Glob', 'Edit', 'Write', 'NotebookEdit']);
-const READING_TOOLS = new Set(['Read', 'Grep', 'Glob']);
+export const READING_TOOLS: ReadonlySet<string> = new Set(['Read', 'Grep', 'Glob']);
+const FILE_TOOLS = new Set([...READING_TOOLS, 'Edit', 'Write', 'NotebookEdit']);
 /** the list of steps an agent keeps for itself */
 export const TASK_LIST_TOOLS = ['TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'];
 /** input fields of the file tools that name a path or a path pattern */

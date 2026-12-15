@@ -15,6 +15,7 @@ const EVENT_KINDS = new Map<string, GitHubEvent['kind']>([
   ['pull_request', 'pull_request'],
   ['pull_request_review', 'pull_request'],
   ['pull_request_review_comment', 'pull_request'],
+  ['pull_request_review_thread', 'pull_request'],
   ['check_suite', 'check'],
   ['check_run', 'check'],
   ['status', 'check'],

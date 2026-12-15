@@ -19,9 +19,11 @@ import {
   PolicyUpdate,
   PushRegistration,
   RepoPatch,
+  ReferenceApp,
   ROLE_RANK,
   ROUTES,
   SendMessage,
+  SendFixes,
   TaskAction,
   type ActionResult,
   type Actor,
@@ -238,6 +240,7 @@ export function createServer(core: Core, opts: ServerOptions): FastifyInstance {
       });
 
       api.get(ROUTES.snapshot, () => core.snapshot());
+      api.get(ROUTES.mergedPullRequests, () => core.mergedPullRequests());
       api.post(ROUTES.tasks, { ...operator, bodyLimit: CHAT_BODY_LIMIT }, (req) => core.createTask(parse(NewTask, req.body), actorOf(req), deviceOf(req).name));
       api.get<Id>(pattern(ROUTES.task), (req) => found(core.taskDetail(req.params.id), 'Task'));
       api.post<Id>(pattern(ROUTES.taskActions), operator, (req) => {
@@ -245,6 +248,7 @@ export function createServer(core: Core, opts: ServerOptions): FastifyInstance {
         found(core.taskDetail(req.params.id), 'Task');
         return core.taskAction(req.params.id, action, actorOf(req));
       });
+      api.post<Id>(pattern(ROUTES.sendFixes), operator, (req) => core.sendFixes(req.params.id, parse(SendFixes, req.body), actorOf(req)));
       api.post(ROUTES.tasksBulk, operator, (req) => {
         const { taskIds, action } = parse(BulkTaskAction, req.body);
         adminIfDelete(req, action);
@@ -296,6 +300,7 @@ export function createServer(core: Core, opts: ServerOptions): FastifyInstance {
       api.patch<Id>(pattern(ROUTES.repo), admin, (req) => found(core.patchRepo(req.params.id, parse(RepoPatch, req.body), actorOf(req)), 'Repository'));
       api.post(ROUTES.reposSync, admin, (req) => core.syncRepos(actorOf(req)));
       api.post<Id>(pattern(ROUTES.repoRoadmap), operator, (req) => core.readRoadmap(req.params.id, actorOf(req)));
+      api.post<Id>(pattern(ROUTES.repoCompare), operator, (req) => core.readRoadmap(req.params.id, actorOf(req), parse(ReferenceApp, req.body)));
       api.get(ROUTES.setupHealth, () => core.setupHealth());
 
       const accounts = () => found(core.accounts, 'Accounts');

@@ -23,6 +23,7 @@ import {
   ServerStatus,
   SetupHealth,
   Snapshot,
+  Task,
   TaskDetail,
   UsageReport,
 } from '@craftops/contracts';
@@ -36,9 +37,11 @@ const DAY = 24 * 60 * 60 * 1000;
 /** Every authenticated route of the contract, with the lowest role allowed to call it and a valid request. */
 const PROTECTED: Array<{ method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; role: DeviceRole; body?: unknown; status?: number; schema?: z.ZodType }> = [
   { method: 'GET', path: ROUTES.snapshot, role: 'viewer', schema: Snapshot },
+  { method: 'GET', path: ROUTES.mergedPullRequests, role: 'viewer', schema: z.array(Task).length(1) },
   { method: 'GET', path: ROUTES.task('t1'), role: 'viewer', schema: TaskDetail },
   { method: 'POST', path: ROUTES.tasks, role: 'operator', body: { repoId: 'r1', type: 'fix', title: 'Login loops', text: 'It redirects forever' }, schema: ActionResult },
   { method: 'POST', path: ROUTES.taskActions('t1'), role: 'operator', body: { action: 'pause' }, schema: ActionResult },
+  { method: 'POST', path: ROUTES.sendFixes('t1'), role: 'operator', body: { targetTaskId: 'pr90', sourceHeadSha: 'bb94426', targetHeadSha: '0e05244' }, schema: ActionResult },
   { method: 'POST', path: ROUTES.tasksBulk, role: 'operator', body: { taskIds: ['t1', 'missing'], action: { action: 'reprioritize', priority: 0 } }, schema: z.array(ActionResult).length(2) },
   { method: 'POST', path: ROUTES.taskMessages('t1'), role: 'operator', body: { text: 'Use the existing dialog', attachments: [{ name: 'shot.png', mime: 'image/png', data: 'AAAA' }] }, schema: ActionResult },
   { method: 'POST', path: ROUTES.taskMessagesNow('t1'), role: 'operator', body: {}, schema: ActionResult },
@@ -56,6 +59,7 @@ const PROTECTED: Array<{ method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; pa
   { method: 'PATCH', path: ROUTES.repo('r1'), role: 'admin', body: { enabled: false }, schema: Repo },
   { method: 'POST', path: ROUTES.reposSync, role: 'admin', body: {}, schema: z.array(Repo) },
   { method: 'POST', path: ROUTES.repoRoadmap('r1'), role: 'operator', body: {}, schema: ActionResult },
+  { method: 'POST', path: ROUTES.repoCompare('r1'), role: 'operator', body: { product: 'Example Studio', focus: 'Vector export' }, schema: ActionResult },
   { method: 'GET', path: ROUTES.setupHealth, role: 'viewer', schema: SetupHealth },
   { method: 'POST', path: ROUTES.accountSignIn, role: 'admin', body: { email: 'second@example.com' }, schema: AgentAccount },
   { method: 'POST', path: ROUTES.accountCode('account-2'), role: 'admin', body: { code: 'abcd#efgh' }, status: 404, schema: ApiError },

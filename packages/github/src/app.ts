@@ -2,6 +2,7 @@ import { App, Octokit } from 'octokit';
 import { repoSlug } from '@craftops/contracts';
 import type { CiCheck, GitHubPort, RepoRef, WorkItem } from '@craftops/contracts';
 import type { GitHubAppConfig, GitHubUserConfig } from './config';
+import { createThreadReader } from './threads';
 
 type Issue = Awaited<ReturnType<Octokit['rest']['issues']['get']>>['data'];
 type Pull = Awaited<ReturnType<Octokit['rest']['pulls']['get']>>['data'];
@@ -59,7 +60,17 @@ const logExcerpt = (log: string): string => {
   const text = log.replace(/\u001b\[[0-9;]*m/g, '').replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /gm, '');
   const marked = text.lastIndexOf('##[error]');
   const end = marked < 0 ? text.length : text.indexOf('\n', marked) + 1 || text.length;
-  return text.slice(Math.max(0, end - LOG_EXCERPT), end).trim();
+  const start = Math.max(0, end - LOG_EXCERPT);
+  // Long test runs can bury the original failure under thousands of successful checks.
+  // Keep the cause as well as the final summary within the same prompt budget.
+  if (start > 0) {
+    const failure = text.slice(0, start).search(/^(?:thread [^\n]* panicked at |test [^\n]* \.\.\. FAILED\r?$|error\[E\d+\]:|##\[error\])/m);
+    if (failure >= 0) {
+      const cause = text.slice(failure, failure + 2500).trim() + '\n…\n';
+      return cause + text.slice(start + cause.length, end).trim();
+    }
+  }
+  return text.slice(start, end).trim();
 };
 
 /** Rejection handler: resolves to the fallback for the listed HTTP statuses and rethrows everything else, rate limits included. */
@@ -83,9 +94,16 @@ function requiredWhenRefused(error: unknown): string[] {
 }
 
 function toRateLimitError(error: unknown): Error | null {
-  const { status, message = '', response } = (error ?? {}) as { status?: number; message?: string; response?: { headers?: Record<string, string | number | undefined> } };
-  const headers = response?.headers ?? {};
-  const limited = status === 429 || (status === 403 && (headers['x-ratelimit-remaining'] === '0' || headers['retry-after'] !== undefined || /\bsecondary rate\b/i.test(message)));
+  type Headers = Record<string, string | number | undefined>;
+  type GraphErrors = { type?: string }[];
+  const { status, message = '', response, headers: graphHeaders, errors } = (error ?? {}) as {
+    status?: number; message?: string; response?: { headers?: Headers; data?: { errors?: GraphErrors } }; headers?: Headers; errors?: GraphErrors;
+  };
+  const headers = response?.headers ?? graphHeaders ?? {};
+  // GraphQL can report a rate limit inside an HTTP 200.
+  const graphErrors = errors ?? response?.data?.errors;
+  const limited = (Array.isArray(graphErrors) && graphErrors.some((e) => e?.type === 'RATE_LIMITED')) || status === 429 ||
+    (status === 403 && (headers['x-ratelimit-remaining'] === '0' || headers['retry-after'] !== undefined || /\bsecondary rate\b/i.test(message)));
   if (!limited) return null;
   const retryAfter = Number(headers['retry-after']);
   const reset = Number(headers['x-ratelimit-reset']);
@@ -105,6 +123,9 @@ const surfaceRateLimit = () => {};
 
 // a 5xx can hide a create that landed, so creates are sent once; the caller looks for the result before trying again
 const SEND_ONCE = { request: { retries: 0 } };
+
+/** Consistent with GitHub's refusal responses, so the scheduler leaves the PR open. */
+const mergeRefused = (message: string, status = 405) => Object.assign(new Error(message), { status });
 
 /** Shares in-flight and resolved lookups; a rejection is evicted so the next call tries again. */
 function cached<K, V>(cache: Map<K, Promise<V>>, key: K, load: () => Promise<V>): Promise<V> {
@@ -196,6 +217,9 @@ function createPort(identity: Identity): GitHubPort {
 
   const on = async (repo: RepoRef) => ({ at: { owner: repo.owner, repo: repo.name } satisfies RepoParams, gh: await identity.client(repo) });
 
+  const listIssues = (gh: Octokit, at: RepoParams, since?: string) =>
+    gh.paginate(gh.rest.issues.listForRepo, { ...at, state: since ? 'all' : 'open', since, per_page: 100 });
+
   const withPull = async (gh: Octokit, at: RepoParams, repo: RepoRef, issue: Issue) =>
     toWorkItem(repo, issue, issue.pull_request ? (await gh.rest.pulls.get({ ...at, pull_number: issue.number })).data : null);
 
@@ -205,7 +229,7 @@ function createPort(identity: Identity): GitHubPort {
   };
 
   /** Status-check contexts the branch requires, from classic protection and from rulesets. */
-  const requiredContexts = async (gh: Octokit, at: RepoParams, branch: string) => {
+  const readRequiredContexts = async (gh: Octokit, at: RepoParams, branch: string) => {
     const sources = await Promise.all([
       gh.rest.repos.getBranch({ ...at, branch }).then(({ data }) => {
         const classic = data.protection?.required_status_checks;
@@ -218,6 +242,18 @@ function createPort(identity: Identity): GitHubPort {
     return sources.flat();
   };
 
+  // Share only concurrent reads of the same branch rules. Checks and statuses
+  // stay per commit, and the next pass always asks for fresh rules.
+  const readingRules = new Map<string, Promise<string[]>>();
+  const requiredContexts = (gh: Octokit, at: RepoParams, branch: string) => {
+    const key = `${at.owner}/${at.repo}:${branch}`;
+    const current = readingRules.get(key);
+    if (current) return current;
+    const pending = readRequiredContexts(gh, at, branch).finally(() => readingRules.delete(key));
+    readingRules.set(key, pending);
+    return pending;
+  };
+
   const port: GitHubPort = {
     personal: identity.personal,
     botLogin: () => cached(logins, 'self', identity.login),
@@ -226,8 +262,14 @@ function createPort(identity: Identity): GitHubPort {
     async listWorkItems(repo, since) {
       const { gh, at } = await on(repo);
       // one listing covers issues and PRs; with `since` it also returns what was closed in the meantime
-      const issues = await gh.paginate(gh.rest.issues.listForRepo, { ...at, state: since ? 'all' : 'open', since, per_page: 100 });
+      const issues = await listIssues(gh, at, since);
       return Promise.all(issues.map((issue) => withPull(gh, at, repo, issue)));
+    },
+
+    async listOpenTitles(repo) {
+      const { gh, at } = await on(repo);
+      return (await listIssues(gh, at)).filter((issue) => issue.state === 'open')
+        .map(({ number, title, pull_request }) => ({ kind: pull_request ? 'pull_request' as const : 'issue' as const, number, title }));
     },
 
     async getWorkItem(repo, number) {
@@ -265,8 +307,9 @@ function createPort(identity: Identity): GitHubPort {
       const job = /\/actions\/runs\/\d+\/job\/(\d+)/.exec(url)?.[1];
       if (!job) return null;
       const { gh, at } = await on(repo);
-      const log = await gh.rest.actions.downloadJobLogsForWorkflowRun({ ...at, job_id: Number(job) }).then((response) => response.data, onStatus({ 404: null, 410: null }));
-      return typeof log === 'string' ? logExcerpt(log) : null;
+      const log: unknown = await gh.rest.actions.downloadJobLogsForWorkflowRun({ ...at, job_id: Number(job) }).then((response) => response.data, onStatus({ 404: null, 410: null }));
+      if (typeof log === 'string') return logExcerpt(log);
+      return log instanceof ArrayBuffer || log instanceof Uint8Array ? logExcerpt(new TextDecoder().decode(log)) : null;
     },
 
     async getPullRequestDiff(repo, number) {
@@ -280,6 +323,15 @@ function createPort(identity: Identity): GitHubPort {
       const comments = await gh.paginate(gh.rest.issues.listComments, { ...at, issue_number: number, per_page: 100 });
       return comments.map((c) => ({ kind: 'comment' as const, author: c.user?.login ?? '', at: c.created_at, state: null, path: null, line: null, body: c.body ?? '' }));
     },
+
+    getPullRequestThreads: createThreadReader(async (repo, query, variables) => {
+      const { gh } = await on(repo);
+      try {
+        return await gh.graphql(query, variables);
+      } catch (error) {
+        throw toRateLimitError(error) ?? error;
+      }
+    }),
 
     async getPullRequestDiscussion(repo, number) {
       const { gh, at } = await on(repo);
@@ -324,14 +376,18 @@ function createPort(identity: Identity): GitHubPort {
       await undraft(gh, (await gh.rest.pulls.get({ ...at, pull_number: number })).data);
     },
 
-    async mergePullRequest(repo, number, sha, title) {
+    async mergePullRequest(repo, number, sha, title, expectedBaseRef) {
       const { gh, at } = await on(repo);
       const { data: pr } = await gh.rest.pulls.get({ ...at, pull_number: number });
-      // a draft cannot be merged
+      if (pr.head.sha !== sha) throw mergeRefused('The reviewed head has changed.', 409);
+      if (expectedBaseRef !== undefined && pr.base.ref !== expectedBaseRef) throw mergeRefused('The reviewed target branch has changed.', 409);
+      if (pr.base.repo.allow_merge_commit === false) throw mergeRefused('This repository disables merge commits. CraftOps requires the original PR history.');
       await undraft(gh, pr);
-      // always squashed: the base branch gets one commit per pull request, named by `title` or else as the pull request is, and
-      // described as it is; a repository that allows no squash refuses. `sha` makes GitHub refuse when the head is no longer the reviewed commit.
-      await gh.rest.pulls.merge({ ...at, pull_number: number, sha, merge_method: 'squash', commit_title: `${title ?? pr.title} (#${number})`, commit_message: pr.body ?? '' });
+      const commit_title = `Merge pull request #${number}${pr.head.repo ? ` from ${pr.head.repo.owner.login}/${pr.head.ref}` : ''}`;
+      const commit_message = [title ?? pr.title, pr.body].filter(Boolean).join('\n\n');
+      const { data } = await gh.rest.pulls.merge({ ...at, pull_number: number, sha, merge_method: 'merge', commit_title, commit_message, ...SEND_ONCE });
+      if (!data.merged || !data.sha) throw mergeRefused(data.message || 'GitHub did not confirm a merge commit.');
+      return data.sha;
     },
 
     async findOpenPrByHead(repo, headBranch) {

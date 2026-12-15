@@ -7,19 +7,21 @@ import { z } from 'zod';
 export const HARD_RULES = {
   pushToProtectedBranch: false,
   forcePush: false,
+  squashOrRebasePrs: false,
   workerCanPublish: false,
   expandRepositoryPermissions: false,
+  maxConcurrentAgents: 50,
   /** revision loops can be lowered by policy but never raised above this */
   maxRevisionsCeiling: 20,
 } as const;
 
 /**
- * The models each provider is known to take, offered in the Rules editors (for Codex: what its own model list shows, 2026-12-06).
+ * Models offered in the Rules editors. Codex choices follow its visible model list (2026-12-15).
  * `default` is the model the provider's own app is set to. Any other id can still be written in the YAML.
  */
 export const MODEL_IDS: Readonly<Record<string, readonly string[]>> = {
   claude: ['default', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
-  codex: ['default', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-luna'],
+  codex: ['default', 'gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-luna'],
 };
 
 const RoleModel = z.object({
@@ -50,8 +52,8 @@ export const Policy = z.object({
     .prefault({}),
   concurrency: z
     .object({
-      global: z.number().int().min(1).max(16).default(2).describe('Maximum AI agents running at once across all repositories, including triage and review.'),
-      perRepo: z.number().int().min(1).max(16).default(2).describe('Maximum AI agents running at once in a single repository.'),
+      global: z.number().int().min(1).max(HARD_RULES.maxConcurrentAgents).default(2).describe('Maximum AI agents running at once across all repositories, including triage and review.'),
+      perRepo: z.number().int().min(1).max(HARD_RULES.maxConcurrentAgents).default(2).describe('Maximum AI agents running at once in a single repository.'),
       perProvider: z.record(z.string(), z.number().int().min(0)).default({}).describe('Optional cap per provider, e.g. { codex: 1 }.'),
       validation: z.number().int().min(1).max(8).default(1).describe('Deterministic validation jobs (build/test) running at once. These use CPU, not AI slots.'),
       builds: z.number().int().min(1).max(16).default(2).describe('Build and test commands the agents themselves run at once, across all repositories. The others wait their turn before they start, so a few finish quickly instead of many starving each other. One build is also held to its share of the processor cores.'),
@@ -102,6 +104,8 @@ export const Policy = z.object({
   review: z
     .object({
       required: z.boolean().default(true).describe('Require an independent review before a draft PR is opened.'),
+      screenContributors: z.boolean().default(true).describe('Before spending review tokens, wait for the author to clear failed CI or conflicts CraftOps cannot fix. Pending checks run alongside review.'),
+      codeRabbit: z.enum(['off', 'blocking', 'all']).default('blocking').describe('Wait for unresolved CodeRabbit threads on community PRs. Blocking covers major and critical findings. All requires verified thread status before merging.'),
       maxRevisions: z.number().int().min(0).max(HARD_RULES.maxRevisionsCeiling).default(10).describe('How many times the implementer may revise after review findings, or a failing check, before the task is blocked and waits for you.'),
       strictRounds: z.number().int().min(1).max(HARD_RULES.maxRevisionsCeiling + 1).default(2).describe('How many rounds of review hold a change CraftOps wrote to every "major" finding. After them only a "blocking" finding sends it back: what is left is fixed in a follow-up task once the pull request is merged. Set it above the revision limit to never let a major finding through.'),
       escalateComplexReview: z.boolean().default(false).describe('Use the complex-review model for high-risk changes.'),
@@ -118,6 +122,7 @@ export const Policy = z.object({
   models: z
     .object({
       triage: RoleModel.default({ provider: 'claude', model: 'claude-haiku-5-5' }),
+      plan: RoleModel.default({ provider: 'codex', model: 'gpt-6.2-astra', reasoningEffort: 'high' }),
       implement: RoleModel.default({ provider: 'claude', model: 'claude-sonnet-5-5' }),
       implementComplex: RoleModel.default({ provider: 'claude', model: 'claude-opus-5-5' }),
       review: RoleModel.default({ provider: 'codex', model: 'default', reasoningEffort: 'medium' }),
@@ -142,12 +147,12 @@ export const Policy = z.object({
       autoMerge: z
         .boolean()
         .default(false)
-        .describe('Merge CraftOps’s own pull request by itself once the independent review approved that exact commit and the required checks passed. Off = a human merges. Other people’s pull requests have their own switch.'),
+        .describe('Merge CraftOps pull requests after independent approval and required checks on the exact commit. Every merge keeps the original commits and authors. If GitHub blocks merge commits, the PR stays open.'),
       autoMergeReviewedPrs: z
         .boolean()
         .default(false)
         .describe(
-          'Merge a pull request it reviewed (someone else’s) by itself once the review approved that exact commit and, where CI is required, its checks passed. Off = a maintainer merges. Where CI is not required the review alone decides, so leave this off for repositories that take pull requests from strangers. A change to a restricted path is always left to a human.',
+          'Merge community pull requests with a merge commit that keeps the original history. The exact commit needs review approval and any required CI checks. Without required CI, review alone decides, so leave this off for repositories that accept outside contributions. Restricted files always require a human.',
         ),
       deleteMergedBranches: z
         .boolean()
@@ -160,6 +165,7 @@ export const Policy = z.object({
           'Fix someone else’s pull request itself: what its review says must change, and a CI check that fails on a commit the review approved. The fix is reviewed like any change, then pushed as new commits on top of theirs, never as a force push. Only works with validation.runContributorCode set to "host", because building and checking the fix runs the pull request’s code on this computer. Off = the author is told what to change, and which check failed, and you can still have one pull request fixed with Take over on its task. A pull request the review approved that only conflicts with its base branch is brought up to date either way, the same way and under the same condition. So is a pull request you opened yourself, when CraftOps is signed in to GitHub as you: it is fixed either way, because there is no other author to ask.',
         ),
       postReviewComments: z.boolean().default(false).describe('Post review feedback on contributor PRs as a single comment. Off = feedback stays in CraftOps.'),
+      preflightComment: z.string().max(1500).default('').describe('Optional GitHub message when a community PR needs attention before review. Use {reason} for the next step. Blank keeps these notices local. Requires posting review comments.'),
       askReporters: z
         .boolean()
         .default(false)
@@ -175,7 +181,7 @@ export const Policy = z.object({
         .array(z.string())
         .default([])
         .describe(
-          'The documents features are taken from when you ask for a repository’s roadmap to be read, as paths in the repository (for example ROADMAP.md or docs/parity.md). Empty = CraftOps looks for roadmap, parity, TODO and plan documents itself; the finished roadmap task says which it used. The implement model does the reading.',
+          'Repository paths for the planning model to read, such as ROADMAP.md or docs/parity.md. Leave empty to discover roadmap, parity, TODO and plan documents automatically. Each scan lists its sources.',
         ),
     })
     .prefault({}),

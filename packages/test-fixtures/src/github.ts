@@ -164,10 +164,12 @@ export function createFakeGitHub(seed: FakeGitHubSeed): FakeGitHub {
     async markReadyForReview(repo, number) {
       get(repo, number).draft = false;
     },
-    async mergePullRequest(repo, number, sha) {
+    async mergePullRequest(repo, number, sha, _title, expectedBaseRef) {
       // as GitHub does when the head moved after the caller looked
       if (get(repo, number).pr?.headSha !== sha) throw Object.assign(new Error('Head branch was modified. Review and try the merge again.'), { status: 409 });
+      if (expectedBaseRef && get(repo, number).pr?.baseRef !== expectedBaseRef) throw Object.assign(new Error('The target branch changed.'), { status: 409 });
       api.merge(repo, number);
+      return fakeSha(`${repoSlug(repo)}#${number}:merge:${sha}`);
     },
     async deleteBranch(repo, branch, sha) {
       const r = state(repo);

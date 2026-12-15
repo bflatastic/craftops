@@ -9,10 +9,15 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ValidationCommand } from '@craftops/contracts';
 import { containerArgs, createWorkspaceManager } from './index';
+import * as proc from './proc';
 
 const tmp = mkdtempSync(join(tmpdir(), 'craftops-worker-'));
-afterAll(() => rm(tmp, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }));
-afterEach(() => vi.unstubAllEnvs());
+// Windows can keep Git files open briefly. Allow the configured retries plus the directory walk.
+afterAll(() => rm(tmp, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }), 45_000);
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const commitIn = (repo: string, message: string) => {
@@ -79,6 +84,63 @@ describe('workspace manager', { timeout: 90_000 }, () => {
     expect(await manager.push(ws.path, { branch: 'agent/t1', remoteUrl: remote, authHeader: null })).toEqual({ sha: commit!.sha });
     expect(sh(remote, 'rev-parse', 'refs/heads/agent/t1')).toBe(commit!.sha);
     expect(sh(remote, 'rev-parse', 'refs/heads/main')).toBe(initSha);
+  });
+
+  it('limits incremental review to the two pinned commits and falls back without a common history', async () => {
+    const { manager, prepare } = fixture();
+    const ws = await prepare('review');
+    const path = join(ws.path, 'src', 'review.txt');
+    writeFileSync(path, 'before\n');
+    const first = (await manager.commitAll(ws.path, 'First'))!.sha;
+    writeFileSync(path, 'after\n');
+    const second = (await manager.commitAll(ws.path, 'Second'))!.sha;
+    writeFileSync(path, 'not committed\n');
+    const diff = await manager.revisionPatch!(ws.path, first, second);
+    expect(diff).toContain('+after');
+    expect(diff).not.toContain('not committed');
+    expect(await manager.revisionPatch!(ws.path, second, first)).toBeUndefined();
+    expect(await manager.revisionPatch!(ws.path, 'a'.repeat(40), second)).toBeUndefined();
+  });
+
+  it('reads a fix reference including committed, staged and unstaged changes without touching the source', async () => {
+    const { manager, prepare, root } = fixture();
+    const ws = await prepare('issue-87');
+    writeFileSync(join(ws.path, 'src', 'app.txt'), 'implemented\n');
+    writeFileSync(join(ws.path, '.gitignore'), 'build.log\n');
+    const { sha } = (await manager.commitAll(ws.path, 'feat: implement'))!;
+    writeFileSync(join(ws.path, 'src', 'test.txt'), 'regression test\n');
+    sh(ws.path, 'add', 'src/test.txt');
+    writeFileSync(join(ws.path, 'README.md'), 'review fix\n');
+    writeFileSync(join(ws.path, 'build.log'), 'ignored\n');
+
+    const index = join(root, 'repos', 'acme__widgets.git', 'worktrees', 'issue-87', 'index');
+    const before = readFileSync(index);
+    const patch = await manager.fixReference!('issue-87', ws.baseSha, sha);
+    expect(patch).toContain('+implemented');
+    expect(patch).toContain('+regression test');
+    expect(patch).toContain('+review fix');
+    expect(patch).not.toContain('+ignored');
+    expect(readFileSync(index)).toEqual(before);
+    expect(readFileSync(join(ws.path, 'README.md'), 'utf8')).toBe('review fix\n');
+    expect(await manager.headSha(ws.path)).toBe(sha);
+    expect((await manager.diff(ws.path, ws.baseSha)).patch).not.toContain('+review fix');
+  });
+
+  it('refuses a fix reference for a missing, stale, incomplete or tampered source', async () => {
+    const { manager, prepare } = fixture();
+    const ws = await prepare('issue-87');
+    const read = (id = 'issue-87') => manager.fixReference!(id, ws.baseSha, ws.headSha);
+    await expect(read('../other')).rejects.toMatchObject({ name: 'InvalidInputError' });
+    await expect(read('missing')).rejects.toThrow(/no local workspace/);
+    writeFileSync(join(ws.path, 'test.txt'), 'draft\n');
+    await expect(read()).rejects.toThrow(/untracked files/);
+    await manager.commitAll(ws.path, 'test: add coverage');
+    await expect(read()).rejects.toThrow(/different commit/);
+    const pointer = join(ws.path, '.git');
+    renameSync(pointer, join(ws.path, 'saved-pointer'));
+    writeFileSync(pointer, 'unexpected');
+    await expect(read()).rejects.toMatchObject({ name: 'WorktreeTamperedError' });
+    expect(readFileSync(pointer, 'utf8')).toBe('unexpected');
   });
 
   it('refuses to push outside the bot prefix', async () => {
@@ -246,6 +308,10 @@ describe('workspace manager', { timeout: 90_000 }, () => {
     expect(await manager.mergeBase(ws.path, 'main')).toEqual({ baseSha: main, conflicts: ['src/app.txt'] });
     expect(await manager.headSha(ws.path)).toBe(theirs);
     expect(readFileSync(join(ws.path, 'src', 'app.txt'), 'utf8')).toContain('<<<<<<<');
+    // A premature git add is not proof that the markers have actually been resolved.
+    sh(ws.path, 'add', 'src/app.txt');
+    await expect(manager.commitAll(ws.path, 'premature resolution')).rejects.toThrow(/conflict markers/);
+    expect(await manager.headSha(ws.path)).toBe(theirs);
     // an interrupted run asks again: the half-finished merge is started over, edits included
     writeFileSync(join(ws.path, 'src', 'app.txt'), 'half resolved\n');
     expect(await manager.mergeBase(ws.path, 'main')).toEqual({ baseSha: main, conflicts: ['src/app.txt'] });
@@ -264,6 +330,227 @@ describe('workspace manager', { timeout: 90_000 }, () => {
     // nothing left to merge: nothing to commit
     expect(await manager.mergeBase(again.path, 'main')).toEqual({ baseSha: main, conflicts: [] });
     expect(await manager.commitAll(again.path, 'chore: nothing')).toBeNull();
+  });
+
+  it('refreshes a failed CI checkout only on a clean, published, unchanged bot branch and keeps both parents', async () => {
+    const { remote, seed, manager, prepare } = fixture();
+    const { path, baseSha } = await prepare('ci');
+    const branch = 'agent/ci';
+    writeFileSync(join(path, 'src', 'feature.txt'), 'new feature\n');
+    const headSha = (await manager.commitAll(path, 'feat: add feature'))!.sha;
+    const update = () => manager.refreshForCi!(path, { branch, headSha, baseRef: 'main', baseSha });
+    await manager.push(path, { branch, remoteUrl: remote, authHeader: null });
+    await prepare('ci');
+    expect(await update()).toBeNull();
+
+    writeFileSync(join(seed, 'src', 'app.txt'), 'upstream fix\n');
+    const main = commitIn(seed, 'fix: broken main');
+    sh(seed, 'push', '--quiet', remote, 'main');
+    await prepare('ci');
+    expect(await manager.refreshForCi!(path, { branch: 'someone-else', headSha, baseRef: 'main', baseSha })).toBeNull();
+    expect(await manager.refreshForCi!(path, { branch, headSha: main, baseRef: 'main', baseSha })).toBeNull();
+
+    const feature = join(path, 'src', 'feature.txt');
+    writeFileSync(feature, 'partly edited\n');
+    expect(await update()).toBeNull();
+    expect(readFileSync(feature, 'utf8')).toBe('partly edited\n');
+    writeFileSync(feature, 'new feature\n');
+    expect(await update()).toEqual({ baseSha: main, conflicts: [] });
+    // A restart before the agent finishes must not discard any of its work.
+    expect(await update()).toEqual({ baseSha: main, conflicts: [] });
+    expect(await manager.headSha(path)).toBe(headSha);
+    expect(readFileSync(join(path, 'src', 'app.txt'), 'utf8')).toBe('upstream fix\n');
+    // Newly written files also need checking. Whitespace alone must not cause a rejection.
+    const note = join(path, 'note.txt');
+    writeFileSync(note, '<<<<<<< ours\nA\n=======\nB\n>>>>>>> theirs\n');
+    await expect(manager.commitAll(path, 'premature')).rejects.toThrow(/conflict markers/);
+    expect(await manager.headSha(path)).toBe(headSha);
+    rmSync(note);
+    writeFileSync(feature, 'new feature  \n');
+    const commit = (await manager.commitAll(path, 'fix: include upstream fix'))!;
+    expect(parents(path, commit.sha)).toEqual([headSha, main]);
+    expect(sh(remote, 'rev-parse', `refs/heads/${branch}`)).toBe(headSha);
+    expect((await manager.diff(path, main)).files.map((file) => file.path)).toEqual(['src/feature.txt']);
+  });
+
+  it('folds a proven conflict into an unpublished revision and preserves both parents even when keeping our tree', { timeout: 180_000 }, async () => {
+    const { remote, seed, manager, prepare } = fixture();
+    const { path, baseSha } = await prepare('revision');
+    const file = join(path, 'README.md');
+    writeFileSync(file, '# updated locally\n');
+    const headSha = (await manager.commitAll(path, 'docs: edit heading'))!.sha;
+    const input = { branch: 'agent/revision', headSha, baseRef: 'main', baseSha };
+    const update = () => manager.mergeConflictingBase!(path, input);
+    expect(await update()).toBeNull();
+
+    writeFileSync(join(seed, 'README.md'), '# upstream\n');
+    const main = commitIn(seed, 'docs: update heading');
+    sh(seed, 'push', '--quiet', remote, 'main');
+    await prepare('revision');
+    expect(await manager.mergeConflictingBase!(path, { ...input, branch: 'other' })).toBeNull();
+    expect(await manager.mergeConflictingBase!(path, { ...input, branch: 'agent/other' })).toBeNull();
+    expect(await manager.mergeConflictingBase!(path, { ...input, headSha: main })).toBeNull();
+    expect(await manager.mergeConflictingBase!(path, { ...input, baseSha: main })).toBeNull();
+    writeFileSync(file, 'still editing\n');
+    expect(await update()).toBeNull();
+    expect(readFileSync(file, 'utf8')).toBe('still editing\n');
+    writeFileSync(file, '# updated locally\n');
+    expect(await update()).toEqual({ baseSha: main, conflicts: ['README.md'] });
+    expect(readFileSync(file, 'utf8')).toContain('<<<<<<<');
+    await expect(manager.commitAll(path, 'interrupted')).rejects.toThrow(/conflict markers/);
+    expect(sh(path, 'status', '--porcelain')).toBe('UU README.md');
+    // On retry the branch has advanced again. Keep both the pending parent and the partial resolution.
+    writeFileSync(join(seed, 'second.txt'), 'next change\n');
+    commitIn(seed, 'advance main again');
+    sh(seed, 'push', '--quiet', remote, 'main');
+    await prepare('revision');
+    writeFileSync(file, '# updated locally\n');
+    await expect(manager.mergeConflictingBase!(path, { ...input, branch: 'agent/other' })).rejects.toThrow(/interrupted merge/);
+    expect(await update()).toEqual({ baseSha: main, conflicts: ['README.md'] });
+    expect(readFileSync(file, 'utf8')).toBe('# updated locally\n');
+    const merged = (await manager.commitAll(path, 'resolve: retain local heading'))!.sha;
+    expect(parents(path, merged)).toEqual([headSha, main]);
+    expect(sh(path, 'diff', '--name-only', headSha, merged)).toBe('');
+    expect(await manager.commitAll(path, 'no further work')).toBeNull();
+  });
+
+  it('skips a clean advance even when the same file changed, then catches an upstream deletion on an ahead-of-remote branch', async () => {
+    const { remote, seed, manager, prepare } = fixture();
+    const { path, baseSha } = await prepare('ahead');
+    const branch = 'agent/ahead';
+    const file = join(path, 'src', 'app.txt');
+    writeFileSync(file, 'ONE\ntwo\nthree\nfour\nfive\n');
+    const published = (await manager.commitAll(path, 'feat: edit first line'))!.sha;
+    await manager.push(path, { branch, remoteUrl: remote, authHeader: null });
+    writeFileSync(join(path, 'test.txt'), 'extra coverage\n');
+    const headSha = (await manager.commitAll(path, 'test: cover edit'))!.sha;
+    const update = () => manager.mergeConflictingBase!(path, { branch, headSha, baseRef: 'main', baseSha });
+    writeFileSync(join(seed, 'src', 'app.txt'), 'one\ntwo\nthree\nfour\nFIVE\n');
+    commitIn(seed, 'edit last line');
+    sh(seed, 'push', '--quiet', remote, 'main');
+    await prepare('ahead');
+    expect(await update()).toBeNull();
+    expect(await manager.headSha(path)).toBe(headSha);
+    expect(sh(path, 'status', '--porcelain')).toBe('');
+    expect(readFileSync(file, 'utf8')).toBe('ONE\ntwo\nthree\nfour\nfive\n');
+    expect(await manager.commitAll(path, 'nothing to commit')).toBeNull();
+
+    rmSync(join(seed, 'src', 'app.txt'));
+    const main = commitIn(seed, 'remove file');
+    sh(seed, 'push', '--quiet', remote, 'main');
+    await prepare('ahead');
+    expect(await update()).toEqual({ baseSha: main, conflicts: ['src/app.txt'] });
+    expect(sh(path, 'status', '--porcelain')).toBe('UD src/app.txt');
+    expect(sh(remote, 'rev-parse', `refs/heads/${branch}`)).toBe(published);
+  });
+
+  it('does not fold a conflict into a branch that has diverged on the remote', async () => {
+    const { remote, seed, manager, prepare } = fixture();
+    const { path, baseSha } = await prepare('diverged');
+    const branch = 'agent/diverged';
+    writeFileSync(join(path, 'README.md'), '# local\n');
+    const headSha = (await manager.commitAll(path, 'local edit'))!.sha;
+    writeFileSync(join(seed, 'README.md'), '# different\n');
+    commitIn(seed, 'independent edit');
+    sh(seed, 'push', '--quiet', remote, 'main', `main:refs/heads/${branch}`);
+    await prepare('diverged');
+    expect(await manager.mergeConflictingBase!(path, { branch, headSha, baseRef: 'main', baseSha })).toBeNull();
+    expect(await manager.headSha(path)).toBe(headSha);
+    expect(sh(path, 'status', '--porcelain')).toBe('');
+  });
+
+  it('distinguishes an unsupported preview from a Git error and rejects stale conflict results', async () => {
+    const { remote, seed, manager, prepare } = fixture();
+    const { path, baseSha } = await prepare('preview');
+    writeFileSync(join(path, 'README.md'), '# local\n');
+    const headSha = (await manager.commitAll(path, 'local edit'))!.sha;
+    writeFileSync(join(seed, 'README.md'), '# upstream\n');
+    const upstream = commitIn(seed, 'upstream edit');
+    sh(seed, 'push', '--quiet', remote, 'main');
+    await prepare('preview');
+
+    const update = () => manager.mergeConflictingBase!(path, { branch: 'agent/preview', headSha, baseRef: 'main', baseSha });
+    const run = proc.run;
+    let preview: 'unsupported' | 'error' | 'race' = 'unsupported';
+    vi.spyOn(proc, 'run').mockImplementation(async (cmd, args, opts) => {
+      if (!args.includes('merge-tree')) return run(cmd, args, opts);
+      if (preview !== 'race') return { code: preview === 'unsupported' ? 129 : 1, stdout: '', stderr: 'preview failed', stopped: null };
+      const result = await run(cmd, args, opts);
+      // Another task fetched a different tip before the preview finished.
+      sh(path, 'update-ref', 'refs/remotes/origin/main', baseSha, upstream);
+      return result;
+    });
+    expect(await update()).toBeNull();
+    preview = 'error';
+    await expect(update()).rejects.toMatchObject({ name: 'GitError' });
+    preview = 'race';
+    expect(await update()).toBeNull();
+    expect(sh(path, 'rev-parse', 'refs/remotes/origin/main')).toBe(baseSha);
+    expect(await manager.headSha(path)).toBe(headSha);
+    expect(sh(path, 'status', '--porcelain')).toBe('');
+  });
+
+  it('shares an in-flight mirror fetch, still retrieves exact commits and sees fresh refs during checkout', async () => {
+    const { prepare, seed, remote, initSha } = fixture();
+    writeFileSync(join(seed, 'topic.txt'), 'review only\n');
+    const topic = commitIn(seed, 'topic');
+    sh(seed, 'push', '--quiet', remote, 'HEAD:refs/pull/1/head');
+    const run = proc.run;
+    const arrivals: ReturnType<typeof prepare>[] = [];
+    let fetches = 0;
+    let exact = 0;
+    let advanced = '';
+    vi.spyOn(proc, 'run').mockImplementation(async (cmd, args, opts) => {
+      if (args.includes('fetch')) {
+        if (args.includes(topic)) exact++;
+        if (args.includes('--prune') && ++fetches === 1) arrivals.push(prepare('review', { checkoutSha: topic }));
+      }
+      if (!advanced && args.includes('worktree') && args.includes('add')) {
+        // The shared fetch finished, but neither worktree is ready yet.
+        writeFileSync(join(seed, 'main.txt'), 'new main\n');
+        advanced = commitIn(seed, 'advance');
+        sh(seed, 'push', '--quiet', remote, 'main');
+        arrivals.push(prepare('later'));
+      }
+      return run(cmd, args, opts);
+    });
+    expect(await prepare('first')).toMatchObject({ headSha: initSha });
+    expect(await Promise.all(arrivals)).toMatchObject([{ headSha: topic, baseSha: initSha }, { headSha: advanced }]);
+    expect({ fetches, exact }).toEqual({ fetches: 2, exact: 1 });
+    expect(await prepare('sequential')).toMatchObject({ headSha: advanced });
+    expect(fetches).toBe(3);
+  });
+
+  it('rejects all waiters on mirror fetch failure and immediately allows a fresh retry', async () => {
+    const { prepare, initSha } = fixture();
+    const run = proc.run;
+    let fetches = 0;
+    vi.spyOn(proc, 'run').mockImplementation(async (cmd, args, opts) => {
+      if (args.includes('fetch') && ++fetches === 1) return { code: 128, stderr: 'unavailable', stdout: '', stopped: null };
+      return run(cmd, args, opts);
+    });
+    const failed = await Promise.allSettled([prepare('a'), prepare('b')]);
+    expect(failed).toMatchObject(Array(2).fill({ status: 'rejected', reason: { name: 'GitError' } }));
+    expect(fetches).toBe(1);
+    expect(await prepare('a')).toMatchObject({ headSha: initSha });
+    expect(fetches).toBe(2);
+  });
+
+  it('keeps mirror fetches separate across credential changes and interleaved upstreams', async () => {
+    const { prepare, remote, initSha } = fixture();
+    const other = fixture();
+    writeFileSync(join(other.seed, 'other.txt'), 'other\n');
+    const otherSha = commitIn(other.seed, 'second upstream');
+    sh(other.seed, 'push', '--quiet', other.remote, 'main');
+    const local = { cloneUrl: pathToFileURL(remote).href };
+    const signed = { ...local, authHeader: 'Authorization: Bearer test' };
+    const spy = vi.spyOn(proc, 'run');
+    const worktrees = await Promise.all([
+      prepare('a', local), prepare('b', signed), prepare('c', signed),
+      prepare('d', { ...signed, cloneUrl: pathToFileURL(other.remote).href }), prepare('e', signed),
+    ]);
+    expect(worktrees.map((tree) => tree.headSha)).toEqual([initSha, initSha, initSha, otherSha, initSha]);
+    expect(spy.mock.calls.filter(([, args]) => args.includes('fetch'))).toHaveLength(4);
   });
 
   it('reuses the worktree of a task and gives each task its own', async () => {
