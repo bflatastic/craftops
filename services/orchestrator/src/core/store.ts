@@ -49,7 +49,7 @@ type Table<T extends object> = ReturnType<typeof table<T>>;
 const T = {
   repos: table<Repo>('repos', { id: 'v', owner: 'v', name: 'v', defaultBranch: 'v', enabled: 'bool', mode: 'v', autoStart: 'bool', priority: 'v', policyOverride: 'v', health: 'v', healthDetail: 'v', lastSyncedAt: 'v', parity: 'json', parityStatus: 'json' }),
   tasks: table<Task>('tasks', {
-    id: 'v', repoId: 'v', kind: 'v', number: 'v', title: 'v', brief: 'v', closesIssue: 'v', url: 'v', author: 'v', contributorOwned: 'bool', labels: 'json', state: 'v', stateReason: 'v', pausedFrom: 'v', startedAt: 'v',
+    id: 'v', repoId: 'v', kind: 'v', number: 'v', title: 'v', brief: 'v', planRequest: 'v', closesIssue: 'v', url: 'v', author: 'v', contributorOwned: 'bool', labels: 'json', state: 'v', stateReason: 'v', pausedFrom: 'v', startedAt: 'v',
     priority: 'v', complexity: 'v', scope: 'json', dependsOn: 'json', plan: 'v', baseRef: 'v', baseSha: 'v', branch: 'v', headSha: 'v', validatedSha: 'v', reviewedSha: 'v',
     reviewVerdict: 'v', prNumber: 'v', prUrl: 'v', revision: 'v', attempts: 'v', usage: 'json', policyVersion: 'v', createdAt: 'v', updatedAt: 'v', openedAt: 'v', finishedAt: 'v', version: 'v',
   }),
@@ -253,7 +253,7 @@ export function createStore(db: Db, now: () => number) {
   }
   const task = (id: string) => first(T.tasks, 'WHERE id = ?', id);
   function saveTask(next: Task): Task {
-    const stored = { ...next, version: next.version + 1, updatedAt: iso() };
+    const stored = { ...next, planRequest: next.planRequest ?? null, version: next.version + 1, updatedAt: iso() };
     put(T.tasks, stored);
     changed({ entity: 'task', data: stored });
     return stored;

@@ -25,7 +25,7 @@ const SHOWS_CAUSE = new Set(['active', 'waiting', 'review', 'attention', 'aside'
 export const TaskRow = memo(function TaskRow({ task, repo, block, startable = false }: { task: Task; repo: string; block: string | null; startable?: boolean }) {
   const state = displayState(task);
   const wait = useRealtime((s) => selectTaskWait(s, task));
-  const meta = statusMeta(state, wait);
+  const meta = statusMeta(state, wait, !!task.planRequest);
   const pull = pullRequestOf(task, repo);
   const source = task.kind === 'pr_review' ? `PR ${taskRef(task)}` : taskRef(task);
   const reference = pull && (task.kind !== 'pr_review' || pull.number !== task.number) ? `${source} · PR #${pull.number}` : source;
@@ -73,7 +73,7 @@ export const TaskRow = memo(function TaskRow({ task, repo, block, startable = fa
             <View style={styles.body}>
               <T numberOfLines={2}>{task.title}</T>
               <View style={styles.meta}>
-                <StatusBadge state={state} wait={wait} />
+                <StatusBadge state={state} wait={wait} plan={!!task.planRequest} />
                 <T variant="secondary" color="textMuted" style={styles.tabular}>
                   {reference}
                 </T>

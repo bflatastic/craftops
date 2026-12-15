@@ -4,7 +4,7 @@ import { accountName, accountsByProvider, accountStatus, limitUsed, planName, ST
 import { ChevronDown, ChevronUp, CircleDashed, GitPullRequest, Globe, History, ListPlus, ListTree, Pause, Play, Workflow } from 'lucide-react';
 import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'wouter';
-import { COMPARE_PATH, PR_REVIEW_PATH, RUNNING_TREE_PATH, taskPath, TREE_PATH, WORKSPACE_PATH } from '../app/router';
+import { COMPARE_PATH, NEW_TASK_ID, PR_REVIEW_PATH, RUNNING_TREE_PATH, taskPath, TREE_PATH, WORKSPACE_PATH } from '../app/router';
 import { RunDuration, runModel } from '../app/RunStatus';
 import { useSession } from '../app/session';
 import { SnapshotGate } from '../app/Shell';
@@ -101,7 +101,7 @@ function PickWork({ tasks }: { tasks: readonly Task[] }) {
   const picking = enabled.filter((r) => !r.autoStart);
   // the last reading of a roadmap: which documents it used, or that it is still going
   const roadmap = useMemo(() => tasks.reduce<Task | null>((last, t) => (t.kind === 'roadmap' && (!last || t.createdAt > last.createdAt) ? t : last), null), [tasks]);
-  const roadmapNote = !roadmap ? null : roadmap.stateReason ?? (isTerminal(roadmap.state) ? null : roadmap.brief ? 'Comparing the reference app…' : 'Reading the documents…');
+  const roadmapNote = !roadmap ? null : roadmap.stateReason ?? (isTerminal(roadmap.state) ? null : roadmap.planRequest ? 'Planning tasks…' : roadmap.brief ? 'Comparing the reference app…' : 'Reading the documents…');
   const shown = waiting.slice(0, PICK_SHOWN);
   // a task that was started meanwhile has left the list, and the selection with it
   const chosen = shown.filter((t) => selected.has(t.id));
@@ -112,6 +112,7 @@ function PickWork({ tasks }: { tasks: readonly Task[] }) {
       aside={
         <>
           {waiting.length > PICK_SHOWN && <Link href={`/tasks?status=${NOT_STARTED}`} className={LINK}>{`All ${waiting.length}`}</Link>}
+          <Link href={taskPath(NEW_TASK_ID, 'type=plan')} className={LINK}>Plan tasks</Link>
           <FindFeatures repos={enabled} />
           {chosen.length > 0 && (
             <Button variant="primary" icon={<Play size={14} aria-hidden />} pending={actions.pending === 'start'} disabledReason={gate} onClick={() => actions.request(chosen, { action: 'start' })}>
@@ -159,7 +160,7 @@ function PickWork({ tasks }: { tasks: readonly Task[] }) {
       {roadmap && roadmapNote && (
         <p className="pt-1.5 text-sm text-muted">
           <Link href={taskPath(roadmap.id)} className={LINK}>
-            {roadmap.brief ? roadmap.title : 'Roadmap'} · {repos.get(roadmap.repoId) ? repoSlug(repos.get(roadmap.repoId)!) : 'Repository'}
+            {roadmap.planRequest || roadmap.brief ? roadmap.title : 'Roadmap'} · {repos.get(roadmap.repoId) ? repoSlug(repos.get(roadmap.repoId)!) : 'Repository'}
           </Link>
           : {roadmapNote}
         </p>

@@ -150,6 +150,8 @@ export const Task = z.object({
   title: z.string(),
   /** Feature or fix instructions, or the public reference product and optional focus on a comparison roadmap. */
   brief: z.string().nullable(),
+  /** Private goal of a manual task breakdown. Kept separate from public reference searches. */
+  planRequest: z.string().nullable().optional(),
   /** the open issue a feature answers, when there is one: its pull request closes that issue; null for everything else */
   closesIssue: z.number().int().nullable(),
   url: z.string(),

@@ -24,7 +24,7 @@ const RepoName = memo(function RepoName({ repoId }: { repoId: string }) {
 });
 
 function TaskStatus({ task }: { task: Task }) {
-  return <StatusBadge state={task.state} wait={useTaskWait(task)} />;
+  return <StatusBadge state={task.state} wait={useTaskWait(task)} plan={!!task.planRequest} />;
 }
 
 /** The agent working on the task right now, if any. */
@@ -266,7 +266,7 @@ const BoardCard = memo(function BoardCard({ task, open, onOpen }: { task: Task; 
   return (
     <div onClick={() => onOpen(task)} className={cn('mx-2 flex h-[74px] cursor-pointer flex-col justify-center gap-0.5 rounded-md border border-line bg-surface px-2.5 transition-colors duration-100', open ? ROW_SELECTED : 'lit inset-shadow-edge hover:border-line-strong')}>
       <div className="flex items-center gap-1.5">
-        <StateIcon state={task.state} wait={wait} />
+        <StateIcon state={task.state} wait={wait} plan={!!task.planRequest} />
         <span className="shrink-0 text-muted">{taskRef(task)}</span>
         <span className="truncate" title={task.title}>
           {task.title}
@@ -274,7 +274,7 @@ const BoardCard = memo(function BoardCard({ task, open, onOpen }: { task: Task; 
       </div>
       {/* a column holds several states, so the card names its own; the cause gets the two lines */}
       <div className="line-clamp-2 text-sm text-muted" title={task.stateReason ?? undefined}>
-        {statusMeta(task.state, wait).label}
+        {statusMeta(task.state, wait, !!task.planRequest).label}
         {task.stateReason && ` — ${task.stateReason}`}
       </div>
     </div>
@@ -500,6 +500,7 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
               key={draft ? report?.id : 'new'}
               repoId={draft && report ? report.repoId : view.repo}
               draft={draft}
+              planning={!draft && params.get('type') === 'plan'}
               onClose={close}
               onCreated={(id) => go(id, serializeView(draft ? { ...DEFAULT_VIEW, view: 'tree' } : view), true)}
             />

@@ -199,9 +199,9 @@ export function Bar({ percent, tone }: { percent: number; tone: Tone }) {
 }
 
 /** Status as icon + label, never color alone. */
-export function StatusBadge({ state, wait }: { state: TaskState; wait?: TaskWait }) {
+export function StatusBadge({ state, wait, plan }: { state: TaskState; wait?: TaskWait; plan?: boolean }) {
   const c = useColors();
-  const meta = statusMeta(state, wait);
+  const meta = statusMeta(state, wait, plan);
   return (
     <View style={styles.badge}>
       <Icon name={meta.icon} color={toneColor(c, meta.tone)} />

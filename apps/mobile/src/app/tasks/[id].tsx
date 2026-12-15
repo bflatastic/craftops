@@ -1,4 +1,4 @@
-import { KIND_SOURCE, PRIORITY_LABELS, awaitsApproval, canFollowUp, canRetry, canRunNow, canSendFixes, canTakeOver, roadmapDraft, taskRef, type Check, type Finding, type Task, type TaskAction, type TaskDetail } from '@craftops/contracts';
+import { KIND_SOURCE, PRIORITY_LABELS, awaitsApproval, canFollowUp, canRetry, canRunNow, canSendFixes, canTakeOver, roadmapDraft, taskRef, type Check, type Finding, type Repo, type Task, type TaskAction, type TaskDetail } from '@craftops/contracts';
 import { STATE_META, statusMeta, space, type Tone } from '@craftops/design-tokens';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
@@ -9,6 +9,7 @@ import { EventRow } from '@/components/EventRow';
 import { Icon, type IconName } from '@/components/Icon';
 import { SendFixes } from '@/components/SendFixes';
 import { StatusStrip } from '@/components/StatusStrip';
+import { TaskRow } from '@/components/TaskRow';
 import { Button, Chips, Field, ListPlaceholder, NavRow, Note, Row, SectionHeader, StatusBadge, T, useRefresh } from '@/components/ui';
 import { ACTION_LABELS, ACTION_PENDING, controlBlock, legalActions, type ActionId } from '@/lib/actions';
 import { formatSyncTime, formatUsd, shortSha } from '@/lib/format';
@@ -37,6 +38,13 @@ function RelatedTask({ id, index }: { id: string; index: number }) {
       onPress={() => router.push({ pathname: '/tasks/[id]', params: { id } })}
     />
   );
+}
+
+function PlannedTask({ id, index, repo, block }: { id: string; index: number; repo: Repo; block: string | null }) {
+  const task = useRealtime(s => selectTask(s, id));
+  return task && task.repoId === repo.id
+    ? <TaskRow task={task} repo={repoLabel(repo)} startable={waitsForStart(task, repo)} block={block} />
+    : <RelatedTask id={id} index={index} />;
 }
 
 function DraftRoadmap({ id }: { id: string }) {
@@ -228,7 +236,7 @@ export default function TaskScreen() {
   // During a refresh, checks and actions must refer to the same revision as the task header.
   const detail = currentDetail(task, fetched);
   const state = displayState(task);
-  const meta = statusMeta(state, wait);
+  const meta = statusMeta(state, wait, !!task.planRequest);
   const repo = repos.find((r) => r.id === task.repoId);
   const slug = repo && repoLabel(repo);
   const roadmap = task.kind === 'roadmap';
@@ -237,15 +245,17 @@ export default function TaskScreen() {
   const pull = pullRequestOf(task, slug);
   const githubLabel = pull?.url ? `Open pull request #${pull.number} on GitHub` : `Open the ${KIND_SOURCE[task.kind].toLowerCase()} on GitHub`;
   const related = relatedTasks(task, detail);
+  const { role } = getActive().session.device;
+  const block = controlBlock(role, live);
   const links = related ? (
     <>
-      <SectionHeader title={related.title} detail={String(related.ids.length)} />
-      {related.ids.map((relatedId, index) => <RelatedTask key={relatedId} id={relatedId} index={index} />)}
+      <SectionHeader title={task.planRequest ? 'Proposed tasks' : related.title} detail={String(related.ids.length)} />
+      {related.ids.map((relatedId, index) => task.planRequest && repo
+        ? <PlannedTask key={relatedId} id={relatedId} index={index} repo={repo} block={block} />
+        : <RelatedTask key={relatedId} id={relatedId} index={index} />)}
     </>
   ) : null;
-  const { role } = getActive().session.device;
   const actions = legalActions(task.state, role, waitsForStart(task, repo), canRetry(task), awaitsApproval(task), canRunNow(task, repo), canTakeOver(task), canFollowUp(task, detail?.findings ?? []));
-  const block = controlBlock(role, live);
   const buttons = actions.filter((action): action is Exclude<ActionId, 'reprioritize'> => action !== 'reprioritize');
 
   const run = async (action: TaskAction) => {
@@ -270,7 +280,7 @@ export default function TaskScreen() {
             {task.title}
           </T>
           <View style={styles.meta}>
-            <StatusBadge state={state} wait={wait} />
+            <StatusBadge state={state} wait={wait} plan={!!task.planRequest} />
             <T variant="secondary" color="textMuted">
               {KIND_PREFIX[task.kind]}
               {taskRef(task)}
@@ -293,7 +303,11 @@ export default function TaskScreen() {
         </View>
 
         <NavRow label="Show in workspace" description="Trace agent runs and related tasks." onPress={() => router.push({ pathname: '/workspace', params: { task: id } })} />
-        {!roadmap && links}
+        {(!roadmap || task.planRequest) && links}
+        {task.planRequest && <View>
+          <SectionHeader title="Your goal" />
+          <Row><T selectable>{task.planRequest}</T></Row>
+        </View>}
 
         <Row onPress={() => openExternal(pull?.url ?? task.url)} accessibilityLabel={githubLabel}>
           <T color="accent" style={styles.fill}>
@@ -348,7 +362,7 @@ export default function TaskScreen() {
           </>
         ) : null}
 
-        {roadmap ? links : (
+        {roadmap ? (!task.planRequest && links) : (
           <>
             <SectionHeader title="Pull request" />
             <Field label="Pull request" value={pull ? `#${pull.number}` : 'Not opened yet'} />

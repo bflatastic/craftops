@@ -220,7 +220,7 @@ describe('related tasks', () => {
     expect(relatedTasks(waiting, null)).toBeNull();
   });
 
-  it.each(['roadmap.read', 'roadmap.compared'])('links the proposals of a %s report in their original order', (type) => {
+  it.each(['roadmap.read', 'roadmap.compared', 'roadmap.planned'])('links the proposals of a %s report in their original order', (type) => {
     const report = task({ kind: 'roadmap', state: 'closed' });
     const timeline = [event(1, { type, data: { featureIds: ['b', null, '', 'a', 'b'] } })];
     expect(relatedTasks(report, { task: report, timeline, blockedByTaskIds: [] })).toEqual({ title: 'Proposed features', ids: ['b', 'a'] });

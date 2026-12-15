@@ -45,9 +45,12 @@ export const workItemNumberOf = (req: Pick<AgentRunRequest, 'prompt'>): number |
 /** true when the prompt carries operator messages this run has to answer (see the orchestrator's prompts) */
 export const operatorWrote = (req: Pick<AgentRunRequest, 'prompt'>): boolean => req.prompt.includes('[new] ');
 
-export const defaultOutput = (req: AgentRunRequest): TriageOutput | ImplementOutput | ReviewOutput | PlanOutput => {
+export const defaultOutput = (req: AgentRunRequest): TriageOutput | ImplementOutput | ReviewOutput | PlanOutput | { tasks: never[]; summary: string } => {
   const n = workItemNumberOf(req);
   if (req.role === 'plan') {
+    if (req.prompt.includes('<<<UNTRUSTED GOAL ')) {
+      return { summary: 'Demo mode cannot inspect a real checkout. Use a live server to plan tasks.', tasks: [] };
+    }
     return {
       documents: ['ROADMAP.md'],
       areas: [],

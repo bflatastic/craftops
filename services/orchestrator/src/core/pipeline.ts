@@ -1,4 +1,4 @@
-import { NEEDS_APPROVAL, canTakeOver, canTransition, isTerminal, madeHere, ownWork, taskRef } from '@craftops/contracts';
+import { HELD_REASON, NEEDS_APPROVAL, canTakeOver, canTransition, isTerminal, madeHere, ownWork, taskRef } from '@craftops/contracts';
 import type { Actor, AgentRole, AgentRunRequest, AgentRunResult, ChatChoice, Check, CiCheck, DiscussionEntry, Finding, ImplementOutput, PlanOutput, Policy, PublicationRequest, Repo, RepoRef, ReviewOutput, Run, Task, TriageOutput, ValidationResult, WorkItem } from '@craftops/contracts';
 import { branchNameFor, checkPublication, contributorBranchRefusals, isRestricted, matchesAny, renderTemplate } from '@craftops/policy';
 import { heldAlone, scopesOverlap } from '@craftops/scheduler';
@@ -509,12 +509,13 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const task = store.mustTask(run.taskId);
     const repo = repoOf(task);
     const policy = ctx.policy(repo.id);
-    const reference = task.brief;
+    const goal = task.planRequest;
+    const reference = goal ? null : task.brief;
     if (reference && !policy.web.access) {
       rt.complete(run, {}, () => store.transition(task.id, 'blocked', { runId: run.id, reason: 'Web access was turned off before the comparison. Check Rules → Web, then retry.' }));
       return;
     }
-    const scheduled = parityPlan(ctx, task);
+    const scheduled = goal ? null : parityPlan(ctx, task);
     if (scheduled?.remaining === 0) {
       rt.complete(run, {}, () => {
         finishParityPlan(ctx, task, 0);
@@ -530,8 +531,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const rules = ctx.ruleFiles(repo.id, 'feature');
     const { output, result, searches } = await rt.agent(stage, 'plan', {
       cwd: ws.path, baseSha: ws.baseSha, readOnly: true, resumeSession: null,
-      system: reference ? SYSTEM_PROMPT.compare(rules, scheduled?.remaining) : SYSTEM_PROMPT.plan(rules),
-      prompt: planPrompt(repo, policy.features.documents, tracked(), open, reference, scheduled?.round),
+      system: goal ? SYSTEM_PROMPT.breakdown(rules) : reference ? SYSTEM_PROMPT.compare(rules, scheduled?.remaining) : SYSTEM_PROMPT.plan(rules),
+      prompt: planPrompt(repo, policy.features.documents, tracked(), open, reference, scheduled?.round, goal),
     });
 
     rt.complete(run, { sha: ws.baseSha }, () => {
@@ -545,10 +546,10 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         store.transition(task.id, 'closed', { runId: run.id, reason: 'Continuous comparison settings changed. No proposals were added.' });
         return;
       }
-      const same = (title: string) => reference ? gapKey(firstLine(title)) : firstLine(title.trim()).toLowerCase().replace(/\s+/g, ' ');
+      const same = (title: string) => reference || goal ? gapKey(firstLine(title)) : firstLine(title.trim()).toLowerCase().replace(/\s+/g, ' ');
       const existing = tracked();
       const known = new Set(existing.map((t) => same(t.title)));
-      if (reference) for (const item of open) known.add(same(item.title));
+      if (reference || goal) for (const item of open) known.add(same(item.title));
       const openIssues = new Set(open.filter((item) => item.kind === 'issue').map((item) => item.number));
       // an issue that is a task here, or that a feature already answers, is being taken care of
       const answered = new Set(existing.map((t) => (t.kind === 'issue' ? t.number : t.closesIssue)));
@@ -582,12 +583,20 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
           closesIssue: feature.issue !== null && closes.get(feature.issue) === index ? feature.issue : null,
           url: linkable ? `${home}/blob/${repo.defaultBranch}/${encodeURI(source)}` : home, author: task.author, priority: current?.autoStart ? 3 : 2, policyVersion: ctx.policyVersion(),
           startedAt: current?.autoStart ? store.iso() : null,
+          stateReason: goal ? HELD_REASON : null,
           // in the order they were listed: the most valuable first
           createdAt: new Date(ctx.now() + index).toISOString(),
         });
         featureIds.push(created.id);
       });
       if (fresh.length) store.meta.set(`feature_seq:${repo.id}`, String(first + fresh.length - 1));
+      if (goal) {
+        const reason = fresh.length ? `Created ${plural(fresh.length, 'task')}. Choose which to start.`
+          : output.features.length ? 'All proposed tasks are already tracked.' : 'No new tasks proposed. See the plan for details.';
+        store.event({ type: 'roadmap.planned', repoId: repo.id, taskId: task.id, runId: run.id, message: reason, data: { featureIds, listed: output.features.length } });
+        store.transition(task.id, 'closed', { runId: run.id, reason, patch: { plan: output.summary } });
+        return;
+      }
       if (evidence) {
         const { documents, excluded } = evidence;
         const plan = comparisonReport(output.summary, documents, searches, excluded, ws.baseSha, store.iso(), fresh.map((f) => ({ title: firstLine(f.title), source: f.source })));

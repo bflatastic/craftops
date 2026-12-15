@@ -140,7 +140,7 @@ export function TaskFlow({ id, onSelect }: { id: string; onSelect: (id: string) 
             )}
             <View style={styles.run}>
               <T weight="semibold" accessibilityRole="header">{task.title}</T>
-              <StatusBadge state={displayState(task)} wait={taskWait(task, active)} />
+              <StatusBadge state={displayState(task)} wait={taskWait(task, active)} plan={!!task.planRequest} />
               {task.branch ? <T variant="mono" numberOfLines={1} ellipsizeMode="middle" color="textMuted">{task.branch}</T> : null}
               {task.stateReason ? <T variant="secondary" color="textMuted">{task.stateReason}</T> : null}
               <View style={styles.line}>

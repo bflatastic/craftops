@@ -57,9 +57,9 @@ export function finishParityPlan(ctx: Ctx, task: Task, count: number, suggested?
 export function createRoadmaps(ctx: Ctx, engine: Pick<Engine, 'cancelRuns'>) {
   const { store } = ctx;
   const fullUntil = new Map<string, number>();
-  const reading = (repoId: string) => store.openTasks({ repoId, kind: 'roadmap' }).length > 0;
+  const reading = (repoId: string) => store.openTasks({ repoId, kind: 'roadmap' }).some(t => !t.planRequest);
 
-  function enqueue(repo: Repo, actor: Actor, reference?: ReferenceApp, round?: number): ActionResult {
+  function enqueue(repo: Repo, actor: Actor, { reference, round, planRequest }: { reference?: ReferenceApp; round?: number; planRequest?: string }): ActionResult {
     const seq = `roadmap_seq:${repo.id}`;
     const number = Number(store.meta.get(seq) ?? 0) + 1;
     store.meta.set(seq, String(number));
@@ -68,8 +68,9 @@ export function createRoadmaps(ctx: Ctx, engine: Pick<Engine, 'cancelRuns'>) {
     const focus = reference && round ? parityFocus(reference.product, round, reference.focus, areas) : null;
     const task = store.insertTask({
       ...FRESH_TASK, id: randomUUID(), repoId: repo.id, kind: 'roadmap', number,
-      title: reference ? `Compare with ${reference.product}${focus ? ` · ${focus}` : ''}` : 'Find features in the roadmap documents',
-      brief: reference ? referenceBrief(reference) : null,
+      title: planRequest ? `Plan · ${planRequest.replace(/\s+/g, ' ').slice(0, 90)}`
+        : reference ? `Compare with ${reference.product}${focus ? ` · ${focus}` : ''}` : 'Find features in the roadmap documents',
+      brief: reference ? referenceBrief(reference) : null, planRequest: planRequest ?? null,
       url: `https://github.com/${repo.owner}/${repo.name}`, author: actor.id, startedAt: at,
       priority: round ? 2 : 1, policyVersion: ctx.policyVersion(), createdAt: at,
     });
@@ -78,8 +79,9 @@ export function createRoadmaps(ctx: Ctx, engine: Pick<Engine, 'cancelRuns'>) {
       store.saveRepo({ ...repo, parityStatus: { round, taskId: task.id, nextAt: null, quietRounds: repo.parityStatus?.quietRounds ?? 0, areas } });
     }
     store.event({
-      type: 'roadmap.requested', repoId: repo.id, taskId: task.id, actor,
-      message: round ? `Scheduled comparison ${round} for ${repoSlug(repo)} · ${focus}`
+      type: planRequest ? 'roadmap.planning' : 'roadmap.requested', repoId: repo.id, taskId: task.id, actor,
+      message: planRequest ? `Requested a task breakdown for ${repoSlug(repo)}`
+        : round ? `Scheduled comparison ${round} for ${repoSlug(repo)} · ${focus}`
         : reference ? `${actor.id} requested a reference comparison for ${repoSlug(repo)}` : `${actor.id} asked for the roadmap of ${repoSlug(repo)} to be read`,
       ...(round && { data: { round, focus, autoStart: mayBuild(repo) } }),
     });
@@ -94,7 +96,17 @@ export function createRoadmaps(ctx: Ctx, engine: Pick<Engine, 'cancelRuns'>) {
     if (reference && ctx.opts.mode === 'demo') return refuse('Reference comparisons require a live server. Demo agents cannot search the web.');
     if (reference && !ctx.policy(repo.id).web.access) return refuse('Web access is off for this repository. Check Rules → Web before comparing apps.');
     if (reading(repo.id)) return refuse('The roadmap of this repository is already being read.');
-    return store.write(() => enqueue(repo, actor, reference));
+    return store.write(() => enqueue(repo, actor, { reference }));
+  }
+
+  // A private goal may run alongside automatic discovery. Reopening an in-flight
+  // request returns its existing report, including when a phone retries the POST.
+  function planTasks(repo: Repo, actor: Actor, planRequest: string): ActionResult {
+    if (!planRequest) return { taskId: '', ok: false, error: 'Describe what you want to work on.' };
+    return store.write(() => {
+      const pending = store.openTasks({ repoId: repo.id, kind: 'roadmap' }).find(t => t.planRequest === planRequest);
+      return pending ? { taskId: pending.id, ok: true, error: null } : enqueue(repo, actor, { planRequest });
+    });
   }
 
   function cancelScan(id: string, reason: string) {
@@ -145,10 +157,10 @@ export function createRoadmaps(ctx: Ctx, engine: Pick<Engine, 'cancelRuns'>) {
       }
       store.write(() => {
         store.meta.set(windowKey(repo.id), JSON.stringify([...starts, ctx.now()]));
-        enqueue(repo, SYSTEM, parity, (status?.round ?? 0) + 1);
+        enqueue(repo, SYSTEM, { reference: parity, round: (status?.round ?? 0) + 1 });
       });
     }
   }
 
-  return { readRoadmap, update, policyChanged, replenish };
+  return { readRoadmap, planTasks, update, policyChanged, replenish };
 }

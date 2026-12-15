@@ -6,7 +6,7 @@ import { modelPerformance } from './usage';
 import { redactSecrets } from '@craftops/worker';
 import { createPipeline } from './pipeline';
 import { createRepairQueue } from './overlap';
-import { outputSchema } from './prompts';
+import { breakdownResult, outputSchema } from './prompts';
 import type { AgentInput, RoleOutput } from './pipeline';
 import type { createReferences } from './references';
 import type { Store, TransitionInput } from './store';
@@ -514,7 +514,8 @@ export function createEngine(ctx: Ctx) {
     const entry = live.get(run.id);
     const task = store.mustTask(run.taskId);
     const { budgets, screen, web } = ctx.policy(task.repoId);
-    const research = role === 'plan' && !!task.brief;
+    const breakdown = role === 'plan' && !!task.planRequest;
+    const research = role === 'plan' && (!!task.brief || breakdown);
     const searches = new Set<string>();
     const timeoutMs = budgets.perRunMinutes * 60_000;
     // The checkout's own agent setup is loaded only while it is exactly the base branch's: a pull request, or what an earlier
@@ -550,10 +551,10 @@ export function createEngine(ctx: Ctx) {
           runId: run.id, role, model: run.model ?? '', ...(entry?.reasoningEffort && { reasoningEffort: entry.reasoningEffort }), ...input,
           ...(research && { research: true }),
           ...(!research && input.cwd !== null && screen.control && { screen: true }),
-          ...(input.cwd !== null && web.access && { web: true }),
+          ...(!breakdown && input.cwd !== null && web.access && { web: true }),
           ...(changed?.length === 0 && { projectSetup: true }),
           ...(input.cwd !== null && !input.readOnly && { builds: buildLimits() }),
-          outputSchema: outputSchema(role),
+          outputSchema: outputSchema(role, breakdown),
           limits: { maxTurns: budgets.perRunTurns, timeoutMs, maxCostUsd: Math.max(0, budgets.perTaskUsd - task.usage.costUsd) },
         },
         {
@@ -582,7 +583,7 @@ export function createEngine(ctx: Ctx) {
       const fallback: FailureClass = result.status === 'timeout' ? 'timeout' : result.status === 'cancelled' ? 'cancelled' : 'provider_error';
       throw new RunFailure(result.failureClass ?? fallback, result.failureDetail ?? `The ${run.provider} run ended as ${result.status}`, result);
     }
-    const parsed = ROLE_OUTPUT[role].safeParse(result.output);
+    const parsed = (breakdown ? breakdownResult : ROLE_OUTPUT[role]).safeParse(result.output);
     if (!parsed.success) {
       const issue = parsed.error.issues[0];
       throw new RunFailure('invalid_output', `The agent's answer did not match the expected format${issue ? ` (${issue.path.join('.') || 'answer'}: ${issue.message})` : ''}`, result);

@@ -130,4 +130,5 @@ export const MIGRATIONS: readonly string[] = [
   // Opt-in reference research and its current scan. Existing repositories remain opted out.
   `ALTER TABLE repos ADD COLUMN parity TEXT;
    ALTER TABLE repos ADD COLUMN parity_status TEXT;`,
+  'ALTER TABLE tasks ADD COLUMN plan_request TEXT;',
 ];

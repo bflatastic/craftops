@@ -1,16 +1,16 @@
-import { isTerminal, KIND_LABELS, KIND_SOURCE, ownWork, relatedTasks, taskRef, type Check, type Finding, type Run, type Task, type TaskDetail as TaskDetailData } from '@craftops/contracts';
+import { awaitsStart, isTerminal, KIND_LABELS, KIND_SOURCE, ownWork, relatedTasks, taskRef, type Check, type Finding, type Run, type Task, type TaskDetail as TaskDetailData } from '@craftops/contracts';
 import { ArrowDownToLine, ArrowLeft, ChevronDown, ChevronRight, ExternalLink as ExternalIcon, CircleCheck, CircleDashed, CircleHelp, CircleMinus, CircleX, GitBranch, Maximize2, MessageSquareWarning, Minimize2, TriangleAlert, Workflow, X } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'wouter';
 import { NEW_TASK_ID, relatedTaskPath, taskBackPath, taskOrigin, taskPath, useHashSearch, workspacePath } from '../app/router';
 import { RunStatus, runDuration, runModel, runRole } from '../app/RunStatus';
 import { useSession } from '../app/session';
-import { useConnection, useQuery, useRepoMap, useRepoNames, useTask, useTasks, useTaskWait } from '../app/store';
+import { useConnection, useGate, useQuery, useRepoMap, useRepoNames, useTask, useTasks, useTaskWait } from '../app/store';
 import { TaskLabel } from '../app/TaskLabel';
 import { parseDiff, type DiffRow } from '../lib/diff';
 import { formatDateTime, formatDuration, shortSha } from '../lib/format';
 import { groupOf, isCurrentReview, stateLabel } from '../lib/tasks';
-import { Badge, Button, cn, DataState, DefList, EmptyState, ErrorState, ExternalLink, IconButton, Money, Mono, openLink, RelativeTime, Rows, SkeletonRows, StatusBadge, Switch, TabPanel, Tabs, Tokens, VirtualList, type QueryLike, type TabDef, type VirtualListHandle } from '../ui';
+import { Badge, Button, Checkbox, cn, DataState, DefList, EmptyState, ErrorState, ExternalLink, IconButton, Money, Mono, openLink, RelativeTime, Rows, SkeletonRows, StatusBadge, Switch, TabPanel, Tabs, Tokens, VirtualList, type QueryLike, type TabDef, type VirtualListHandle } from '../ui';
 import { ActionOutcomeLine, TaskActionButtons, useTaskActions } from './taskActions';
 import { KeptSteps, TaskChat } from './TaskChat';
 
@@ -75,6 +75,49 @@ function RunRow({ run }: { run: Run }) {
   );
 }
 
+function PlannedTasks({ tasks, ids, from }: { tasks: Task[]; ids: string[]; from: string }) {
+  const actions = useTaskActions();
+  const gate = useGate('operator');
+  const search = useHashSearch();
+  const [selected, setSelected] = useState<string[]>([]);
+  const byId = useMemo(() => new Map(tasks.map(t => [t.id, t])), [tasks]);
+  const ready = new Map(ids.flatMap(id => {
+    const task = byId.get(id);
+    const repo = task && actions.repos.get(task.repoId);
+    return task && repo?.enabled && awaitsStart(task, repo) ? [[id, task] as const] : [];
+  }));
+  const picked = [...ready.values()].filter(t => selected.includes(t.id));
+  return (
+    <>
+      <Heading>Proposed tasks · {ids.length}</Heading>
+      {ids.map(id => {
+        const task = byId.get(id);
+        const idle = ready.has(id);
+        return (
+          <div key={id} className="flex items-start gap-2 border-b border-line py-2">
+            {idle && <Checkbox hideLabel label={`Select ${task?.title}`} checked={selected.includes(id)}
+              onChange={() => setSelected(list => list.includes(id) ? list.filter(x => x !== id) : [...list, id])} />}
+            <div className="min-w-0 flex-1">
+              <Link href={relatedTaskPath(id, from, search)} className="break-words font-medium text-accent-text hover:underline">{task?.title ?? 'Open task'}</Link>
+              {task?.brief && <details className="mt-1 text-sm text-muted">
+                <summary className="cursor-pointer hover:text-fg">Scope and tests</summary>
+                <p className="mt-1 whitespace-pre-wrap break-words">{task.brief}</p>
+              </details>}
+            </div>
+            {idle && task ? <Button disabled={!!actions.pending} disabledReason={gate} onClick={() => actions.request([task], { action: 'start' })}>Start<span className="sr-only"> {taskRef(task)}</span></Button>
+              : task && <StatusBadge state={task.state} />}
+          </div>
+        );
+      })}
+      {ready.size > 1 && <div className="mt-2 flex items-center justify-between gap-2">
+        <Button variant="ghost" onClick={() => setSelected(picked.length === ready.size ? [] : [...ready.keys()])}>{picked.length === ready.size ? 'Clear selection' : 'Select all'}</Button>
+        <Button variant="primary" disabledReason={gate} disabled={!picked.length} pending={!!actions.pending} onClick={() => actions.request(picked, { action: 'start' })}>Start selected ({picked.length})</Button>
+      </div>}
+      <ActionOutcomeLine outcome={actions.outcome} />
+    </>
+  );
+}
+
 function Summary({ task, detail }: { task: Task; detail: TaskDetailData }) {
   const tasks = useTasks();
   const search = useHashSearch();
@@ -87,13 +130,18 @@ function Summary({ task, detail }: { task: Task; detail: TaskDetailData }) {
   const maxRevisions = (policy.data?.effective as { review?: { maxRevisions?: number } } | undefined)?.review?.maxRevisions;
   return (
     <div className="overflow-y-auto px-4 py-4">
+      {task.planRequest && <>
+        <Heading>Your goal</Heading>
+        <p className="max-h-36 overflow-y-auto whitespace-pre-wrap break-words">{task.planRequest}</p>
+      </>}
       {task.brief && (
         <>
           <Heading>{comparison ? 'Reference app' : 'What to build'}</Heading>
           <p className="whitespace-pre-wrap break-words">{task.brief}</p>
         </>
       )}
-      {related?.title === 'Proposed features' && (
+      {task.planRequest && related && <PlannedTasks tasks={tasks} ids={related.ids} from={task.id} />}
+      {!task.planRequest && related?.title === 'Proposed features' && (
         <>
           <Heading>{related.title}</Heading>
           <TaskLinks ids={related.ids} from={task.id} />
@@ -102,7 +150,7 @@ function Summary({ task, detail }: { task: Task; detail: TaskDetailData }) {
       {(task.plan || !isTerminal(task.state)) && (
         <>
           <Heading>{comparison ? 'Comparison report' : 'Plan'}</Heading>
-          {task.plan ? <p className="select-text whitespace-pre-wrap break-words">{task.plan}</p> : <p className="text-muted">{comparison ? 'The report will appear here when research finishes.' : 'No plan yet — it is written when an agent starts planning.'}</p>}
+          {task.plan ? <p className="select-text whitespace-pre-wrap break-words">{task.plan}</p> : <p className="text-muted">{task.planRequest ? 'The proposed tasks will appear here. Nothing starts until you choose it.' : comparison ? 'The report will appear here when research finishes.' : 'No plan yet — it is written when an agent starts planning.'}</p>}
         </>
       )}
       {comparison && enabled && task.state === 'closed' && task.plan && tasks.some((t) => t.id === task.id) && (
@@ -598,7 +646,7 @@ export function TaskDetail({ id, query, expanded, onToggleExpand, onClose, runId
           {chrome}
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted">
-          <StatusBadge state={task.state} wait={wait} className="text-fg" />
+          <StatusBadge state={task.state} wait={wait} plan={!!task.planRequest} className="text-fg" />
           <span>{repoNames.get(task.repoId) ?? task.repoId}</span>
           <span>{KIND_LABELS[task.kind]}</span>
           {(from || !params.has('workspace')) && (

@@ -108,7 +108,7 @@ function ComparisonBody() {
   const [picked, setPicked] = useState(() => new URLSearchParams(search).get('repo'));
   const repoId = options.find((r) => r.value === picked)?.value ?? repos.find((r) => r.enabled && r.parity)?.id ?? (options.length === 1 ? options[0]!.value : '');
   const repo = repos.find((r) => r.id === repoId);
-  const history = useMemo(() => tasks.filter((t) => t.kind === 'roadmap' && (!repoId || t.repoId === repoId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)), [tasks, repoId]);
+  const history = useMemo(() => tasks.filter((t) => t.kind === 'roadmap' && !t.planRequest && (!repoId || t.repoId === repoId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)), [tasks, repoId]);
 
   return (
     <Page wide className="max-w-[74rem] gap-5">

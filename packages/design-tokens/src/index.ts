@@ -175,7 +175,12 @@ const QUEUE_META: Record<TaskWait, StateMeta> = {
   agent: { label: 'Waiting for agent', description: 'Ready to run when an agent is free', icon: 'hourglass', tone: 'neutral', group: 'waiting' },
   build: { label: 'Build queued', description: 'An agent is waiting to run a build or test', icon: 'clock', tone: 'info', group: 'waiting' },
 };
-export const statusMeta = (state: TaskState, wait?: TaskWait) => wait ? QUEUE_META[wait] : STATE_META[state];
+const PLAN_META: Partial<Record<TaskState, StateMeta>> = {
+  discovered: { ...STATE_META.discovered, label: 'Task plan', description: 'The planner will check the repository and propose tasks for you to start.' },
+  closed: { ...STATE_META.closed, label: 'Plan ready', description: 'Review the plan and choose what to start.', icon: 'circle-check', tone: 'success' },
+};
+export const statusMeta = (state: TaskState, wait?: TaskWait, plan = false) =>
+  wait ? QUEUE_META[wait] : plan ? PLAN_META[state] ?? STATE_META[state] : STATE_META[state];
 
 export const stateLabel = (id: string) => STATE_META[id as TaskState]?.label ?? id;
 /** The server words a transition with state ids ("#12 waiting_ci → ready_for_merge: reason"); show the labels people see everywhere else. */
