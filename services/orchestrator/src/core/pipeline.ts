@@ -625,7 +625,28 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         pr.baseRef !== repo.defaultBranch || signal.aborted || ctx.paused()) return null;
     }
     const input = { branch: ws.branch, headSha: ws.headSha, baseRef: repo.defaultBranch, baseSha: ws.baseSha };
-    return ci ? workspace.refreshForCi!(ws.path, input) : workspace.mergeConflictingBase!(ws.path, input);
+    const refresh = ci ? workspace.refreshForCi! : workspace.mergeConflictingBase!;
+    return refresh.call(workspace, ws.path, input, approvedResolutions(repo.id));
+  }
+
+  function approvedResolutions(repoId: string): Record<string, string> {
+    return JSON.parse(store.meta.get(`approved_resolutions:${repoId}`) ?? '{}');
+  }
+
+  /** Cache Git identifiers only. A different head, a failed review, or a PR that
+   * never cleared merge checks cannot teach another task a resolution. */
+  function rememberResolutions(task: Task, head: string) {
+    const pending = store.note.get('resolution_candidates', task.id);
+    if (!pending) return;
+    store.note.set('resolution_candidates', task.id, null);
+    const { sha, keys } = JSON.parse(pending) as { sha: string; keys: string[] };
+    if (sha !== head || task.reviewVerdict !== 'approve' || task.reviewedSha !== head || task.validatedSha !== head) return;
+    const cache = approvedResolutions(task.repoId);
+    for (const key of keys) {
+      delete cache[key];
+      cache[key] = head;
+    }
+    store.meta.set(`approved_resolutions:${task.repoId}`, JSON.stringify(Object.fromEntries(Object.entries(cache).slice(-256))));
   }
 
   async function implement(stage: StageContext): Promise<void> {
@@ -665,6 +686,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     let result: AgentRunResult | null = null;
     let baseSha = ws.baseSha;
     let subject = '';
+    let candidates: string[] = [];
     if (needsAgent) {
       const item = await itemOf(task, repo);
       const transfer = fixing ? transferOf(task.id) : null;
@@ -679,14 +701,26 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       // Fix a real collision during an existing correction so it doesn't need another PR cycle.
       // No speculative merge when main merely advanced, or for new work and operator messages.
       const correcting = !fixing && !asked && hasWork && (findings.length || failedChecks.length);
-      const merged = conflicting ? await workspace.mergeBase(ws.path, baseRefOf(task, repo))
+      const merged = conflicting ? await workspace.mergeBase(ws.path, baseRefOf(task, repo), fixing ? undefined : {
+        branch: ws.branch, headSha: task.headSha!, baseSha: ws.baseSha, approved: approvedResolutions(repo.id),
+      })
         : correcting ? await refreshForRevision(task, repo, ws, stage.signal, ciRevision) : null;
+      const { combined = [], reused = [], fingerprints = [] } = merged?.assistance ?? {};
+      const fixed = [...combined, ...reused];
       if (merged) {
         baseSha = merged.baseSha;
-        // shown with the task while the agent works: what it is doing is not an ordinary revision
-        const doing = merged.conflicts.length ? `Resolving the conflict with ${baseRefOf(task, repo)} in ${plural(merged.conflicts.length, 'file')}` : `Bringing it up to date with ${baseRefOf(task, repo)}: git found no conflict`;
+        // Learn only from dedicated first-party repairs. An unrelated change to the
+        // same file in a normal revision must never become part of a saved resolution.
+        if (outdated && !asked && !findings.length && !failedChecks.length && task.reviewVerdict === 'approve'
+          && task.reviewedSha === ws.headSha && task.validatedSha === ws.headSha) candidates = fingerprints;
+        const doing = merged.resumed ? `Continuing the interrupted merge with ${baseRefOf(task, repo)}`
+          : merged.conflicts.length ? `Resolving the conflict with ${baseRefOf(task, repo)} in ${plural(merged.conflicts.length, 'file')}`
+          : fixed.length ? `Resolved ${plural(fixed.length, 'file')} automatically` : `Bringing it up to date with ${baseRefOf(task, repo)}: git found no conflict`;
         rt.step(run, () => {
           store.updateTask(task.id, { stateReason: doing });
+          if (fixed.length) store.event({ type: 'git.resolved', taskId: task.id, repoId: repo.id, runId: run.id,
+            message: `Combined ${plural(combined.length, 'shared document')} and reused ${plural(reused.length, 'verified resolution')}`,
+            data: { sha: ws.headSha, baseSha, combined: combined.length, reused: reused.length, paths: fixed.map((p) => rt.redact(p).slice(0, 300)) } });
           if (merged.conflicts.length) {
             const paths = merged.conflicts.slice(0, 100).map((p) => rt.redact(p).slice(0, 300));
             store.event({ type: 'git.conflict', taskId: task.id, repoId: repo.id, runId: run.id,
@@ -700,7 +734,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       }
       // GitHub can report a conflict that disappears by the time we fetch. A clean merge
       // of an already approved head still goes through validation, independent review and CI.
-      const onlyMerge = conflicting && merged && !merged.conflicts.length && !transfer && !asked && !findings.length && !failedChecks.length
+      const onlyMerge = conflicting && merged && !merged.resumed && !merged.conflicts.length && !transfer && !asked && !findings.length && !failedChecks.length
         && task.reviewVerdict === 'approve' && task.reviewedSha === ws.headSha && task.validatedSha === ws.headSha;
       if (onlyMerge) {
         subject = `Merge ${baseRefOf(task, repo)} into ${ws.branch}`;
@@ -714,8 +748,9 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         const previous = store.runsOf(task.id).find((r) => r.role === 'implement' && r.sessionRef);
         ({ output, result } = await rt.agent(stage, 'implement', {
           cwd: ws.path, baseSha, readOnly: false, system: SYSTEM_PROMPT.implement(ctx.workflowMd(), ctx.ruleFiles(repo.id, task.kind), fixing),
-          prompt: implementPrompt({ item, repo, task, findings, reference: transfer, failedChecks: withLogs, offLimits: policy.paths.restricted, operator: operatorMessages(task.id, run.id), merged: merged && { base: baseRefOf(task, repo), conflicts: merged.conflicts }, comments: await commentsOf(task, repo) }),
-          resumeSession: previous?.provider === run.provider ? previous.sessionRef : null, readDirs: readDirs(task.id),
+          prompt: implementPrompt({ item, repo, task, findings, reference: transfer, failedChecks: withLogs, offLimits: policy.paths.restricted, operator: operatorMessages(task.id, run.id),
+            merged: merged && { base: baseRefOf(task, repo), conflicts: merged.conflicts, resolved: fixed, resumed: merged.resumed }, comments: await commentsOf(task, repo) }),
+          resumeSession: previous?.provider === run.provider && previous.model === run.model ? previous.sessionRef : null, readDirs: readDirs(task.id),
         }));
         const { needsHuman: question, choices } = output;
         if (question) {
@@ -780,6 +815,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       }
       // a pull request review reserves no files, and neither does a fix on it
       if (fixing) return void store.transition(task.id, 'validating', { runId: run.id, patch, data: { sha: head, files: paths.length } });
+      if (candidates.length) store.note.set('resolution_candidates', task.id, JSON.stringify({ sha: head, keys: candidates }));
+      else if (head !== task.headSha) store.note.set('resolution_candidates', task.id, null);
       // what the change really touched, beyond what triage predicted
       const touched = withCoarseLocks(paths, policy);
       // Shared work needs explicit lock names. A broad scope such as "*" covers Cargo.lock
@@ -1384,6 +1421,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       attempted = true;
       const mergeSha = await github.mergePullRequest(repo, prNumber, head, own ? store.note.get('commit_title', taskId) : null, baseRefOf(task, repo));
       store.write(() => {
+        if (own) rememberResolutions(task, head);
         store.event({ type: 'publication.merged', repoId: repo.id, taskId, message: `Merged pull request #${prNumber}${own ? ` for ${taskRef(task)}` : ''} in ${short(mergeSha)} with reviewed head ${short(head)}`, data: { prNumber, sha: head, mergeSha } });
         // a crash before this line is repaired by reconciliation, which sees the pull request as merged
         if (store.task(taskId)?.state === 'ready_for_merge') store.transition(taskId, 'completed', { reason: `Pull request #${prNumber} was merged by CraftOps`, data: { sha: head } });

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { Change, Snapshot, TaskDetail, UsageReport } from '@craftops/contracts';
+import { Change, DEFAULT_POLICY, Snapshot, TaskDetail, UsageReport } from '@craftops/contracts';
 import type { GitHubEvent, Policy } from '@craftops/contracts';
 import { createFakeAccounts, demoAccounts } from '@craftops/test-fixtures';
 import { PolicyError } from './index';
@@ -391,18 +391,20 @@ describe('change feed and read models', () => {
 
     const report = h.core.usage(7);
     expect(UsageReport.parse(report)).toEqual(report);
+    const { triage, implement, review } = DEFAULT_POLICY.models;
     expect(report.buckets).toEqual([
-      expect.objectContaining({ day: '2026-01-15', provider: 'claude', model: 'claude-haiku-5-5', role: 'triage', repoId: 'acme--app', runs: 1, failedRuns: 0, inputTokens: 1200, outputTokens: 300, costUsd: 0.01, estimatedCostUsd: 0 }),
-      expect.objectContaining({ provider: 'claude', model: 'claude-sonnet-5-5', role: 'implement', runs: 1, costUsd: 0.01 }),
-      expect.objectContaining({ provider: 'codex', model: 'default', role: 'review', runs: 1, costUsd: 0, estimatedCostUsd: 0.2 }),
+      expect.objectContaining({ day: '2026-01-15', provider: triage.provider, model: triage.model, role: 'triage', repoId: 'acme--app', runs: 1, failedRuns: 0, inputTokens: 1200, outputTokens: 300, costUsd: 0.01, estimatedCostUsd: 0 }),
+      expect.objectContaining({ provider: implement.provider, model: implement.model, role: 'implement', runs: 1, costUsd: 0.01 }),
+      expect.objectContaining({ provider: review.provider, model: review.model, role: 'review', runs: 1, costUsd: 0, estimatedCostUsd: 0.2 }),
     ]);
+    expect(report.performance).toContainEqual(expect.objectContaining({ model: implement.model, role: 'implement', reviewed: 1, approved: 1 }));
     expect(report.summary).toEqual({ todayUsd: 0.22, monthUsd: 0.22, dailyLimitUsd: 25, monthlyLimitUsd: 300, estimated: true });
     expect(report).toMatchObject({ costPerReviewedPrUsd: 0.22, successRate: 1, revisionRate: 0 });
     expect(h.task(number).usage).toMatchObject({ costUsd: 0.22, inputTokens: 7400, estimated: true });
 
     // nothing settled yet: the rates are undefined rather than zero
     const empty = harness();
-    expect(empty.core.usage(30)).toMatchObject({ buckets: [], costPerReviewedPrUsd: null, successRate: null, revisionRate: null });
+    expect(empty.core.usage(30)).toMatchObject({ buckets: [], performance: [], costPerReviewedPrUsd: null, successRate: null, revisionRate: null });
     await empty.core.stop();
     await h.core.stop();
   });

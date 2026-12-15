@@ -78,6 +78,7 @@ const pull = (number: number, headRepo: { id: number; full_name: string } | null
   merged: false,
   draft: true,
   mergeable: null,
+  changed_files: 20, additions: 600, deletions: 200,
   head: { ref: 'feature', sha: SHA, repo: headRepo },
   base: { ref: 'main', sha: 'b'.repeat(40), repo: { id: 100, full_name: 'acme/widgets' } },
   requested_reviewers: [{ login: 'carol' }],
@@ -145,6 +146,7 @@ describe('work items', () => {
       isFork: false,
       maintainerCanModify: false,
       mergeable: null,
+      changedFiles: 20, changedLines: 800,
       linkedIssues: [1],
       reviewRequested: ['carol'],
     });

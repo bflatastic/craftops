@@ -2,7 +2,8 @@ import { existsSync } from 'node:fs';
 import { copyFile, lstat, mkdir, readFile, realpath, rm, statfs, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { ChangedFile, ValidationResult, WorkspacePort } from '@craftops/contracts';
+import type { ApprovedResolutions, BaseMerge, BaseUpdate, ChangedFile, RepoRef, ValidationResult, WorkspacePort } from '@craftops/contracts';
+import { assistMerge } from './resolutions';
 import { containerArgs, run, scrubbedEnv } from './proc';
 import type { ContainerConfig, RunResult } from './proc';
 import { redactSecrets } from './redact';
@@ -124,12 +125,12 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
    * Runs git against an explicit repository: the bare mirror, or a worktree through the mirror's admin directory for it.
    * git never discovers the repository from the checkout, so a planted or replaced `.git` in there is not read.
    */
-  async function gitRaw(target: Tree | string, args: string[], auth: Auth | null = null): Promise<RunResult> {
+  async function gitRaw(target: Tree | string, args: string[], auth: Auth | null = null, timeoutMs?: number): Promise<RunResult> {
     await (ready ??= Promise.all([hooksDir, join(root, 'repos'), join(root, 'worktrees'), join(root, 'state')].map((dir) => mkdir(dir, { recursive: true }))).then(() => writeFile(emptyFile, '')));
     const [cwd, scope] = typeof target === 'string' ? [root, [`--git-dir=${target}`]] : [target.path, [`--git-dir=${target.gitDir}`, `--work-tree=${target.path}`]];
     // the header travels in this one process's environment only (not argv, not config, not the URL) and is sent to that URL only
     const env = scrubbedEnv(auth?.header ? { ...baseEnv, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `http.${auth.url}.extraheader`, GIT_CONFIG_VALUE_0: auth.header } : baseEnv);
-    return run('git', [...baseArgs, ...scope, ...args], { cwd, env });
+    return run('git', [...baseArgs, ...scope, ...args], { cwd, env, timeoutMs });
   }
   async function git(target: Tree | string, args: string[], auth: Auth | null = null): Promise<string> {
     const res = await gitRaw(target, args, auth);
@@ -246,7 +247,6 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
 
   // Pin the exact commit before merging. Another task fetching into this mirror can move the remote ref in the meantime.
   const baseTip = async (tree: Tree, baseRef: string) => (await git(tree, ['rev-parse', '--verify', `refs/remotes/origin/${baseRef}`])).trim();
-  type BaseUpdate = Parameters<NonNullable<WorkspacePort['refreshForCi']>>[1];
   async function advancedBase(path: string, { branch, headSha, baseRef, baseSha }: BaseUpdate) {
     assertRef('branch', branch);
     assertRef('base ref', baseRef);
@@ -283,26 +283,53 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
     return { baseSha: pending, conflicts: await conflictPaths(tree) };
   }
 
-  async function mergeInto(tree: Tree, baseSha: string) {
+  async function mergeInto(tree: Tree, baseSha: string, approved?: ApprovedResolutions): Promise<BaseMerge> {
     // The caller commits the merge together with the resolved conflicts, keeping both parents.
-    const merge = await gitRaw(tree, [...author, 'merge', '--quiet', '--no-commit', '--no-ff', '--no-overwrite-ignore', baseSha]);
+    const style = approved ? ['-c', 'merge.conflictStyle=diff3'] : [];
+    const merge = await gitRaw(tree, [...author, ...style, 'merge', '--quiet', '--no-commit', '--no-ff', '--no-overwrite-ignore', baseSha]);
     const conflicts = await conflictPaths(tree);
     if (merge.stopped || (merge.code !== 0 && (merge.code !== 1 || !conflicts.length))) throw named('GitError', `git merge failed (exit ${merge.code}): ${redactSecrets(merge.stderr.trim())}`);
-    return { baseSha, conflicts };
+    if (!approved || !conflicts.length) return { baseSha, conflicts };
+    const assistance = await assistMerge(tree.path, (args) => git(tree, args), conflicts, approved);
+    const remaining = assistance.combined.length || assistance.reused.length ? await conflictPaths(tree) : conflicts;
+    return { baseSha, conflicts: remaining, assistance };
+  }
+
+  function mirror(repo: RepoRef) {
+    assertSegment('repository owner', repo.owner);
+    assertSegment('repository name', repo.name);
+    return join(root, 'repos', `${repo.owner}__${repo.name}.git`);
+  }
+
+  async function preview(target: Tree | string, left: string, right: string, timeoutMs?: number) {
+    const result = await gitRaw(target, ['merge-tree', '--write-tree', '--name-only', '-z', '--no-messages', left, right], null, timeoutMs);
+    if (!result.stopped && result.code === 129) return null;
+    if (!result.stopped && result.code === 0) return [];
+    if (!result.stopped && result.code === 1 && /^(?:[a-f0-9]{40}|[a-f0-9]{64})\0[^\0]+\0/.test(result.stdout)) {
+      return result.stdout.split('\0').slice(1, 101).filter(Boolean);
+    }
+    throw named('GitError', `git merge-tree failed (exit ${result.code}): ${redactSecrets(result.stderr.trim())}`);
   }
 
   return {
+    async predictConflicts(repo, left, right) {
+      assertSha(left);
+      assertSha(right);
+      const bare = mirror(repo);
+      const expected = await readFile(`${bare}.config`, 'utf8').catch(() => null);
+      if (!expected || !(await matchesFile(join(bare, 'config'), expected))) return null;
+      return preview(bare, left, right, 5_000).catch(() => null);
+    },
+
     async prepare({ taskId, repo, cloneUrl, authHeader, baseRef, branch, checkoutSha, startSha, locations }) {
       assertSegment('task id', taskId);
-      assertSegment('repository owner', repo.owner);
-      assertSegment('repository name', repo.name);
       assertRef('base ref', baseRef);
       assertRef('branch', branch);
       assertUrl(cloneUrl);
       if (checkoutSha !== undefined) assertSha(checkoutSha);
       if (startSha !== undefined) assertSha(startSha);
 
-      const bare = join(root, 'repos', `${repo.owner}__${repo.name}.git`);
+      const bare = mirror(repo);
       // git names the admin directory after the worktree folder
       const gitDir = join(bare, 'worktrees', taskId);
       const base = `refs/remotes/origin/${baseRef}`;
@@ -530,16 +557,24 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
       return { sha };
     },
 
-    async mergeBase(path, baseRef) {
+    async mergeBase(path, baseRef, repair) {
       assertRef('base ref', baseRef);
       const tree = await open(path);
-      // an interrupted run can leave a half-finished merge behind: start from the commit again
+      if (repair) {
+        const tip = await baseTip(tree, baseRef);
+        if (merging(tree)) return { ...await resumeMerge(tree, tip, { ...repair, baseRef }), resumed: true };
+        if (await head(tree) !== repair.headSha || !(await movable(tree, repair.branch))) {
+          throw named('GitError', 'The branch or its working files changed before repair. The workspace was left unchanged.');
+        }
+        return mergeInto(tree, tip, repair.approved);
+      }
+      // Detached contributor checkouts are rebuilt from the inspected commit.
       await gitRaw(tree, ['merge', '--abort']);
       await git(tree, ['reset', '--quiet', '--hard', 'HEAD']);
       return mergeInto(tree, await baseTip(tree, baseRef));
     },
 
-    async refreshForCi(path, input) {
+    async refreshForCi(path, input, approved) {
       const candidate = await advancedBase(path, input);
       if (!candidate) return null;
       const { tree, tip } = candidate;
@@ -549,10 +584,10 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
       if (remote.code !== 0 || remote.stdout.trim() !== headSha) return null;
       if (merging(tree)) return resumeMerge(tree, tip, input);
       if (!(await movable(tree, branch))) return null;
-      return mergeInto(tree, tip);
+      return mergeInto(tree, tip, approved);
     },
 
-    async mergeConflictingBase(path, input) {
+    async mergeConflictingBase(path, input, approved) {
       const candidate = await advancedBase(path, input);
       if (!candidate) return null;
       const { tree, tip } = candidate;
@@ -560,14 +595,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
       // Git previews the pinned commits without changing the worktree, index or refs. Older Git
       // versions reject --write-tree with a usage error. Leave those to the normal PR checks.
       const interrupted = merging(tree);
-      if (!interrupted) {
-        const preview = await gitRaw(tree, ['merge-tree', '--write-tree', '--name-only', '-z', '--no-messages', headSha, tip]);
-        if (preview.code === 0 || preview.code === 129) return null;
-        // Status 1 plus a tree ID and at least one conflicted path distinguishes a conflict from an error.
-        if (preview.stopped || preview.code !== 1 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})\0[^\0]+\0/.test(preview.stdout)) {
-          throw named('GitError', `git merge-tree failed (exit ${preview.code}): ${redactSecrets(preview.stderr.trim())}`);
-        }
-      }
+      if (!interrupted && !(await preview(tree, headSha, tip))?.length) return null;
       return locked(tree.bare, async () => {
         // The local correction may be ahead of its published branch or still unpublished.
         const remote = await gitRaw(tree, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`]);
@@ -577,7 +605,7 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
         } else if (remote.code !== 1) return null;
         if (interrupted) return resumeMerge(tree, await baseTip(tree, baseRef), input);
         if (!(await movable(tree, branch)) || (await head(tree)) !== headSha || (await baseTip(tree, baseRef)) !== tip) return null;
-        return mergeInto(tree, tip);
+        return mergeInto(tree, tip, approved);
       });
     },
 

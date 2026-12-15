@@ -108,7 +108,7 @@ export const Policy = z.object({
       codeRabbit: z.enum(['off', 'blocking', 'all']).default('blocking').describe('Wait for unresolved CodeRabbit threads on community PRs. Blocking covers major and critical findings. All requires verified thread status before merging.'),
       maxRevisions: z.number().int().min(0).max(HARD_RULES.maxRevisionsCeiling).default(10).describe('How many times the implementer may revise after review findings, or a failing check, before the task is blocked and waits for you.'),
       strictRounds: z.number().int().min(1).max(HARD_RULES.maxRevisionsCeiling + 1).default(2).describe('How many rounds of review hold a change CraftOps wrote to every "major" finding. After them only a "blocking" finding sends it back: what is left is fixed in a follow-up task once the pull request is merged. Set it above the revision limit to never let a major finding through.'),
-      escalateComplexReview: z.boolean().default(false).describe('Use the complex-review model for high-risk changes.'),
+      escalateComplexReview: z.boolean().default(true).describe('Use the complex-review model for large changes.'),
     })
     .prefault({}),
   retries: z
@@ -121,13 +121,18 @@ export const Policy = z.object({
     .prefault({}),
   models: z
     .object({
-      triage: RoleModel.default({ provider: 'claude', model: 'claude-haiku-5-5' }),
+      triage: RoleModel.default({ provider: 'claude', model: 'claude-haiku-5-5', reasoningEffort: 'medium' }),
       plan: RoleModel.default({ provider: 'codex', model: 'gpt-6.2-astra', reasoningEffort: 'high' }),
-      implement: RoleModel.default({ provider: 'claude', model: 'claude-sonnet-5-5' }),
-      implementComplex: RoleModel.default({ provider: 'claude', model: 'claude-opus-5-5' }),
-      review: RoleModel.default({ provider: 'codex', model: 'default', reasoningEffort: 'medium' }),
-      reviewComplex: RoleModel.default({ provider: 'codex', model: 'default', reasoningEffort: 'high' }),
-      allowComplexEscalation: z.boolean().default(false).describe('Allow escalating a hard task to the complex implementation model, within the task budget.'),
+      implement: RoleModel.default({ provider: 'claude', model: 'claude-opus-5-5', reasoningEffort: 'medium' }),
+      implementComplex: RoleModel.default({ provider: 'claude', model: 'claude-opus-5-5', reasoningEffort: 'high' }),
+      revise: RoleModel.default({ provider: 'codex', model: 'gpt-6.2-astra', reasoningEffort: 'medium' }),
+      review: RoleModel.default({ provider: 'codex', model: 'gpt-6.2-sol', reasoningEffort: 'medium' }),
+      reviewComplex: RoleModel.default({ provider: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'high' }),
+      allowComplexEscalation: z.boolean().default(true).describe('Use higher effort for large implementations within the task budget.'),
+      adaptive: z.boolean().default(true).describe('Route new work between signed-in subscriptions using quota and recent results in this repository. Turn off for fixed assignments and the explicit secondary only.'),
+      reviewReservePercent: z.number().int().min(0).max(90).default(20).describe('Reserve this percentage of Codex quota for reviews. New background work switches to Claude or waits when the reserve is reached. Active runs finish normally.'),
+      trial: RoleModel.default({ provider: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'medium' }),
+      trialPercent: z.number().int().min(0).max(50).default(10).describe('Share of new, non-complex implementations to try on the comparison model when quota is healthy. Each task runs once. Set to zero to disable the comparison.'),
       secondary: z
         .object({
           provider: z

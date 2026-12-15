@@ -268,9 +268,26 @@ export const UsageBucket = z.object({
   elapsedMs: z.number(),
 });
 export type UsageBucket = z.infer<typeof UsageBucket>;
+
+/** Closed AI runs in one repository. Approvals belong to the model that wrote the reviewed commit. */
+export const ModelPerformance = UsageBucket.pick({
+  repoId: true, provider: true, model: true, runs: true, inputTokens: true, outputTokens: true, cacheReadTokens: true, cacheWriteTokens: true,
+}).extend({
+  role: z.enum(['triage', 'plan', 'implement', 'revise', 'review']),
+  succeeded: z.number().int(),
+  /** Number of distinct written heads that received a verdict. */
+  reviewed: z.number().int(),
+  /** How many of those heads passed the first review of that commit. */
+  approved: z.number().int(),
+  /** Successful run duration, or null when the model has no successes. */
+  medianMs: z.number().nullable(),
+});
+export type ModelPerformance = z.infer<typeof ModelPerformance>;
+
 export const UsageReport = z.object({
   summary: UsageSummary,
   buckets: z.array(UsageBucket),
+  performance: z.array(ModelPerformance).optional(),
   /** null when no PR has reached merge review in the range */
   costPerReviewedPrUsd: z.number().nullable(),
   successRate: z.number().nullable(),

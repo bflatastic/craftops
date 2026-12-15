@@ -27,6 +27,9 @@ const login = (name: string) => name.replace(/\[bot\]$/i, '').toLowerCase();
 const sameLabels = (a: string[], b: string[]) => a.length === b.length && a.every((label) => b.includes(label));
 
 /** Deterministic reconciliation with GitHub: no model is involved in anything here. */
+// Community PRs bypass model triage. Use GitHub's diff stats, never claims in PR text.
+const reviewSize = (pr: WorkItem['pr']) => (pr?.changedFiles ?? 0) >= 20 || (pr?.changedLines ?? 0) >= 800 ? 'large' : null;
+
 export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | 'settleCi' | 'markReady' | 'autoMerge' | 'checkConflict' | 'mayFix' | 'resolveFailedCi' | 'deleteMergedBranch' | 'askReporter'>) {
   const { store } = ctx;
   const { github } = ctx.ports;
@@ -70,7 +73,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
       id: previous ? `${previous.id.replace(/-r\d+$/, '')}${round}` : randomUUID(),
       repoId: repo.id, kind, number: item.number, title: item.title, brief: null, closesIssue: null, url: item.url, author: item.author,
       contributorOwned: item.pr !== null && !isOwn(repo, item) && !byOperator(item.author), labels: item.labels, state: 'discovered', stateReason: null, pausedFrom: null, startedAt: null,
-      priority: priorityFor(item.labels, policy), complexity: null, scope: [], dependsOn: [], plan: null, baseRef: item.pr?.baseRef ?? null, baseSha: item.pr?.baseSha ?? null,
+      priority: priorityFor(item.labels, policy), complexity: reviewSize(item.pr), scope: [], dependsOn: [], plan: null, baseRef: item.pr?.baseRef ?? null, baseSha: item.pr?.baseSha ?? null,
       // new work on a reopened issue gets its own branch (and pull request): the earlier one may be merged, or still checked out
       branch: item.pr?.headRef ?? (previous ? `${branchNameFor(item, policy)}${round}` : null), headSha: item.pr?.headSha ?? null, validatedSha: null, reviewedSha: null, reviewVerdict: null, prNumber: null, prUrl: null,
       revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: ctx.policyVersion(), createdAt: new Date((lastAdmitted = Math.max(ctx.now(), lastAdmitted + 1))).toISOString(), openedAt: item.createdAt, finishedAt: null,
@@ -160,7 +163,7 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
         store.setChecks(task.id, pr.headSha, 'ci', []);
         store.setChecks(task.id, pr.headSha, 'local', []);
       }
-      store.updateTask(task.id, { headSha: pr.headSha, baseSha: pr.baseSha, baseRef: pr.baseRef, branch: pr.headRef, attempts: 0, revision: 0,
+      store.updateTask(task.id, { headSha: pr.headSha, baseSha: pr.baseSha, baseRef: pr.baseRef, branch: pr.headRef, complexity: reviewSize(pr), attempts: 0, revision: 0,
         ...(retargeted && { validatedSha: null, reviewedSha: null, reviewVerdict: null, ...(task.state === 'paused' && { pausedFrom: 'queued' as const }) }) });
     }
     if (stillEligible(repo, task, item) && (moved || retargeted)) requeue(task.id, reason, { previousSha: task.headSha, sha: pr.headSha, previousBase: task.baseRef, base: pr.baseRef });
