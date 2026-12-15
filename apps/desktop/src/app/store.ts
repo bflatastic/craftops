@@ -1,5 +1,5 @@
 import { accepted, makeRunningTaskSelector, type CraftOpsClient, type RealtimeState, type RunLog } from '@craftops/api-client';
-import { ROLE_RANK, type AgentAccount, type DeviceRole, type Repo, type Run, type ServerStatus, type Snapshot, type Task, type TaskAction } from '@craftops/contracts';
+import { ROLE_RANK, taskWait, type AgentAccount, type DeviceRole, type Repo, type Run, type ServerStatus, type Snapshot, type Task, type TaskAction } from '@craftops/contracts';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { toast, type QueryLike } from '../ui';
 import { useSession } from './session';
@@ -82,6 +82,7 @@ export const useRepoNames = (): ReadonlyMap<string, string> => useRealtime((s) =
 export const useRepoMap = (): ReadonlyMap<string, Repo> => useRealtime((s) => (s.snapshot ? reposById(s.snapshot.repos) : NO_REPOS));
 /** The run working on a task right now, if any. */
 export const useRunningRun = (taskId: string | null) => useRealtime((s) => (taskId && s.snapshot ? activeRuns(s.snapshot.runs).byTask.get(taskId) : undefined));
+export const useTaskWait = (task: Task | null) => useRealtime((s) => taskWait(task, task && s.snapshot ? activeRuns(s.snapshot.runs).byTask.get(task.id) : undefined));
 /** Only handoffs matter to the inspector query, not heartbeats or log activity. */
 export const useRunningRunId = (taskId: string | null) => useRealtime((s) => (taskId && s.snapshot ? activeRuns(s.snapshot.runs).byTask.get(taskId)?.id : undefined));
 const runningTaskIds = makeRunningTaskSelector();

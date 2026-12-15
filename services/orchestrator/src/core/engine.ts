@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { AI_ROLES, ATTENTION_STATES, HARD_RULES, MAX_RETRY_AFTER_MS, PARKED_STATES, ROLE_OUTPUT, RunClock, ZERO_USAGE, addUsage, awaitsStart, canTransition, mergedEarly, ownWork, taskRef, toolLogLine } from '@craftops/contracts';
+import { AI_ROLES, ATTENTION_STATES, BUILD_WAIT, HARD_RULES, MAX_RETRY_AFTER_MS, PARKED_STATES, ROLE_OUTPUT, RunClock, ZERO_USAGE, addUsage, awaitsStart, canTransition, mergedEarly, ownWork, taskRef, toolLogLine, waitsForAgent } from '@craftops/contracts';
 import type { AgentRole, AgentRunRequest, AgentRunResult, FailureClass, Policy, RuleFile, Run, SchedulerDecision, SchedulerInput, Task, TaskKind, TaskState, Usage } from '@craftops/contracts';
 import { backoffMs, diskIsLow, planDispatch, routeModel, scopesOverlap } from '@craftops/scheduler';
 import { modelPerformance } from './usage';
@@ -99,6 +99,8 @@ export function createEngine(ctx: Ctx) {
   const busy = new Set<string>();
   /** tasks whose stateReason is a scheduler explanation, cleared when they start */
   const explained = new Set<string>();
+  const waitingSince = new Map<string, number>();
+  const writerHistory = new Map<string, { lastStart: number; streak: number }>();
   const inflight = new Set<Promise<unknown>>();
   const tails = new Map<string, { runId: string; lines: string[]; savedAt: number }>();
   const logListeners = new Set<(taskId: string, runId: string, lines: string[]) => void>();
@@ -440,8 +442,14 @@ export function createEngine(ctx: Ctx) {
       store.lock(task, d.lockPaths);
       // work has begun: it goes on to its end, also when the repository is switched to "you pick" meanwhile
       const began = task.startedAt === null && d.role !== 'triage' ? { startedAt: at } : {};
+      const clearReason = explained.has(task.id) || waitsForAgent(task.stateReason);
       if (task.state !== d.stage) store.transition(task.id, d.stage, { runId: run.id, patch: { policyVersion: ctx.policyVersion(), ...began } });
-      else if (explained.has(task.id) || began.startedAt) store.updateTask(task.id, { ...(explained.has(task.id) && { stateReason: null }), ...began });
+      else if (clearReason || began.startedAt) store.updateTask(task.id, { ...(clearReason && { stateReason: null }), ...began });
+      waitingSince.delete(task.id);
+      if (run.role === 'implement') {
+        const streak = run.stage === 'revising' ? (writerHistory.get(run.repoId)?.streak ?? 0) + 1 : 0;
+        writerHistory.set(run.repoId, { lastStart: ctx.now(), streak });
+      }
       explained.delete(task.id);
       const route = d.routingReason ? `. ${d.routingReason}` : '';
       store.event({ type: 'run.started', repoId: run.repoId, taskId: run.taskId, runId: run.id, message: `${capital(run.role)} run started${run.model ? ` on ${run.provider} (${run.model})` : ''}${route}`,
@@ -522,7 +530,13 @@ export function createEngine(ctx: Ctx) {
     };
     // the adapter enforces the limit itself; this catches one that does not come back
     let timedOut = false;
-    const clock = new RunClock(timeoutMs);
+    // Queue changes must survive the activity throttle and concurrent tool events.
+    let waiting = false;
+    let activity = run.lastActivity;
+    const clock = new RunClock(timeoutMs, (queued) => {
+      waiting = queued;
+      if (!stopped) store.casRun(run, { lastActivity: queued ? BUILD_WAIT : activity, heartbeatAt: store.iso() });
+    });
     if (entry) entry.clock = clock;
     const clearWatchdog = clock.after(timeoutMs + 15_000, () => {
       timedOut = true;
@@ -554,7 +568,8 @@ export function createEngine(ctx: Ctx) {
             } else {
               if (research && (event.name === 'WebSearch' || event.name === 'web_search') && event.summary.trim()) searches.add(event.summary.trim().toLowerCase());
               emit(toolLogLine(event.name, event.summary));
-              touch({ lastActivity: redactSecrets(`${event.name}: ${event.summary}`, secrets).slice(0, 200) });
+              activity = redactSecrets(`${event.name}: ${event.summary}`, secrets).slice(0, 200);
+              if (!waiting) touch({ lastActivity: activity });
             }
           },
         },
@@ -591,6 +606,11 @@ export function createEngine(ctx: Ctx) {
   function schedulerInput(): SchedulerInput {
     const tasks = store.openTasks();
     const known = new Set(tasks.map((t) => t.id));
+    for (const id of waitingSince.keys()) if (!known.has(id)) waitingSince.delete(id);
+    for (const task of tasks) {
+      if (!waitsForAgent(task.stateReason)) waitingSince.delete(task.id);
+      else if (!waitingSince.has(task.id)) waitingSince.set(task.id, Date.parse(task.updatedAt));
+    }
     // finished tasks matter only as dependencies: a cancelled one must block, not vanish. One whose pull request was merged is done.
     const dependencies = [...new Set(tasks.flatMap((t) => t.dependsOn))].filter((id) => !known.has(id)).flatMap((id) => store.task(id) ?? []).filter((t) => !mergedEarly(t));
     const repos = store.repos();
@@ -608,7 +628,8 @@ export function createEngine(ctx: Ctx) {
     const compare = accounts?.length && tasks.some(t => ['queued', 'planning', 'implementing', 'revising'].includes(t.state) && ctx.policy(t.repoId).models.adaptive);
     return {
       now, paused: ctx.paused(), tasks: [...tasks, ...dependencies], repos, activeRuns, locks,
-      buildCapacity: ports.buildCapacity?.(ctx.policy(null).concurrency.builds),
+      waitingSince, writerHistory,
+      ...ports.writerCapacity?.(ctx.policy(null).concurrency.builds),
       accounts, performance: compare ? recentPerformance(now) : undefined,
       policies: Object.fromEntries(repos.map((r) => [r.id, ctx.policy(r.id)])), globalPolicy: ctx.policy(null), spend: ctx.spend(),
       providerBackoffUntil: providerBackoffs(), taskNotBefore: store.backoffs.all('task'), freeDiskBytes: freeDisk, runNow: store.note.tasks('run_now'),

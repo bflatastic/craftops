@@ -390,6 +390,79 @@ describe('planDispatch: ordering', () => {
   });
 });
 
+describe('writer fairness', () => {
+  const repos = [repo({ priority: 1 }), repo({ id: 'r2' })];
+  const pool = { repos, globalPolicy: policy({ concurrency: { global: 16, perRepo: 12 } }), buildCapacity: 6 };
+  const batch = (repoId: string, state: Task['state'] = 'implementing', size = 12) => Array.from({ length: size }, () => task({ repoId, state }));
+  const granted = (input: Partial<SchedulerInput>) => starts(plan({ ...pool, ...input })).map(d => d.taskId);
+
+  it('shares nine slots 6:3 even with a constant revision backlog in the higher priority repo', () => {
+    const a = batch('r1', 'revising');
+    const b = batch('r2');
+    const ids = granted({ tasks: [...a, ...b] });
+    expect(ids).toHaveLength(9);
+    expect(b.filter(t => ids.includes(t.id))).toHaveLength(3);
+    const activeRuns = Array.from({ length: 8 }, () => run({ stage: 'revising' }));
+    expect(granted({ tasks: [...a, ...b], activeRuns })).toEqual([b[0]!.id]);
+  });
+
+  it('adapts automatically to a new repo and lends spare slots without waiting on locks or retries', () => {
+    const next = repo({ id: 'new' });
+    const a = batch('r1');
+    const b = batch('r2');
+    const c = batch(next.id);
+    const all = { repos: [...repos, next], tasks: [...a, ...b, ...c] };
+    const ids = granted(all);
+    expect([a, b, c].map(q => q.filter(t => ids.includes(t.id)).length)).toEqual([5, 2, 2]);
+    const blocked = b.map(t => ({ ...t, scope: ['package.json'] }));
+    const spare = granted({
+      ...all, tasks: [...a, ...blocked, ...c],
+      locks: [{ taskId: 'busy', repoId: 'r2', paths: ['package.json'] }],
+      taskNotBefore: Object.fromEntries(c.map(t => [t.id, NOW + MIN])),
+    });
+    expect(spare).toEqual(a.slice(0, 9).map(t => t.id));
+  });
+
+  it('rotates empty pools across passes when there are more repositories than slots', () => {
+    const a = task();
+    const b = task({ repoId: 'r2' });
+    const input = { tasks: [a, b], globalPolicy: policy({ concurrency: { global: 1 } }) };
+    expect(granted(input)).toEqual([a.id]);
+    expect(granted({ ...input, writerHistory: new Map([['r1', { lastStart: NOW, streak: 0 }]]) })).toEqual([b.id]);
+  });
+
+  it('leaves room for changes, gives unused turns back, and counts existing revisions', () => {
+    const fixes = batch('r1', 'revising');
+    const fresh = batch('r1', 'queued');
+    const tasks = [...fixes, ...fresh];
+    const ids = granted({ tasks });
+    expect(fresh.filter(t => ids.includes(t.id))).toHaveLength(3);
+    expect(granted({ tasks: fixes })).toHaveLength(9);
+    const activeRuns = Array.from({ length: 8 }, () => run({ stage: 'revising' }));
+    expect(granted({ tasks, activeRuns })).toEqual([fresh[0]!.id]);
+    const writerHistory = new Map([['r1', { lastStart: NOW, streak: 2 }]]);
+    expect(granted({ tasks, writerHistory })[0]).toBe(fresh[0]!.id);
+  });
+
+  it('ages a long wait past higher priority resumes without bypassing dependencies', () => {
+    const old = task({ priority: 3 });
+    const urgent = task({ state: 'implementing', priority: 0 });
+    const tasks = [old, urgent];
+    const waitingSince = new Map([[old.id, NOW - 125 * MIN]]);
+    expect(granted({ tasks })[0]).toBe(urgent.id);
+    expect(granted({ tasks, waitingSince })[0]).toBe(old.id);
+    expect(granted({ tasks: [{ ...old, dependsOn: [urgent.id] }, urgent], waitingSince })).toEqual([urgent.id]);
+  });
+
+  it('allows two extra gated writers under low load while preserving review and provider limits', () => {
+    const tasks = batch('r1');
+    expect(granted({ tasks, extraWriters: 2 })).toHaveLength(11);
+    const globalPolicy = policy({ concurrency: { global: 16, perRepo: 12 }, models: { implement: { provider: 'codex', model: 'default' } } });
+    expect(granted({ tasks, globalPolicy, extraWriters: 2 })).toHaveLength(9);
+    expect(granted({ tasks, extraWriters: 2, globalPolicy: policy({ concurrency: { global: 16, perRepo: 12, perProvider: { claude: 4 } } }) })).toHaveLength(4);
+  });
+});
+
 describe('planDispatch: stages and models', () => {
   it('triages discovered issues and takes pull request scope from the diff', () => {
     const issue = task({ state: 'discovered' });

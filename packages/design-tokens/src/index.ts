@@ -1,5 +1,5 @@
 import { ACCOUNT_PROVIDERS, AccountProvider, isOwnAccount } from '@craftops/contracts';
-import type { AgentAccount, PlanLimit, TaskState } from '@craftops/contracts';
+import type { AgentAccount, PlanLimit, TaskState, TaskWait } from '@craftops/contracts';
 
 /**
  * CraftOps design tokens. Single source for desktop (CSS variables, see tokens.css) and mobile (imported directly).
@@ -170,6 +170,12 @@ export const STATE_META: Record<TaskState, StateMeta> = {
   superseded: { label: 'Superseded', description: 'Other work already covers this', tone: 'neutral', icon: 'copy-minus', group: 'done' },
   closed: { label: 'Closed', description: 'Closed on GitHub', tone: 'neutral', icon: 'archive', group: 'done' },
 };
+
+const QUEUE_META: Record<TaskWait, StateMeta> = {
+  agent: { label: 'Waiting for agent', description: 'Ready to run when an agent is free', icon: 'hourglass', tone: 'neutral', group: 'waiting' },
+  build: { label: 'Build queued', description: 'An agent is waiting to run a build or test', icon: 'clock', tone: 'info', group: 'waiting' },
+};
+export const statusMeta = (state: TaskState, wait?: TaskWait) => wait ? QUEUE_META[wait] : STATE_META[state];
 
 export const stateLabel = (id: string) => STATE_META[id as TaskState]?.label ?? id;
 /** The server words a transition with state ids ("#12 waiting_ci → ready_for_merge: reason"); show the labels people see everywhere else. */

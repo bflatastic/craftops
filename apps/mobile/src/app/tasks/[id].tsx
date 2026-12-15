@@ -1,5 +1,5 @@
 import { KIND_SOURCE, PRIORITY_LABELS, awaitsApproval, canFollowUp, canRetry, canRunNow, canSendFixes, canTakeOver, roadmapDraft, taskRef, type Check, type Finding, type Task, type TaskAction, type TaskDetail } from '@craftops/contracts';
-import { STATE_META, space, type Tone } from '@craftops/design-tokens';
+import { STATE_META, statusMeta, space, type Tone } from '@craftops/design-tokens';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
@@ -13,7 +13,7 @@ import { Button, Chips, Field, ListPlaceholder, NavRow, Note, Row, SectionHeader
 import { ACTION_LABELS, ACTION_PENDING, controlBlock, legalActions, type ActionId } from '@/lib/actions';
 import { formatSyncTime, formatUsd, shortSha } from '@/lib/format';
 import { confirmTaskAction, openExternal, performTaskAction } from '@/lib/perform';
-import { currentDetail, displayState, pullRequestOf, relatedTasks, repoLabel, selectRepos, selectTask, waitsForStart } from '@/lib/selectors';
+import { currentDetail, displayState, pullRequestOf, relatedTasks, repoLabel, selectRepos, selectTask, selectTaskWait, waitsForStart } from '@/lib/selectors';
 import { getActive, resync, useRealtime } from '@/lib/session';
 import { useTaskDetail } from '@/lib/task-detail';
 import { toneColor, useColors } from '@/lib/theme';
@@ -209,6 +209,7 @@ export default function TaskScreen() {
   const c = useColors();
   const { live, task, detail: fetched, loadError, load } = useTaskDetail(id);
   const repos = useRealtime(selectRepos);
+  const wait = useRealtime((s) => selectTaskWait(s, task ?? null));
   const [planOpen, setPlanOpen] = useState(false);
   const [pending, setPending] = useState<ActionId | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -227,7 +228,7 @@ export default function TaskScreen() {
   // During a refresh, checks and actions must refer to the same revision as the task header.
   const detail = currentDetail(task, fetched);
   const state = displayState(task);
-  const meta = STATE_META[state];
+  const meta = statusMeta(state, wait);
   const repo = repos.find((r) => r.id === task.repoId);
   const slug = repo && repoLabel(repo);
   const roadmap = task.kind === 'roadmap';
@@ -269,7 +270,7 @@ export default function TaskScreen() {
             {task.title}
           </T>
           <View style={styles.meta}>
-            <StatusBadge state={state} />
+            <StatusBadge state={state} wait={wait} />
             <T variant="secondary" color="textMuted">
               {KIND_PREFIX[task.kind]}
               {taskRef(task)}

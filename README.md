@@ -86,7 +86,11 @@ For its own branches, CraftOps can combine independent table rows and keyed list
 
 **Answers from authors.** A pull request whose review asked for changes is reviewed again when its author pushes, and also when they only answer in a comment (the finding was dealt with already, or they disagree): the new review reads what they wrote.
 
-**Builds and reviews.** With eight or more agent slots on a live server, CraftOps keeps two available for reviews and one within each repository with at least four slots. Reviews and revisions get priority. The scheduler admits about three writers for every two available builds. This leaves room for editing while limiting the number of agents waiting for a compiler. **Run now** retains its usual override.
+**Sharing writers.** Every enabled repository with ready work participates automatically. Each priority step doubles its share. With nine writers, a High and a Medium repository normally get six and three. Unused capacity goes to the other queues. Repositories without a writer take turns first. Within each repository, CraftOps favors revisions while aiming to give at least one in three starts to new or resumed changes when both are ready. Each 15 minutes waiting for an agent adds one scheduling priority step. **Run now** retains its usual override.
+
+**Builds and reviews.** With eight or more agent slots on a live server, CraftOps keeps two available for reviews and one within each repository with at least four slots. The scheduler normally admits three writers per two available builds. When at least four builds are allowed, sustained spare CPU, memory and build slots can admit up to two more Claude writers. Rising load slows new starts without stopping existing agents.
+
+**Waiting for agent** means the task has no worker yet. **Build queued** means a live agent is waiting for a build or test to start. That agent still occupies its slot.
 
 `concurrency.builds` sets the ceiling for Claude's build queue. CPU load and available memory can reduce simultaneous builds. The run log shows when a build gets a slot. Waiting in this queue can extend a run by up to its configured duration, capped at one extra hour. Time spent compiling and testing still counts. Codex has no blocking command hook, so its writers count toward the scheduler and Cargo thread limits separately.
 

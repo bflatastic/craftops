@@ -5,7 +5,7 @@ import { Link } from 'wouter';
 import { NEW_TASK_ID, relatedTaskPath, taskBackPath, taskOrigin, taskPath, useHashSearch, workspacePath } from '../app/router';
 import { RunStatus, runDuration, runModel, runRole } from '../app/RunStatus';
 import { useSession } from '../app/session';
-import { useConnection, useQuery, useRepoMap, useRepoNames, useTask, useTasks } from '../app/store';
+import { useConnection, useQuery, useRepoMap, useRepoNames, useTask, useTasks, useTaskWait } from '../app/store';
 import { TaskLabel } from '../app/TaskLabel';
 import { parseDiff, type DiffRow } from '../lib/diff';
 import { formatDateTime, formatDuration, shortSha } from '../lib/format';
@@ -541,6 +541,7 @@ export function TaskDetail({ id, query, expanded, onToggleExpand, onClose, runId
   const [picked, setTab] = useState<TabId | null>(null);
   const detail = query.data;
   const task = live ?? detail?.task ?? null;
+  const wait = useTaskWait(task);
 
   const tabs = useMemo<ReadonlyArray<TabDef<TabId>>>(
     () => [
@@ -597,7 +598,7 @@ export function TaskDetail({ id, query, expanded, onToggleExpand, onClose, runId
           {chrome}
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted">
-          <StatusBadge state={task.state} className="text-fg" />
+          <StatusBadge state={task.state} wait={wait} className="text-fg" />
           <span>{repoNames.get(task.repoId) ?? task.repoId}</span>
           <span>{KIND_LABELS[task.kind]}</span>
           {(from || !params.has('workspace')) && (

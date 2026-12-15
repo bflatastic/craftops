@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { buildCapacity, combineAccounts, createClaudeAccounts, createClaudeAdapter, createCodexAccounts, createCodexAdapter, createScreenDriver, parseCodexPrices, startCompilerCache } from '@craftops/agent-adapters';
+import { writerCapacity, combineAccounts, createClaudeAccounts, createClaudeAdapter, createCodexAccounts, createCodexAdapter, createScreenDriver, parseCodexPrices, startCompilerCache } from '@craftops/agent-adapters';
 import { DEFAULT_POLICY } from '@craftops/contracts';
 import { createGitHubApp, createGitHubUser } from '@craftops/github';
 import { createWorkspaceManager } from '@craftops/worker';
@@ -58,7 +58,7 @@ export function createLivePorts(config: Config): { ports: Ports; secrets: string
   return {
     ports: {
       screen,
-      buildCapacity,
+      writerCapacity,
       ...(accounts && { accounts }),
       github: config.github ? createGitHubApp(config.github) : createGitHubUser({ token: token! }),
       // both are offered: an adapter without a credential reports that itself in the setup checklist

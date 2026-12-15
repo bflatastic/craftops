@@ -1,5 +1,6 @@
 import { ACTIVE_STATES, AI_ROLES, HARD_RULES, HELD_REASON, awaitsStart, canTransition, isActive, ownWork, taskRef } from '@craftops/contracts';
 import type { AgentRole, PlanDispatch, Policy, SchedulerDecision, ScopeLock, Task, TaskState } from '@craftops/contracts';
+import { dispatchFairly } from './writers';
 import { routeModel } from './routing';
 export { routeModel } from './routing';
 
@@ -68,12 +69,12 @@ export const planDispatch: PlanDispatch = (input) => {
   // Large live pools need room to finish work even when every writer wants a build.
   // Allow one extra writer per two builds for reading, editing and preparing tests.
   const capacity = input.buildCapacity;
-  function pressure(t: Task, role: AgentRole) {
+  function pressure(t: Task, role: AgentRole, provider: string) {
     if (role === 'review' || capacity === undefined || concurrency.global < 8) return null;
     const perRepo = policyOf(t).concurrency.perRepo;
     return full('agent slot outside the two review slots', 'background', concurrency.global - 2)
       ?? (perRepo >= 4 ? full('agent slot outside the repository review slot', `background:${t.repoId}`, perRepo - 1) : null)
-      ?? (role === 'implement' ? full('writer slot for available build capacity', 'writers', Math.ceil(capacity * 1.5)) : null);
+      ?? (role === 'implement' ? full('writing agent within build capacity', 'writers', Math.ceil(capacity * 1.5) + (provider === 'claude' ? input.extraWriters ?? 0 : 0)) : null);
   }
 
   // Held locks plus the scope granted earlier in this pass.
@@ -134,7 +135,7 @@ export const planDispatch: PlanDispatch = (input) => {
           : (full('agent slot', 'ai', concurrency.global) ??
             full(`agent slot in ${repo?.owner}/${repo?.name}`, `repo:${t.repoId}`, policy.concurrency.perRepo) ??
             (providerLimit === undefined ? null : full(`${provider} slot`, `provider:${provider}`, providerLimit)) ??
-            pressure(t, role)));
+            pressure(t, role, provider)));
     }
     if (blocked) return explain(t, blocked);
     if (provider === 'codex' && role !== 'review') codexBackground++;
@@ -255,31 +256,18 @@ export const planDispatch: PlanDispatch = (input) => {
     for (const file of files(task)) assigned.add(file);
   }
   const decisions: SchedulerDecision[] = [];
-  const deferred: Task[] = [];
-  let first = true;
   const dispatch = (task: Task) => {
     const decision = decide(task);
-    if (!decision) return;
+    if (!decision) return false;
     decisions.push(decision);
-    if (decision.type === 'start' && decision.role === 'implement') {
-      first = false;
-      for (const file of files(task)) assigned.add(file);
-    }
+    if (decision.type !== 'start' || decision.role !== 'implement') return false;
+    for (const file of files(task)) assigned.add(file);
+    return true;
   };
-  let group = '';
-  for (const t of ordered) {
-    const key = `${isActive(t.state)}:${t.priority}:${prFirst && ownWork(t)}:${repoPriority(t)}`;
-    if (key !== group) {
-      deferred.forEach(dispatch);
-      deferred.length = 0;
-      group = key;
-      first = true;
-    }
-    const fresh = t.state === 'queued' && !t.headSha && ownWork(t) && policyOf(t).concurrency.shareFiles;
-    // Spreading work must not let a younger task jump the line for an exclusive file.
-    if (fresh && !first && !input.runNow?.includes(t.id) && files(t).some((p) => assigned.has(p)) && !heldAlone(t.scope, policyOf(t)).length) deferred.push(t);
-    else dispatch(t);
-  }
-  deferred.forEach(dispatch);
+  // Never let file spreading reorder tasks with exclusive locks.
+  dispatchFairly(input, ordered, dispatch, (t) =>
+    t.state === 'queued' && !t.headSha && policyOf(t).concurrency.shareFiles &&
+    !input.runNow?.includes(t.id) && !heldAlone(t.scope, policyOf(t)).length &&
+    files(t).some((p) => assigned.has(p)));
   return decisions;
 };

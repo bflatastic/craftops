@@ -1,11 +1,11 @@
 import { KIND_LABELS, openedAtOf, PRIORITY_LABELS, roadmapDraft, TASK_STATES, TaskKind, taskRef, type Task } from '@craftops/contracts';
-import { STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
+import { STATE_GROUPS, STATE_META, statusMeta } from '@craftops/design-tokens';
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, Bookmark, ExternalLink as ExternalIcon, ListTree, PanelRight, Plus, SlidersHorizontal, SquareKanban, Table2, Trash2, Workflow, X } from 'lucide-react';
 import { createContext, memo, use, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { PREF, readPref, usePref, writePref } from '../app/prefs';
 import { navigate, NEW_TASK_ID, relatedTaskPath, taskBackPath, taskOrigin, taskPath, useHashSearch, workspacePath } from '../app/router';
 import { SnapshotGate } from '../app/Shell';
-import { useGate, useQuery, useRepoMap, useRepoNames, useRunningRun, useRunningRunId, useRunningTasks, useTask, useTasks } from '../app/store';
+import { useGate, useQuery, useRepoMap, useRepoNames, useRunningRun, useRunningRunId, useRunningTasks, useTask, useTasks, useTaskWait } from '../app/store';
 import { formatAge, formatDateTime, useNow } from '../lib/format';
 import { DEFAULT_DIR, DEFAULT_VIEW, filterTasks, fullText, groupOf, NEEDS_YOU, NOT_STARTED, parseView, RUNNING, serializeView, sortTasks, toggleSelection, type SortKey, type TaskView } from '../lib/tasks';
 import { Button, Checkbox, cn, EmptyState, IconButton, Money, openLink, Popover, RelativeTime, ROW_SELECTED, RowContextMenu, SearchInput, Select, StateIcon, StatusBadge, TextField, VirtualList, VirtualTable, type Column, type MenuItemDef, type SelectOption } from '../ui';
@@ -22,6 +22,10 @@ const NO_SAVED: ReadonlyArray<{ name: string; search: string }> = [];
 const RepoName = memo(function RepoName({ repoId }: { repoId: string }) {
   return <span className="truncate">{useRepoNames().get(repoId) ?? repoId}</span>;
 });
+
+function TaskStatus({ task }: { task: Task }) {
+  return <StatusBadge state={task.state} wait={useTaskWait(task)} />;
+}
 
 /** The agent working on the task right now, if any. */
 const AgentCell = memo(function AgentCell({ taskId }: { taskId: string }) {
@@ -63,7 +67,7 @@ const makeColumns = (toggle: (id: string, shift: boolean) => void): ReadonlyArra
       </span>
     ),
   },
-  { id: 'status', header: 'Status', className: 'w-44 shrink-0 @max-3xl:w-36', cell: (t) => <StatusBadge state={t.state} /> },
+  { id: 'status', header: 'Status', className: 'w-44 shrink-0 @max-3xl:w-36', cell: (t) => <TaskStatus task={t} /> },
   {
     id: 'title',
     header: 'Task',
@@ -258,10 +262,11 @@ function Toolbar({ view, search, setView, restore, onNew, shown, total, hidden }
 /* ───────────── board ───────────── */
 
 const BoardCard = memo(function BoardCard({ task, open, onOpen }: { task: Task; open: boolean; onOpen: (task: Task) => void }) {
+  const wait = useTaskWait(task);
   return (
     <div onClick={() => onOpen(task)} className={cn('mx-2 flex h-[74px] cursor-pointer flex-col justify-center gap-0.5 rounded-md border border-line bg-surface px-2.5 transition-colors duration-100', open ? ROW_SELECTED : 'lit inset-shadow-edge hover:border-line-strong')}>
       <div className="flex items-center gap-1.5">
-        <StateIcon state={task.state} />
+        <StateIcon state={task.state} wait={wait} />
         <span className="shrink-0 text-muted">{taskRef(task)}</span>
         <span className="truncate" title={task.title}>
           {task.title}
@@ -269,7 +274,7 @@ const BoardCard = memo(function BoardCard({ task, open, onOpen }: { task: Task; 
       </div>
       {/* a column holds several states, so the card names its own; the cause gets the two lines */}
       <div className="line-clamp-2 text-sm text-muted" title={task.stateReason ?? undefined}>
-        {STATE_META[task.state].label}
+        {statusMeta(task.state, wait).label}
         {task.stateReason && ` — ${task.stateReason}`}
       </div>
     </div>

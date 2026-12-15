@@ -1,13 +1,38 @@
 // @vitest-environment jsdom
-import { act, cleanup } from '@testing-library/react';
+import { BUILD_WAIT } from '@craftops/contracts';
+import { act, cleanup, screen } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import { createHarness, makeRun, makeSnapshot, NOW, type Harness } from '../test/harness';
-import { useServer } from './store';
+import { createHarness, makeRun, makeSnapshot, makeTask, NOW, type Harness } from '../test/harness';
+import { StatusBadge } from '../ui';
+import { useServer, useTaskWait } from './store';
 
 let h: Harness;
 afterEach(() => {
   h.dispose();
   cleanup();
+});
+
+it('updates the badge only when a writer starts or enters or leaves the build queue', async () => {
+  const task = makeTask({ state: 'implementing', stateReason: 'Waiting for a free writing agent within build capacity (9 of 9 in use)' });
+  const run = makeRun({ taskId: task.id });
+  h = createHarness(makeSnapshot({ tasks: [task], runs: [] }));
+  await h.connect();
+  let renders = 0;
+  function Probe() {
+    renders++;
+    return <StatusBadge state={task.state} wait={useTaskWait(task)} />;
+  }
+  h.render(<Probe />);
+  expect(screen.getByText('Waiting for agent')).toBeTruthy();
+  act(() => h.push([{ entity: 'run', data: run }]));
+  expect(screen.getByText('Implementing')).toBeTruthy();
+  const before = renders;
+  act(() => h.push([{ entity: 'run', data: { ...run, lastActivity: 'Reading tests' } }]));
+  expect(renders).toBe(before);
+  act(() => h.push([{ entity: 'run', data: { ...run, lastActivity: BUILD_WAIT } }]));
+  expect(screen.getByText('Build queued')).toBeTruthy();
+  act(() => h.push([{ entity: 'run', data: { ...run, lastActivity: 'Bash: cargo test' } }]));
+  expect(screen.getByText('Implementing')).toBeTruthy();
 });
 
 it('shows running jobs through pause, handoff and cancellation without rerendering on heartbeats', async () => {

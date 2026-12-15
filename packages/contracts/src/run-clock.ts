@@ -5,12 +5,14 @@ export class RunClock {
   private waited = 0;
   private readonly allowance: number;
 
-  constructor(timeoutMs: number) {
+  constructor(timeoutMs: number, private readonly onQueueChange?: (waiting: boolean) => void) {
     this.allowance = Math.min(timeoutMs, 60 * 60_000);
   }
 
   enterQueue() {
-    this.queuedAt ??= performance.now();
+    if (this.queuedAt !== null) return;
+    this.queuedAt = performance.now();
+    this.onQueueChange?.(true);
   }
 
   leaveQueue() {
@@ -18,6 +20,7 @@ export class RunClock {
     const duration = performance.now() - this.queuedAt;
     this.waited += duration;
     this.queuedAt = null;
+    this.onQueueChange?.(false);
     return duration;
   }
 

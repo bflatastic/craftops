@@ -41,6 +41,19 @@ export function buildCapacity(limit: number) {
   return buildBudget(limit, availableParallelism(), freemem() / 1024 ** 3, sample.busy, held);
 }
 
+/** Only lend extra writing slots after sustained spare CPU, memory and build
+ * capacity. A single queued build resets the quiet period, even between ticks. */
+let quietSince: number | undefined;
+export function writerCapacity(limit: number) {
+  const buildCapacityNow = buildCapacity(limit);
+  const now = performance.now();
+  const quiet = buildCapacityNow === limit && limit >= 4 && held <= limit / 2 && !queue.length &&
+    (sample?.busy ?? 1) < 0.6 && freemem() >= (12 + (limit - held) * 3) * 1024 ** 3;
+  quietSince = quiet ? quietSince ?? now : undefined;
+  const extraWriters = quietSince === undefined ? 0 : Math.min(2, Math.floor((now - quietSince) / 60_000));
+  return { buildCapacity: buildCapacityNow, extraWriters };
+}
+
 let wake: ReturnType<typeof setTimeout> | undefined;
 const admit = () => {
   clearTimeout(wake);
@@ -87,7 +100,10 @@ export function buildSlot(slots: number, signal: AbortSignal, onWait?: (load: Re
     queue.push(waiter);
     admit();
     const ahead = queue.indexOf(waiter);
-    if (ahead >= 0) onWait?.({ running: held, waiting: ahead });
+    if (ahead >= 0) {
+      quietSince = undefined;
+      onWait?.({ running: held, waiting: ahead });
+    }
   });
 }
 

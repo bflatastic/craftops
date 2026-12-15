@@ -1,4 +1,4 @@
-import { runActivity, taskRef, type Run } from '@craftops/contracts';
+import { runActivity, taskRef, taskWait, type Run } from '@craftops/contracts';
 import { radius, space, type Tone } from '@craftops/design-tokens';
 import { Stack, router } from 'expo-router';
 import { memo, useMemo, useState } from 'react';
@@ -140,7 +140,7 @@ export function TaskFlow({ id, onSelect }: { id: string; onSelect: (id: string) 
             )}
             <View style={styles.run}>
               <T weight="semibold" accessibilityRole="header">{task.title}</T>
-              <StatusBadge state={displayState(task)} />
+              <StatusBadge state={displayState(task)} wait={taskWait(task, active)} />
               {task.branch ? <T variant="mono" numberOfLines={1} ellipsizeMode="middle" color="textMuted">{task.branch}</T> : null}
               {task.stateReason ? <T variant="secondary" color="textMuted">{task.stateReason}</T> : null}
               <View style={styles.line}>

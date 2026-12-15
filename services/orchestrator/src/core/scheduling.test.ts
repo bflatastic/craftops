@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HELD_REASON } from '@craftops/contracts';
+import { BUILD_WAIT, HELD_REASON } from '@craftops/contracts';
 import type { AgentRunRequest, Change, TriageOutput } from '@craftops/contracts';
 import { createFakeAccounts, defaultOutput, demoAccounts, workItemNumberOf } from '@craftops/test-fixtures';
 import type { FakeStep } from '@craftops/test-fixtures';
@@ -12,6 +12,27 @@ const triage = (req: AgentRunRequest, over: Partial<TriageOutput>): FakeStep => 
 const running = (h: Harness) => h.core.snapshot().runs.filter((r) => r.status === 'running');
 
 describe('concurrency limits', () => {
+  it('shows a genuine build wait immediately and restores tool activity on grant', async () => {
+    const h = harness();
+    await h.enable();
+    const original = h.claude.run.bind(h.claude);
+    const observed: (string | null | undefined)[] = [];
+    h.claude.run = async (req, ctx) => {
+      if (req.role === 'implement') {
+        ctx.clock!.enterQueue();
+        ctx.onEvent({ type: 'tool', name: 'Bash', summary: 'cargo test' });
+        observed.push(running(h)[0]?.lastActivity);
+        ctx.clock!.leaveQueue();
+        observed.push(running(h)[0]?.lastActivity);
+      }
+      return original(req, ctx);
+    };
+    h.issue('Build status');
+    await h.settle();
+    expect(observed).toEqual([BUILD_WAIT, 'Bash: cargo test']);
+    await h.core.stop();
+  });
+
   it('shares CPU across simultaneous Codex writers without changing the build queue limit', async () => {
     const h = harness();
     await h.enable();

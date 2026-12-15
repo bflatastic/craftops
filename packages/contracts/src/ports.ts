@@ -430,6 +430,12 @@ export interface ScopeLock {
 export interface SchedulerInput {
   /** Live host estimate for concurrent agent builds under the configured ceiling. */
   buildCapacity?: number;
+  /** Additional gated writers allowed while the host has sustained build headroom. */
+  extraWriters?: number;
+  /** First observed wait for an agent slot, independent of status text updates. */
+  waitingSince?: ReadonlyMap<string, number>;
+  /** Recent grants per repository, for rotation across dispatch passes. */
+  writerHistory?: ReadonlyMap<string, { lastStart: number; streak: number }>;
   now: number;
   paused: boolean;
   tasks: Task[];
