@@ -5,7 +5,7 @@ import { backoffMs, diskIsLow, planDispatch, routeModel, scopesOverlap } from '@
 import { modelPerformance } from './usage';
 import { redactSecrets } from '@craftops/worker';
 import { createPipeline } from './pipeline';
-import { pendingMerges } from './overlap';
+import { createRepairQueue } from './overlap';
 import { outputSchema } from './prompts';
 import type { AgentInput, RoleOutput } from './pipeline';
 import type { createReferences } from './references';
@@ -658,6 +658,7 @@ export function createEngine(ctx: Ctx) {
     if (!stopped) store.event({ type: 'workspace.reclaimed', level: 'warn', message: `Disk space ran low (${before} free): deleted the build output of ${idle.length} idle worktrees, ${freeGb()} are free now` });
   }
 
+  const pendingMerges = createRepairQueue(store, ports.workspace);
   function schedule(): void {
     if (stopped) return;
     const started: Array<[Run, StartDecision]> = [];
@@ -665,7 +666,7 @@ export function createEngine(ctx: Ctx) {
       recover(false);
       store.backoffs.prune();
       const input = schedulerInput();
-      for (const [id, reason] of pendingMerges(store, input)) {
+      for (const [id, reason] of pendingMerges(input)) {
         input.taskNotBefore[id] = Infinity;
         if (store.mustTask(id).stateReason !== reason) store.updateTask(id, { stateReason: reason });
         explained.add(id);

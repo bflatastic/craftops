@@ -296,6 +296,45 @@ describe('workspace manager', { timeout: 90_000 }, () => {
     expect((await manager.setupChanges(ws.path, ws.baseSha)).sort()).toEqual(['.claude/settings.local.json', '.claude/skills/release/SKILL.md', 'CLAUDE.md', 'pkg/.Claude/settings.json', 'pkg/.mcp.json']);
   });
 
+  it('previews pinned heads, combines independent parity rows and reuses an exact approved repair', { timeout: 240_000 }, async () => {
+    const { remote, seed, manager, prepare } = fixture();
+    const repo = { owner: 'acme', name: 'widgets' };
+    const doc = 'ui-parity.md';
+    const header = '| ID | Feature |\n| -- | -- |\n';
+    writeFileSync(join(seed, doc), header);
+    commitIn(seed, 'baseline');
+    sh(seed, 'push', '--quiet', remote, 'main');
+    const { path, baseSha } = await prepare('first');
+    writeFileSync(join(path, doc), header + '| A | Zoom |\n');
+    writeFileSync(join(path, 'README.md'), '# local\n');
+    const local = (await manager.commitAll(path, 'first change'))!.sha;
+    writeFileSync(join(seed, doc), header + '| B | Pan |\n');
+    writeFileSync(join(seed, 'README.md'), '# upstream\n');
+    const main = commitIn(seed, 'advance main');
+    sh(seed, 'push', '--quiet', remote, 'main');
+    const another = await prepare('second', { startSha: local });
+    expect(await manager.predictConflicts!(repo, baseSha, local)).toEqual([]);
+    expect(await manager.predictConflicts!(repo, main, local)).toEqual(['README.md', doc]);
+    expect(await manager.predictConflicts!(repo, main, 'a'.repeat(40))).toBeNull();
+    expect(sh(path, 'status', '--porcelain')).toBe('');
+    const repair = { branch: 'agent/first', baseSha, headSha: local, approved: {} };
+    const first = await manager.mergeBase(path, 'main', repair);
+    expect(first.conflicts).toEqual(['README.md']);
+    expect(first.assistance?.combined).toEqual([doc]);
+    expect(readFileSync(join(path, doc), 'utf8')).toBe(header + '| B | Pan |\n| A | Zoom |\n');
+    writeFileSync(join(path, 'README.md'), '# both\n');
+    expect(await manager.mergeBase(path, 'main', repair)).toMatchObject({ resumed: true, baseSha: main });
+    expect(readFileSync(join(path, 'README.md'), 'utf8')).toBe('# both\n');
+    const resolved = (await manager.commitAll(path, 'resolve'))!.sha;
+    expect(parents(path, resolved)).toEqual([local, main]);
+    const cache = Object.fromEntries(first.assistance!.fingerprints.map((key) => [key, resolved]));
+    const second = await manager.mergeBase(another.path, 'main', { ...repair, branch: 'agent/second', approved: cache });
+    expect(second.conflicts).toEqual([]);
+    expect(second.assistance?.reused).toEqual(['README.md', doc]);
+    expect(readFileSync(join(another.path, 'README.md'), 'utf8')).toBe('# both\n');
+    expect(parents(another.path, (await manager.commitAll(another.path, 'reuse'))!.sha)).toEqual([local, main]);
+  });
+
   it('merges the base branch in without committing, and reports the files it could not merge', async () => {
     const { remote, seed, manager, prepare } = fixture();
     const theirs = theirBranch(seed, remote);

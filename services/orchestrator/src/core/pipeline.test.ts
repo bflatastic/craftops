@@ -1704,6 +1704,84 @@ describe('a waiting pull request that starts to conflict with its base branch', 
     await h.core.stop();
   });
 
+  it.each(['clean', 'overlap', 'unavailable'] as const)('coordinates concurrent repairs using both heads (%s)', async (scenario) => {
+    const h = harness();
+    h.workspace.changes = () => ['src/editor.ts'];
+    const first = await published(h);
+    h.clock.advance(1_000);
+    const second = h.issue('Edit another part of the editor');
+    await h.settle();
+    const next = h.task(second);
+    first.pr().mergeable = false;
+    h.github.item(REPO, next.prNumber!).pr!.mergeable = false;
+    const probe = vi.fn(async () => scenario === 'clean' ? [] : scenario === 'overlap' ? ['src/editor.ts'] : null);
+    h.workspace.predictConflicts = probe;
+    h.workspace.conflicts = ['src/editor.ts'];
+    const busy = gate();
+    h.codex.script.implement = () => ({ until: busy.promise });
+    h.claude.script.implement = h.codex.script.implement;
+    h.clock.advance(AFTER_A_WHILE);
+    try {
+      await h.pump();
+      expect(probe).toHaveBeenCalledWith(expect.objectContaining({ owner: 'acme', name: 'app' }), next.headSha, first.task.headSha);
+      expect(probe).toHaveBeenCalledTimes(1);
+      if (scenario === 'overlap') {
+        expect(h.workspace.merges.map((m) => m.taskId)).toEqual([first.task.id]);
+        expect(h.task(second).stateReason).toContain(`PR #${first.task.prNumber}`);
+        h.clock.advance(59_999);
+        await h.pump(2);
+        expect(h.workspace.merges).toHaveLength(1);
+        h.clock.advance(1);
+        await h.pump(2);
+      }
+      expect(h.workspace.merges).toHaveLength(2);
+    } finally {
+      busy.open();
+      await h.core.stop();
+    }
+  });
+
+  it('learns only after merge and revalidates an automatically resolved head', async () => {
+    const h = harness();
+    h.policy(VALIDATION + 'publishing: { autoMerge: true }\n');
+    const original = h.workspace.mergeBase;
+    const caches: unknown[] = [];
+    h.workspace.mergeBase = async (path, base, repair) => {
+      caches.push(repair?.approved);
+      const reuse = !!repair?.approved.fingerprint;
+      return { ...await original(path, base), conflicts: reuse ? [] : ['src/editor.ts'],
+        assistance: { fingerprints: ['fingerprint'], combined: [], reused: reuse ? ['src/editor.ts'] : [] } };
+    };
+    const repair = async (issue: number) => {
+      const before = h.task(issue);
+      h.github.item(REPO, before.prNumber!).pr!.mergeable = false;
+      h.clock.advance(AFTER_A_WHILE);
+      await h.settle();
+      const fresh = h.task(issue);
+      expect(fresh.headSha).not.toBe(before.headSha);
+      h.github.item(REPO, fresh.prNumber!).pr!.mergeable = true;
+      expect(fresh).toMatchObject({ state: 'waiting_ci', validatedSha: fresh.headSha, reviewedSha: fresh.headSha, reviewVerdict: 'approve' });
+      return fresh.headSha!;
+    };
+    const first = await published(h);
+    const head = await repair(first.issue);
+    const second = h.issue('Check before CI');
+    await h.settle();
+    await repair(second);
+    expect(caches).toEqual([{}, {}]);
+    h.github.setChecks(REPO, head, [{ name: 'test' }]);
+    await h.settle();
+    expect(h.task(first.issue).state).toBe('completed');
+    const third = h.issue('Repeat the conflict');
+    await h.settle();
+    const count = writes(h).length;
+    await repair(third);
+    expect(caches[2]).toEqual({ fingerprint: head });
+    expect(writes(h)).toHaveLength(count);
+    expect(h.detail(third).timeline.some((e) => e.type === 'git.resolved' && e.data.reused === 1)).toBe(true);
+    await h.core.stop();
+  });
+
   it.each(['merge', 'timeout', 'disjoint', 'manual'] as const)('bounds collision waits to one minute on the same file and base (%s)', async (scenario) => {
     const h = harness();
     h.policy(`publishing:\n  autoMerge: ${scenario !== 'manual'}\n`);

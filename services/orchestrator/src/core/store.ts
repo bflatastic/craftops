@@ -112,7 +112,7 @@ export interface TransitionInput {
  * parity_auto: this comparison was scheduled with permission to start its findings. Revoked on opt-out.
  * reviewed_paths: file names from a contributor PR's reviewed diff. Used only for scheduling.
  */
-export type TaskNote = 'item_closed' | 'covered_by' | 'duplicate_of' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact' | 'fix_base' | 'fix_commits' | 'fix_gave_up' | 'fix_up_to_date' | 'fix_transfer' | 'conflict' | 'up_to_date_rounds' | 'ci_skipped' | 'ci_failed' | 'question' | 'questions' | 'commit_title' | 'description' | 'run_now' | 'taken_over' | 'continues' | 'follow_up' | 'followed_from' | 'parity_auto' | 'reviewed_paths' | 'preflight' | 'merge_probe';
+export type TaskNote = 'item_closed' | 'covered_by' | 'duplicate_of' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact' | 'fix_base' | 'fix_commits' | 'fix_gave_up' | 'fix_up_to_date' | 'fix_transfer' | 'conflict' | 'repair_window' | 'resolution_candidates' | 'up_to_date_rounds' | 'ci_skipped' | 'ci_failed' | 'question' | 'questions' | 'commit_title' | 'description' | 'run_now' | 'taken_over' | 'continues' | 'follow_up' | 'followed_from' | 'parity_auto' | 'reviewed_paths' | 'preflight' | 'merge_probe';
 
 export type Store = ReturnType<typeof createStore>;
 

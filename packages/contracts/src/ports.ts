@@ -355,7 +355,24 @@ export interface ValidationResult {
   outputTail: string;
 }
 
+/** Exact three-stage file fingerprints mapped to previously approved commits in this repository. */
+export type ApprovedResolutions = Readonly<Record<string, string>>;
+export interface BaseMerge {
+  baseSha: string;
+  conflicts: string[];
+  resumed?: boolean;
+  assistance?: { fingerprints: string[]; combined: string[]; reused: string[] };
+}
+export interface BaseUpdate {
+  branch: string;
+  headSha: string;
+  baseRef: string;
+  baseSha: string;
+}
+
 export interface WorkspacePort {
+  /** A local, read-only preview against pinned heads. Null means Git could not determine the result. */
+  predictConflicts?(repo: RepoRef, left: string, right: string): Promise<string[] | null>;
   /**
    * Create or reuse the task's worktree on `branch`, based on `baseRef` (or checked out at `checkoutSha` for PR inspection).
    * `startSha`: a branch that does not exist yet starts at this commit instead of the base branch, for work that continues someone's pull request.
@@ -385,11 +402,11 @@ export interface WorkspacePort {
    */
   push(path: string, input: { branch: string; remoteUrl: string; authHeader: string | null; onto?: string }): Promise<{ sha: string }>;
   /** Merges the fetched `baseRef` into the checkout without committing. `conflicts`: the files left with conflict markers. `baseSha`: the base commit that was merged. */
-  mergeBase(path: string, baseRef: string): Promise<{ baseSha: string; conflicts: string[] }>;
+  mergeBase(path: string, baseRef: string, repair?: Omit<BaseUpdate, 'baseRef'> & { approved: ApprovedResolutions }): Promise<BaseMerge>;
   /** For a failed CI revision, merge a newer base into a clean published bot branch. Null leaves the checkout untouched. */
-  refreshForCi?(path: string, input: { branch: string; headSha: string; baseRef: string; baseSha: string }): Promise<{ baseSha: string; conflicts: string[] } | null>;
+  refreshForCi?(path: string, input: BaseUpdate, approved?: ApprovedResolutions): Promise<BaseMerge | null>;
   /** Fold a proven upstream conflict into an existing bot revision. A cleanly mergeable branch stays untouched. */
-  mergeConflictingBase?(path: string, input: { branch: string; headSha: string; baseRef: string; baseSha: string }): Promise<{ baseSha: string; conflicts: string[] } | null>;
+  mergeConflictingBase?(path: string, input: BaseUpdate, approved?: ApprovedResolutions): Promise<BaseMerge | null>;
   remove(taskId: string): Promise<void>;
   /** which isolation runners are usable on this host */
   capabilities(): Promise<{ container: boolean; detail: string }>;

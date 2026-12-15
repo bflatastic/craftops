@@ -293,7 +293,7 @@ export const withoutIssue = (template: string): string =>
  * `merged`: the base branch was merged into the checkout because the pull request conflicted with it, and these files were left with conflict markers.
  * `offLimits`: the restricted paths of the rules, which a fix on someone's pull request may not change even where the pull request itself does.
  */
-export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task; findings: Finding[]; failedChecks: Check[]; operator?: OperatorMessage[]; merged?: { base: string; conflicts: string[] } | null; offLimits?: string[]; comments?: DiscussionEntry[]; reference?: { sourceRef: string; patch: string } | null }): string {
+export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task; findings: Finding[]; failedChecks: Check[]; operator?: OperatorMessage[]; merged?: { base: string; conflicts: string[]; resolved?: string[]; resumed?: boolean } | null; offLimits?: string[]; comments?: DiscussionEntry[]; reference?: { sourceRef: string; patch: string } | null }): string {
   const { item, repo, task, findings, failedChecks, operator = [], merged = null, offLimits = [], comments = [] } = input;
   const parts = [describe(item, repo), ...commentsSection(comments), 'Scope reserved for this task:', untrusted('SCOPE', task.scope.join('\n') || '(not set)')];
   if (task.plan) parts.push('Triage notes:', untrusted('TRIAGE', task.plan));
@@ -308,6 +308,8 @@ export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task;
     if (offLimits.length) parts.push(`Do not change any file that matches one of these paths, even where the pull request itself does: ${offLimits.join(', ')}. They are for a person to change. When a problem can only be fixed there, do not work around it: set "needsHuman" and say in one line which file needs what.`);
   }
   else if (findings.length || failedChecks.length || merged) parts.push(`This is a revision. Your earlier change is in the workspace. Fix the problems below${also} and nothing else.`);
+  if (merged?.resumed) parts.push('This merge was interrupted. Keep the existing progress. Some files listed as unmerged may already have been edited. Verify the edits and finish only outstanding work.');
+  if (merged?.resolved?.length) parts.push('Verify these staged resolutions. Preserve independent entries from both branches and avoid rewriting unrelated rows.', untrusted('RESOLVED FILES', merged.resolved.join('\n')));
   if (merged?.conflicts.length) {
     parts.push(
       'The base branch was merged into the checkout and the files below were left with conflict markers. Resolve each conflict in place. Preserve both changes and never accept an entire side blindly. ' +
@@ -315,7 +317,7 @@ export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task;
         'The merge is committed with your change. If both changes cannot coexist, their intent is unclear or the fix requires redoing the work, do not guess: set "needsHuman" and explain why in one line.',
       untrusted('CONFLICTS', `base branch: ${merged.base}\n${merged.conflicts.join('\n')}`),
     );
-  } else if (merged) {
+  } else if (merged && !merged.resolved?.length && !merged.resumed) {
     parts.push('The base branch was merged into the checkout and git found no conflict. Make sure the change still builds and works on top of it. The merge is committed with your change.');
   }
   if (merged && failedChecks.some((check) => check.source === 'ci')) parts.push('These CI failures predate the merge. Check whether the updated base already fixes them. If so, verify with the relevant tests and describe the result. The merge itself is a change, so no unrelated edits are needed.');
