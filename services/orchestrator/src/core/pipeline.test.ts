@@ -7,9 +7,13 @@ import { DEFAULT_POLICY, noticeState, taskRef } from '@craftops/contracts';
 import type { GitHubPort, ReviewOutput } from '@craftops/contracts';
 import { branchNameFor } from '@craftops/policy';
 import { createFakeGitHub, createFakeWorkspace, defaultOutput, workItemNumberOf } from '@craftops/test-fixtures';
-import { REPO, USER, gate, harness } from './testing';
+import { REPO, USER, gate, harness, type Harness } from './testing';
 
 const VALIDATION = 'validation:\n  commands:\n    - { name: test, run: npm test }\n';
+// Both the revision writer and the independent reviewer use Codex by default.
+const revisions = (h: Harness) => h.codex.calls.filter((c) => c.role === 'implement');
+const reviews = (h: Harness) => h.codex.calls.filter((c) => c.role === 'review');
+const writes = (h: Harness) => [...h.claude.calls, ...h.codex.calls].filter((c) => c.role === 'implement');
 /** the body of the review comment as it was last written */
 const lastComment = (h: ReturnType<typeof harness>) => (h.github.publications().findLast((c) => c.method === 'upsertComment')!.args[2] as { body: string }).body;
 const changes = (title: string): ReviewOutput => ({
@@ -33,14 +37,14 @@ describe('issue → draft PR pipeline', () => {
     const parked = h.task(issue);
     expect(parked).toMatchObject({ state: 'waiting_scope_lock', attempts: 0, revision: 1 });
     expect(parked.scope).toContain('Cargo.lock');
-    const calls = h.claude.calls.length;
+    const calls = writes(h).length;
     await h.pump(6);
     expect(h.detail(issue).runs.filter((r) => r.role === 'implement')).toHaveLength(2);
     writing.open();
     await h.settle();
     expect(h.task(holder).state).toBe('waiting_ci');
     expect(h.task(issue)).toMatchObject({ state: 'waiting_ci', headSha: parked.headSha, reviewedSha: parked.headSha });
-    expect(h.claude.calls).toHaveLength(calls);
+    expect(writes(h)).toHaveLength(calls);
     await h.core.stop();
   });
 
@@ -210,9 +214,14 @@ describe('issue → draft PR pipeline', () => {
     // two rounds at the full bar, then the third review sends nothing back: the change is published with its last finding open
     const task = h.task(number);
     expect(task).toMatchObject({ state: 'waiting_ci', revision: 2, reviewVerdict: 'approve' });
-    expect(h.claude.calls.filter((c) => c.role === 'implement')).toHaveLength(3);
+    expect(h.claude.calls.filter((c) => c.role === 'implement')).toHaveLength(1);
+    const fixes = revisions(h);
+    expect(fixes).toHaveLength(2);
+    expect(fixes[0]).toMatchObject({ model: DEFAULT_POLICY.models.revise.model, reasoningEffort: 'medium', readOnly: false, resumeSession: null });
+    expect(fixes[1]!.resumeSession).toBe('codex-session-2');
+    for (const review of reviews(h)) expect(review).toMatchObject({ model: DEFAULT_POLICY.models.review.model, readOnly: true, resumeSession: null });
     const late = 'From this round on only a "blocking" finding sends it back';
-    expect(h.codex.calls.map((c) => c.prompt.includes(late))).toEqual([false, false, true]);
+    expect(reviews(h).map((c) => c.prompt.includes(late))).toEqual([false, false, true]);
     expect(h.detail(number).findings.filter((f) => f.status === 'open')).toEqual([expect.objectContaining({ severity: 'major', title: 'Problem 3' })]);
     expect(h.tasks().filter((t) => t.kind === 'fix')).toHaveLength(0);
 
@@ -257,7 +266,7 @@ describe('issue → draft PR pipeline', () => {
     const h = harness();
     await h.enable();
     // every round at the full bar, so that a major finding sends it back each time
-    h.policy('review:\n  maxRevisions: 2\n  strictRounds: 3\n');
+    h.policy('models:\n  revise: { provider: claude, model: claude-opus-5-5, reasoningEffort: medium }\nreview:\n  maxRevisions: 2\n  strictRounds: 3\n');
     h.codex.script.review = (_req, call) => ({ output: changes(`Problem ${call + 1}`) });
     const number = h.issue('Handle empty selections');
     await h.settle();
@@ -297,6 +306,22 @@ describe('issue → draft PR pipeline', () => {
     await h.core.stop();
   });
 
+  it('starts a fresh revision session when the writer changes models on the same provider', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy('models:\n  implement: { provider: codex, model: gpt-6.3-astra, reasoningEffort: high }\n');
+    h.codex.script.review = [{ output: changes('Handle empty input') }, {}];
+    const number = h.issue('Handle empty selections');
+    await h.settle();
+    const [build, fix] = writes(h);
+    expect(build).toMatchObject({ model: 'gpt-6.3-astra', reasoningEffort: 'high', resumeSession: null });
+    expect(fix).toMatchObject({ model: 'gpt-6.2-astra', reasoningEffort: 'medium', resumeSession: null });
+    expect(fix!.prompt).toContain('Handle empty input');
+    expect(h.codex.calls.map((c) => c.role)).toEqual(['implement', 'review', 'implement', 'review']);
+    expect(h.task(number)).toMatchObject({ revision: 1, reviewVerdict: 'approve', state: 'waiting_ci' });
+    await h.core.stop();
+  });
+
   it('opens the draft PR when a revision satisfies the reviewer', async () => {
     const h = harness();
     await h.enable();
@@ -321,13 +346,13 @@ describe('issue → draft PR pipeline', () => {
 
     const { task, checks } = h.detail(number);
     expect(task).toMatchObject({ state: 'blocked', stateReason: 'Validation still failing after 2 revisions: test', revision: 2, reviewedSha: null });
-    expect(h.codex.calls).toEqual([]);
+    expect(h.codex.calls.map((c) => c.role)).toEqual(['implement', 'implement']);
     expect(h.claude.calls.filter((c) => c.role === 'review')).toEqual([]);
     expect(h.workspace.validations).toHaveLength(3);
     expect(checks).toHaveLength(3);
     expect(checks.every((c) => c.status === 'failed')).toBe(true);
     // the implementer was given the failing output
-    expect(h.claude.calls.filter((c) => c.role === 'implement')[1]!.prompt).toContain('1 test failed: zoom.test.ts');
+    expect(revisions(h)[0]!.prompt).toContain('1 test failed: zoom.test.ts');
     expect(h.github.publications()).toEqual([]);
     await h.core.stop();
   });
@@ -346,7 +371,7 @@ describe('issue → draft PR pipeline', () => {
   describe('work the rules leave to a person to decide on first', () => {
     const triaged = (over: object) => ({ output: { eligible: true, ineligibleReason: null, askReporter: null, needsApproval: null, classification: 'feature', complexity: 'small', scope: ['src/icons/'], duplicateOf: null, dependsOn: [], summary: 'Find icons by drawing.', ...over } });
     const asks = triaged({ needsApproval: 'This adds a search by drawing, which is outside the scope the rules name.\nPlease decide.' });
-    const implemented = (h: ReturnType<typeof harness>) => h.claude.calls.filter((c) => c.role === 'implement').length;
+    const implemented = (h: Harness) => writes(h).length;
 
     it('waits blocked for an approval, scoped and ready, and goes to work once it is approved', async () => {
       const h = harness();
@@ -631,10 +656,8 @@ describe('merging by itself (publishing.autoMerge)', () => {
     await h.enable();
     h.policy(AUTO_MERGE);
     const titled = (commitTitle: string, commitType: 'feat' | 'fix', summary: string, description: string) => ({ output: { commitTitle, summary, description, plan: 'p', commitType, choices: [], testsChanged: true, needsHuman: null, askReporter: null, reply: null } });
-    h.claude.script.implement = [
-      titled('Zoom reset shortcut', 'feat', 'I did it.', 'Ctrl+0 resets the zoom to 100 %.'),
-      titled('Reset the zoom of an empty canvas', 'fix', 'Fixed the review finding.', 'Ctrl+0 resets the zoom to 100 %, on an empty canvas too.'),
-    ];
+    h.claude.script.implement = titled('Zoom reset shortcut', 'feat', 'I did it.', 'Ctrl+0 resets the zoom to 100 %.');
+    h.codex.script.implement = titled('Reset the zoom of an empty canvas', 'fix', 'Fixed the review finding.', 'Ctrl+0 resets the zoom to 100 %, on an empty canvas too.');
     h.codex.script.review = [{ output: changes('Empty input') }, {}];
     const number = h.issue('Add a zoom reset shortcut');
     await h.settle();
@@ -1034,7 +1057,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     await h.enable();
     h.policy(FIXING);
     h.codex.script.review = [asks, approves, approves];
-    h.claude.script.implement = fixer();
+    h.codex.script.implement = fixer();
     const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
     const theirs = pr.pr!.headSha;
     await h.settle();
@@ -1047,13 +1070,14 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     // their code ran here only once the review had read it: the commit nobody had looked at was not run
     expect(h.workspace.validations.map((v) => [v.runner, v.sha])).toEqual([['host', fix]]);
     // the fixer worked in a checkout of their branch, on what must change and nothing else
-    expect(h.claude.calls).toHaveLength(1);
-    expect(h.claude.calls[0]).toMatchObject({ role: 'implement', readOnly: false, cwd: expect.stringContaining(task.id) });
-    expect(h.claude.calls[0]!.system).toContain('keep their commits and their approach');
-    expect(h.claude.calls[0]!.prompt).toContain("a checkout of this pull request's branch");
-    expect(h.claude.calls[0]!.prompt).toContain('Off by one');
+    expect(writes(h)).toHaveLength(1);
+    const fixerCall = revisions(h)[0]!;
+    expect(fixerCall).toMatchObject({ role: 'implement', readOnly: false, cwd: expect.stringContaining(task.id) });
+    expect(fixerCall.system).toContain('keep their commits and their approach');
+    expect(fixerCall.prompt).toContain("a checkout of this pull request's branch");
+    expect(fixerCall.prompt).toContain('Off by one');
     // the second review judged the fix from the workspace, knowing whose commits they are
-    const second = h.codex.calls[1]!.prompt;
+    const second = reviews(h)[1]!.prompt;
     expect(second).toContain(`Commit under review: ${fix}`);
     expect(second).toContain('src/fix-rulers/change-1.ts');
     expect(second).toContain('do not describe these commits as theirs');
@@ -1071,7 +1095,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     await h.settle();
     const again = h.task(pr.number, 'pr_review');
     expect(again).toMatchObject({ state: 'waiting_ci', revision: 2, reviewedSha: again.headSha });
-    expect(h.claude.calls[1]!.prompt).toContain('Failed checks');
+    expect(revisions(h)[1]!.prompt).toContain('Failed checks');
     expect(h.workspace.pushes[1]).toMatchObject({ sha: again.headSha, onto: fix });
     expect(lastComment(h)).toContain(`- \`${fix.slice(0, 7)}\` ${subject}\n- \`${again.headSha!.slice(0, 7)}\` ${subject}`);
     // green: ready, and never more than it was asked to do
@@ -1089,7 +1113,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     await h.enable();
     h.policy(FIXING);
     h.codex.script.review = [approves, approves];
-    h.claude.script.implement = fixer({ summary: 'Use clamp for the panel width' });
+    h.codex.script.implement = fixer({ summary: 'Use clamp for the panel width' });
     const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
     const theirs = pr.pr!.headSha;
     const url = 'https://github.com/acme/widgets/actions/runs/7/job/42';
@@ -1103,9 +1127,9 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     expect(transitions(h, pr.number)).toEqual(['triaged', 'queued', 'validating', 'reviewing', 'draft_pr', 'waiting_ci', 'revising', 'validating', 'reviewing', 'draft_pr', 'waiting_ci']);
     expect(h.detail(pr.number, 'pr_review').timeline.some((e) => e.data.reason === `CI failed on ${theirs.slice(0, 7)}: ci/lint — fixing it`)).toBe(true);
     // the fixer was told which check failed, and why
-    expect(h.claude.calls).toHaveLength(1);
+    expect(writes(h)).toHaveLength(1);
     expect(h.workspace.refreshForCi).not.toHaveBeenCalled();
-    expect(h.claude.calls[0]!.prompt).toMatch(/Failed checks:[\s\S]*- ci\/lint \S+\/job\/42\nerror: clamp-like pattern without using clamp function/);
+    expect(revisions(h)[0]!.prompt).toMatch(/Failed checks:[\s\S]*- ci\/lint \S+\/job\/42\nerror: clamp-like pattern without using clamp function/);
     // its commit was reviewed and pushed on top of theirs, and the comment says what was pushed instead of asking them
     expect(h.workspace.pushes).toEqual([expect.objectContaining({ branch: 'fix-rulers', sha: task.headSha, onto: theirs })]);
     expect(lastComment(h)).toContain('**What I pushed to your branch**');
@@ -1147,7 +1171,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     await h.settle();
     expect(lastComment(h)).toContain('**CI:** Please fix or rerun the failed check on this commit — `ci/lint`.');
     expect(comments()).toBe(3);
-    expect(h.claude.calls).toEqual([]);
+    expect(writes(h)).toEqual([]);
     expect(h.workspace.pushes).toEqual([]);
 
     // someone ran the check again and it passed
@@ -1187,7 +1211,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     const h = harness({ dbPath, world: before.world });
     expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'queued', reviewedSha: null, stateReason: 'Your own pull request is fixed by CraftOps now — reviewing it again' });
     h.codex.script.review = [asks, approves];
-    h.claude.script.implement = fixer();
+    h.codex.script.implement = fixer();
     await h.settle();
     const task = h.task(pr.number, 'pr_review');
     expect(task).toMatchObject({ state: 'waiting_ci', revision: 1, reviewedSha: task.headSha, reviewVerdict: 'approve' });
@@ -1223,7 +1247,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
       const target = h.task(pr.number, 'pr_review');
       expect(target).toMatchObject({ state: 'changes_requested', validatedSha: pr.pr!.headSha, reviewedSha: pr.pr!.headSha });
       h.workspace.fixReference = vi.fn(async () => patch);
-      h.claude.script.implement = fixer();
+      h.codex.script.implement = fixer();
       h.codex.script.review = approves;
       const input = { targetTaskId: target.id, sourceHeadSha: source.headSha!, targetHeadSha: target.headSha! };
       return { h, source, target, input };
@@ -1237,7 +1261,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
       expect(h.workspace.fixReference).toHaveBeenCalledExactlyOnceWith(source.id, source.baseSha, source.headSha);
       await h.settle();
 
-      const agent = h.claude.calls.at(-1)!;
+      const agent = revisions(h).at(-1)!;
       expect(agent).toMatchObject({ role: 'implement', cwd: expect.stringContaining(target.id) });
       expect(agent.prompt).toContain('Off by one');
       expect(agent.prompt).toContain(`reference fixes from ${taskRef(source)}`);
@@ -1303,14 +1327,14 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     h.policy(`${VALIDATION}publishing:\n  postReviewComments: true\n`);
     // both are asked for changes; the one taken over is reviewed again, then its fix is
     h.codex.script.review = [asks, asks, asks, approves];
-    h.claude.script.implement = fixer();
+    h.codex.script.implement = fixer();
     const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
     const other = h.pr('Fix the grid', { pr: { headRef: 'fix-grid' } });
     const theirs = pr.pr!.headSha;
     await h.settle();
     const waiting = h.task(pr.number, 'pr_review');
     expect(waiting).toMatchObject({ state: 'changes_requested', stateReason: `Review found 1 issue on ${theirs.slice(0, 7)} — waiting for the author` });
-    expect(h.claude.calls).toEqual([]);
+    expect(writes(h)).toEqual([]);
 
     // what a fix needs still has to hold, and only someone else's pull request that waits for its author is taken over
     expect(h.core.taskAction(waiting.id, { action: 'take_over' }, USER)).toMatchObject({ ok: false, error: expect.stringContaining('validation.runContributorCode is not "host"') });
@@ -1383,7 +1407,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     const h = harness();
     await h.enable();
     h.policy(FIXING);
-    h.claude.script.implement = fixer({ summary: 'Bring the branch up to date' });
+    h.codex.script.implement = fixer({ summary: 'Bring the branch up to date' });
     h.workspace.conflicts = ['src/rulers.ts'];
     const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers', mergeable: false } });
     const theirs = pr.pr!.headSha;
@@ -1393,10 +1417,10 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     // bringing an approved pull request up to date costs none of the fixes
     expect(task).toMatchObject({ state: 'waiting_ci', revision: 0 });
     expect(h.workspace.merges).toEqual([{ taskId: task.id, baseRef: 'main' }]);
-    expect(h.claude.calls[0]!.prompt).toMatch(/left with conflict markers[\s\S]*base branch: main\nsrc\/rulers\.ts/);
+    expect(revisions(h)[0]!.prompt).toMatch(/left with conflict markers[\s\S]*base branch: main\nsrc\/rulers\.ts/);
     // the first review was told about the conflict; the review of the fix is not, and nobody is asked to rebase
-    expect(h.codex.calls[0]!.prompt).toContain('conflicts with its base branch "main"');
-    expect(h.codex.calls[1]!.prompt).not.toContain('conflicts with its base branch');
+    expect(reviews(h)[0]!.prompt).toContain('conflicts with its base branch "main"');
+    expect(reviews(h)[1]!.prompt).not.toContain('conflicts with its base branch');
     expect(h.workspace.pushes).toEqual([expect.objectContaining({ sha: task.headSha, onto: theirs })]);
     expect(lastComment(h)).toContain('**What I pushed to your branch**');
     expect(lastComment(h)).not.toContain('**Conflicts:**');
@@ -1408,15 +1432,15 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     await h.enable();
     h.policy(`${FIXING}review:\n  maxRevisions: 1\n`);
     h.codex.script.review = asks;
-    h.claude.script.implement = fixer();
+    h.codex.script.implement = fixer();
     const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers', mergeable: false } });
     const theirs = pr.pr!.headSha;
     await h.settle();
 
     // one fix, a review that still asks for changes, then their own commit is reviewed once more for the comment
     expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'changes_requested', headSha: theirs, reviewedSha: theirs, revision: 1 });
-    expect(h.claude.calls).toHaveLength(1);
-    expect(h.codex.calls).toHaveLength(3);
+    expect(writes(h)).toHaveLength(1);
+    expect(reviews(h)).toHaveLength(3);
     expect(h.eventTypes()).toContain('task.fix_dropped');
     expect(h.workspace.pushes).toEqual([]);
     expect(h.github.item(REPO, pr.number).pr!.headSha).toBe(theirs);
@@ -1428,7 +1452,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     expect(body).toContain(`_Reviewed at \`${theirs.slice(0, 7)}\`._`);
     // it does not try again on the same commit
     await h.settle();
-    expect(h.claude.calls).toHaveLength(1);
+    expect(writes(h)).toHaveLength(1);
 
     // the author pushes: a new commit, a fresh set of fixes
     const next = h.github.movePrHead(REPO, pr.number);
@@ -1449,7 +1473,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     await h.enable();
     h.policy(`${VALIDATION}  runContributorCode: host\nreview:\n  maxRevisions: 1\n`);
     h.codex.script.review = asks;
-    h.claude.script.implement = fixer();
+    h.codex.script.implement = fixer();
     const pr = h.pr('Hand-made fix', { author: 'ada', pr: { headRef: 'fix-rulers' } });
     const theirs = h.pr('Their fix', { pr: { headRef: 'their-fix' } });
     const mine = pr.pr!.headSha;
@@ -1479,14 +1503,14 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     await h.enable();
     h.policy(FIXING);
     h.codex.script.review = asks;
-    h.claude.script.implement = fixer({ askReporter: null, needsHuman: 'Which spacing is wanted?' });
+    h.codex.script.implement = fixer({ askReporter: null, needsHuman: 'Which spacing is wanted?' });
     const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
     await h.settle();
 
     const { task, messages } = h.detail(pr.number, 'pr_review');
     expect(task).toMatchObject({ state: 'changes_requested', headSha: pr.pr!.headSha });
     expect(messages.map((m) => m.text)).toContain('Which spacing is wanted?');
-    expect(h.claude.calls).toHaveLength(1);
+    expect(writes(h)).toHaveLength(1);
     expect(h.workspace.pushes).toEqual([]);
     expect(lastComment(h)).toContain('**Before this can merge:**');
     await h.core.stop();
@@ -1498,7 +1522,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     h.policy(FIXING);
     const held = gate();
     h.codex.script.review = [asks, { until: held.promise }, approves];
-    h.claude.script.implement = fixer();
+    h.codex.script.implement = fixer();
     const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
     await h.pump(12);
     // the fix is committed here and its review is running; GitHub still has their commit
@@ -1526,7 +1550,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     h.policy(FIXING);
     const held = gate();
     h.codex.script.review = [asks, { ...approves, until: held.promise }, asks];
-    h.claude.script.implement = fixer();
+    h.codex.script.implement = fixer();
     const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
     await h.pump(12);
     expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'reviewing', revision: 1 });
@@ -1546,7 +1570,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     await h.enable();
     h.policy(FIXING);
     h.codex.script.review = [asks, approves];
-    h.claude.script.implement = fixer();
+    h.codex.script.implement = fixer();
     const pr = h.pr('Run the workflows on pull requests again', { pr: { headRef: 'ci-triggers' } });
     const theirs = pr.pr!.headSha;
     h.github.setDiff(REPO, pr.number, 'diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -1 +1 @@\n-a\n+b\n');
@@ -1556,7 +1580,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     expect(task).toMatchObject({ state: 'waiting_ci', revision: 1, reviewVerdict: 'approve' });
     expect(h.workspace.pushes).toEqual([expect.objectContaining({ branch: 'ci-triggers', sha: task.headSha, onto: theirs })]);
     // the fixer was told what it may not change
-    expect(h.claude.calls[0]!.prompt).toContain('Do not change any file that matches one of these paths, even where the pull request itself does: .github/, **/*.pem, **/.env*, infra/secrets/.');
+    expect(revisions(h)[0]!.prompt).toContain('Do not change any file that matches one of these paths, even where the pull request itself does: .github/, **/*.pem, **/.env*, infra/secrets/.');
     // and merging it stays with a person, whatever its checks say
     h.policy(`${FIXING}  autoMergeReviewedPrs: true\n`);
     h.github.setChecks(REPO, task.headSha!, [{ name: 'ci/test' }]);
@@ -1572,7 +1596,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     await h.enable();
     h.policy(FIXING);
     h.codex.script.review = [asks, asks];
-    h.claude.script.implement = fixer();
+    h.codex.script.implement = fixer();
     h.workspace.changes = () => ['.github/workflows/ci.yml'];
     const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
     await h.settle();
@@ -1581,7 +1605,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     expect(h.detail(pr.number, 'pr_review').timeline.some((e) => typeof e.data.reason === 'string' && e.data.reason.startsWith('The fix would change restricted path .github/workflows/ci.yml.'))).toBe(true);
     expect(h.workspace.pushes).toEqual([]);
     // told once, and not tried again for this commit
-    expect(h.claude.calls).toHaveLength(1);
+    expect(writes(h)).toHaveLength(1);
     await h.core.stop();
   });
 
@@ -1595,7 +1619,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     const guarded = h.pr('From a protected branch', { pr: { headRef: 'stable' } });
     await h.settle();
     for (const pr of [fork, guarded]) expect(h.task(pr.number, 'pr_review')).toMatchObject({ state: 'changes_requested', revision: 0, headSha: pr.pr!.headSha });
-    expect(h.claude.calls).toEqual([]);
+    expect(writes(h)).toEqual([]);
     expect(h.workspace.pushes).toEqual([]);
     // a branch it cannot write to is not even asked about
     expect(h.github.calls.filter((c) => c.method === 'isBranchProtected').map((c) => c.args[1])).toEqual(['stable']);
@@ -1608,7 +1632,7 @@ describe('fixing someone else’s pull request (publishing.fixReviewedPrs)', () 
     await h.enable();
     h.policy(FIXING);
     h.codex.script.review = [asks, approves];
-    h.claude.script.implement = fixer();
+    h.codex.script.implement = fixer();
     const pr = h.pr('Fix ruler labels', { pr: { headRef: 'patch-1', isFork: true, headRepo: 'mika/app', maintainerCanModify: true } });
     // the fake follows a push only inside one repository: GitHub itself moves the pull request's head
     h.workspace.onPush = (push) => void h.github.movePrHead(REPO, pr.number, push.sha);
@@ -1652,8 +1676,8 @@ describe('a waiting pull request that starts to conflict with its base branch', 
     await h.settle();
     const { task, timeline } = h.detail(number);
     expect(h.workspace.mergeConflictingBase).toHaveBeenCalledTimes(1);
-    expect(h.claude.calls.at(-1)!.prompt).toContain('docs/ui-parity.md');
-    expect(h.claude.calls.at(-1)!.prompt).toContain('Open review findings:');
+    expect(revisions(h).at(-1)!.prompt).toContain('docs/ui-parity.md');
+    expect(revisions(h).at(-1)!.prompt).toContain('Open review findings:');
     expect(h.codex.calls.at(-1)!.prompt).toContain('Previous review: ' + h.workspace.commitMessages[0]!.sha);
     expect(task).toMatchObject({ state: 'waiting_ci', baseSha: nextBase, validatedSha: task.headSha, reviewedSha: task.headSha, revision: 1 });
     expect(h.workspace.validations).toHaveLength(2);
@@ -1666,12 +1690,12 @@ describe('a waiting pull request that starts to conflict with its base branch', 
     const h = harness();
     h.policy(VALIDATION);
     const { issue, task, pr } = await published(h);
-    const implementations = h.claude.calls.length;
+    const implementations = writes(h).length;
     pr().mergeable = false;
     h.clock.advance(AFTER_A_WHILE);
     await h.settle();
     const fresh = h.task(issue);
-    expect(h.claude.calls).toHaveLength(implementations);
+    expect(writes(h)).toHaveLength(implementations);
     expect(fresh.headSha).not.toBe(task.headSha);
     expect(fresh).toMatchObject({ state: 'waiting_ci', validatedSha: fresh.headSha, reviewedSha: fresh.headSha, reviewVerdict: 'approve' });
     expect(h.workspace.validations).toHaveLength(2);
@@ -1730,10 +1754,10 @@ describe('a waiting pull request that starts to conflict with its base branch', 
     expect(task.headSha).not.toBe(first.headSha);
     expect(task).toMatchObject({ state: 'waiting_ci', revision: 1, baseSha: main, prNumber: first.prNumber, validatedSha: task.headSha, reviewedSha: task.headSha });
     expect(pr().headSha).toBe(task.headSha);
-    expect(h.claude.calls.at(-1)!.prompt).toContain('These CI failures predate the merge');
-    expect(h.claude.calls.at(-1)!.prompt).toContain('test translation_catalog ... FAILED');
+    expect(revisions(h).at(-1)!.prompt).toContain('These CI failures predate the merge');
+    expect(revisions(h).at(-1)!.prompt).toContain('test translation_catalog ... FAILED');
     expect(h.workspace.validations.map((v) => v.sha)).toEqual([first.headSha, task.headSha]);
-    expect(h.codex.calls).toHaveLength(2);
+    expect(reviews(h)).toHaveLength(2);
     expect(timeline.find((e) => e.type === 'ci.base_updated')?.data).toMatchObject({ sha: first.headSha, previousBaseSha: first.baseSha, baseSha: main });
 
     // No extra retry is granted even when the base keeps moving.
@@ -1777,7 +1801,7 @@ describe('a waiting pull request that starts to conflict with its base branch', 
   it('merges the base into its own pull request, has the implementer resolve the conflicts, and pushes that as a new commit', async () => {
     const h = harness();
     const { issue, task: first, pr } = await published(h);
-    const agentRuns = h.claude.calls.length;
+    const agentRuns = writes(h).length;
 
     // GitHub has not worked it out yet: nothing happens
     pr().mergeable = null;
@@ -1789,7 +1813,7 @@ describe('a waiting pull request that starts to conflict with its base branch', 
     pr().mergeable = false;
     h.workspace.conflicts = ['src/tooltip.ts'];
     let shown: string | null = null;
-    h.claude.script.implement = { effect: () => void (shown = h.task(issue).stateReason) };
+    h.codex.script.implement = { effect: () => void (shown = h.task(issue).stateReason) };
     h.clock.advance(AFTER_A_WHILE);
     await h.settle();
     const task = h.task(issue);
@@ -1799,8 +1823,8 @@ describe('a waiting pull request that starts to conflict with its base branch', 
     expect(task).toMatchObject({ state: 'waiting_ci', revision: 0, prNumber: first.prNumber });
     expect(task.headSha).not.toBe(first.headSha);
     expect(h.workspace.merges).toEqual([{ taskId: task.id, baseRef: 'main' }]);
-    expect(h.claude.calls).toHaveLength(agentRuns + 1);
-    expect(h.claude.calls.at(-1)!.prompt).toMatch(/This is a revision[\s\S]*left with conflict markers[\s\S]*base branch: main\nsrc\/tooltip\.ts/);
+    expect(writes(h)).toHaveLength(agentRuns + 1);
+    expect(revisions(h).at(-1)!.prompt).toMatch(/This is a revision[\s\S]*left with conflict markers[\s\S]*base branch: main\nsrc\/tooltip\.ts/);
     expect(h.detail(issue).timeline.some((e) => e.data.reason === `Pull request #${first.prNumber} conflicts with main — merging main into it`)).toBe(true);
     // a new commit on top of what was there: a plain push to the same pull request, never a forced one
     expect(h.workspace.pushes.at(-1)).toEqual(expect.objectContaining({ branch: task.branch, sha: task.headSha }));
@@ -1814,13 +1838,13 @@ describe('a waiting pull request that starts to conflict with its base branch', 
     const h = harness();
     h.policy('review:\n  maxRevisions: 0\n');
     const { issue, task, pr } = await published(h);
-    h.claude.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitTitle: '', description: '', commitType: 'fix', choices: [], testsChanged: false, askReporter: null, needsHuman: 'main rewrote the tooltip module since', reply: null } };
+    h.codex.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitTitle: '', description: '', commitType: 'fix', choices: [], testsChanged: false, askReporter: null, needsHuman: 'main rewrote the tooltip module since', reply: null } };
     pr().mergeable = false;
     h.workspace.conflicts = ['src/tooltip.ts'];
     h.clock.advance(AFTER_A_WHILE);
     await h.settle();
     expect(h.workspace.merges).toEqual([{ taskId: task.id, baseRef: 'main' }]);
-    expect(h.claude.calls.at(-1)!.prompt).toContain('do not guess: set "needsHuman"');
+    expect(revisions(h).at(-1)!.prompt).toContain('do not guess: set "needsHuman"');
     expect(h.task(issue)).toMatchObject({
       state: 'blocked', headSha: task.headSha, revision: 0,
       stateReason: `Not merged by CraftOps: pull request #${task.prNumber} conflicts with main and could not be brought up to date (main rewrote the tooltip module since). Merge it yourself.`,
@@ -1903,7 +1927,7 @@ describe('a waiting pull request that starts to conflict with its base branch', 
     await h.enable();
     // publishing.fixReviewedPrs stays off: what a review asks for is left to the author, a conflict is not
     h.policy(`${VALIDATION}  runContributorCode: host\npublishing:\n  postReviewComments: true\n`);
-    h.claude.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitTitle: '', description: '', commitType: 'fix', choices: [], testsChanged: false, askReporter: null, needsHuman: null, reply: null } };
+    h.codex.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitTitle: '', description: '', commitType: 'fix', choices: [], testsChanged: false, askReporter: null, needsHuman: null, reply: null } };
     h.workspace.conflicts = ['src/rulers.ts'];
     const pr = h.pr('Fix ruler labels', { pr: { headRef: 'fix-rulers' } });
     const theirs = pr.pr!.headSha;
@@ -1916,7 +1940,7 @@ describe('a waiting pull request that starts to conflict with its base branch', 
     const task = h.task(pr.number, 'pr_review');
     expect(task.headSha).not.toBe(theirs);
     expect(h.workspace.merges).toEqual([{ taskId: task.id, baseRef: 'main' }]);
-    expect(h.claude.calls.at(-1)!.prompt).toMatch(/left with conflict markers[\s\S]*base branch: main\nsrc\/rulers\.ts/);
+    expect(revisions(h).at(-1)!.prompt).toMatch(/left with conflict markers[\s\S]*base branch: main\nsrc\/rulers\.ts/);
     // on top of their commit, never over it
     expect(h.workspace.pushes).toEqual([expect.objectContaining({ branch: 'fix-rulers', sha: task.headSha, onto: theirs })]);
     expect(lastComment(h)).toContain('**What I pushed to your branch**');
@@ -1952,7 +1976,7 @@ describe('an approved pull request that cannot be brought up to date', () => {
     const h = harness();
     await h.enable();
     h.policy(`${VALIDATION}  runContributorCode: host\npublishing:\n  postReviewComments: true\n  autoMergeReviewedPrs: true\n`);
-    h.claude.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitTitle: '', description: '', commitType: 'fix', choices: [], testsChanged: false, askReporter: null, needsHuman: 'The branch is two rewrites of the rulers behind main', reply: null } };
+    h.codex.script.implement = { output: { summary: 'Bring the branch up to date', plan: '', commitTitle: '', description: '', commitType: 'fix', choices: [], testsChanged: false, askReporter: null, needsHuman: 'The branch is two rewrites of the rulers behind main', reply: null } };
     h.workspace.conflicts = ['src/rulers.ts'];
     h.github.intercept.mergePullRequest = (phase) => {
       if (phase === 'before') throw Object.assign(new Error('Pull Request has merge conflicts'), { status: 405 });
@@ -1964,7 +1988,7 @@ describe('an approved pull request that cannot be brought up to date', () => {
     const { task, messages } = h.detail(pr.number, 'pr_review');
     expect(task).toMatchObject({ state: 'ready_for_merge', headSha: pr.pr!.headSha, stateReason: 'Not merged by CraftOps: GitHub refused (Pull Request has merge conflicts). Merge it yourself.' });
     // the agent tried once, said why it stopped, and their branch was not written to
-    expect(h.claude.calls).toHaveLength(1);
+    expect(writes(h)).toHaveLength(1);
     expect(messages.map((m) => m.text)).toContain('The branch is two rewrites of the rulers behind main');
     expect(h.workspace.pushes).toEqual([]);
     expect(lastComment(h)).toContain('**Conflicts:** Please merge `main` into this branch and resolve the conflicts.');
@@ -2059,7 +2083,7 @@ describe('publication gate', () => {
     const revised = h.task(number);
     expect(revised).toMatchObject({ state: 'waiting_ci', revision: 1 });
     expect(revised.headSha).not.toBe(first);
-    expect(h.claude.calls.filter((c) => c.role === 'implement')[1]!.prompt).toContain('e2e');
+    expect(revisions(h)[0]!.prompt).toContain('e2e');
     // the same PR is updated, not a second one opened
     expect(h.github.publications().map((c) => c.method).filter((method) => method !== 'markReadyForReview')).toEqual(['createDraftPr']);
     expect(h.workspace.pushes.map((p) => p.sha)).toEqual([first, revised.headSha]);

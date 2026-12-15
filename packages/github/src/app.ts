@@ -44,6 +44,8 @@ function toWorkItem(repo: RepoRef, issue: Issue, pull: Pull | null): WorkItem {
       isFork: pull.head.repo?.id !== pull.base.repo.id,
       maintainerCanModify: pull.maintainer_can_modify ?? false,
       mergeable: pull.mergeable ?? null,
+      changedFiles: pull.changed_files,
+      changedLines: (pull.additions ?? 0) + (pull.deletions ?? 0),
       linkedIssues: parseLinkedIssues(pull.body, repo),
       reviewRequested: (pull.requested_reviewers ?? []).map((reviewer) => reviewer.login),
     },

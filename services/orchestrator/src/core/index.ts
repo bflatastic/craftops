@@ -502,7 +502,9 @@ export function createCore(opts: CoreOptions): Core {
     const repos = store.repos();
     const enabled = repos.filter((r) => r.enabled);
     const models = policy(null).models;
-    const needed = new Set<string>([models.triage, models.implement, models.review, models.secondary].map((m) => m.provider));
+    const needed = new Set<string>([models.triage, models.plan, models.implement, models.revise, models.review, models.secondary].map(m => m.provider));
+    if (models.allowComplexEscalation) needed.add(models.implementComplex.provider);
+    if (policy(null).review.escalateComplexReview) needed.add(models.reviewComplex.provider);
     const item = (id: SetupItem['id'], label: string, status: SetupItem['status'], detail: string, action: string | null = null): SetupItem => ({ id, label, status, detail, action: status === 'ok' ? null : action });
 
     const githubItem = await github.botLogin().then(
@@ -560,9 +562,18 @@ export function createCore(opts: CoreOptions): Core {
       ? Promise.resolve()
       : (ticking ??= (async () => {
           if (accounts && now() - accountsRead >= (engine.waitingForQuota() ? 60_000 : ACCOUNTS_EVERY_MS)) {
+            const first = accountsRead === -Infinity;
             accountsRead = now();
-            // not waited for: work never depends on what the limits read
-            void accounts.refresh().catch(() => {});
+            const refresh = accounts.refresh().catch(() => {});
+            // Give the first quota snapshot a bounded head start. Later polls run in the background.
+            if (first && policy(null).models.adaptive) {
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              try {
+                await Promise.race([refresh, new Promise<void>(resolve => { timer = setTimeout(resolve, 4_000); })]);
+              } finally {
+                clearTimeout(timer);
+              }
+            }
           }
           await reconciler.ifDue();
           takeUpMessages();

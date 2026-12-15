@@ -715,7 +715,7 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         ({ output, result } = await rt.agent(stage, 'implement', {
           cwd: ws.path, baseSha, readOnly: false, system: SYSTEM_PROMPT.implement(ctx.workflowMd(), ctx.ruleFiles(repo.id, task.kind), fixing),
           prompt: implementPrompt({ item, repo, task, findings, reference: transfer, failedChecks: withLogs, offLimits: policy.paths.restricted, operator: operatorMessages(task.id, run.id), merged: merged && { base: baseRefOf(task, repo), conflicts: merged.conflicts }, comments: await commentsOf(task, repo) }),
-          resumeSession: previous?.provider === run.provider ? previous.sessionRef : null, readDirs: readDirs(task.id),
+          resumeSession: previous?.provider === run.provider && previous.model === run.model ? previous.sessionRef : null, readDirs: readDirs(task.id),
         }));
         const { needsHuman: question, choices } = output;
         if (question) {

@@ -395,7 +395,7 @@ describe('planDispatch: stages and models', () => {
     const issue = task({ state: 'discovered' });
     const pr = task({ state: 'discovered', kind: 'pr_review' });
     const decisions = plan({ tasks: [issue, pr] });
-    expect(of(decisions, issue)).toEqual({ type: 'start', taskId: issue.id, stage: 'discovered', role: 'triage', provider: 'claude', model: DEFAULT_POLICY.models.triage.model, lockPaths: [] });
+    expect(of(decisions, issue)).toEqual({ type: 'start', taskId: issue.id, stage: 'discovered', role: 'triage', ...DEFAULT_POLICY.models.triage, lockPaths: [] });
     expect(of(decisions, pr)).toEqual({ type: 'move', taskId: pr.id, to: 'triaged', reason: "Scope taken from the pull request's changed files" });
   });
 
@@ -403,13 +403,14 @@ describe('planDispatch: stages and models', () => {
     const stages = (['planning', 'implementing', 'revising', 'validating', 'reviewing'] as const).map((state) => task({ state }));
     const decisions = plan({ tasks: stages, globalPolicy: roomy });
     expect(decisions.map((d) => d.type === 'start' && [d.stage, d.role, d.provider, d.lockPaths.length])).toEqual([
+      ['reviewing', 'review', 'codex', 0],
       ['planning', 'implement', 'claude', 0],
       ['implementing', 'implement', 'claude', 0],
-      ['revising', 'implement', 'claude', 0],
+      ['revising', 'implement', 'codex', 0],
       ['validating', 'validate', 'none', 0],
-      ['reviewing', 'review', 'codex', 0],
     ]);
-    expect(decisions[4]).toMatchObject({ model: 'default', reasoningEffort: 'medium' });
+    expect(decisions[0]).toMatchObject({ model: 'gpt-6.2-sol', reasoningEffort: 'medium' });
+    expect(decisions[3]).toMatchObject({ model: 'gpt-6.2-astra', reasoningEffort: 'medium' });
   });
 
   it('leaves a task with a run in flight alone', () => {
@@ -420,7 +421,7 @@ describe('planDispatch: stages and models', () => {
   it('escalates models for large tasks only when the policy allows it', () => {
     const impl = task({ complexity: 'large' });
     const review = task({ state: 'reviewing', complexity: 'large' });
-    const base = plan({ tasks: [impl, review] });
+    const base = plan({ tasks: [impl, review], globalPolicy: policy({ models: { allowComplexEscalation: false }, review: { escalateComplexReview: false } }) });
     expect(of(base, impl)).toMatchObject({ model: DEFAULT_POLICY.models.implement.model });
     expect(of(base, review)).toMatchObject({ reasoningEffort: 'medium' });
     const escalating = policy({ models: { allowComplexEscalation: true }, review: { escalateComplexReview: true } });
@@ -548,7 +549,7 @@ describe('planDispatch: review findings', () => {
   it('M6: triages a queued issue that has no scope before anything else, where it stands', () => {
     const untriaged = task({ scope: [] });
     const locks = [{ taskId: 'someone', repoId: 'r1', paths: ['*'] }];
-    expect(of(plan({ tasks: [untriaged], locks }), untriaged)).toEqual({ type: 'start', taskId: untriaged.id, stage: 'queued', role: 'triage', provider: 'claude', model: DEFAULT_POLICY.models.triage.model, lockPaths: [] });
+    expect(of(plan({ tasks: [untriaged], locks }), untriaged)).toEqual({ type: 'start', taskId: untriaged.id, stage: 'queued', role: 'triage', ...DEFAULT_POLICY.models.triage, lockPaths: [] });
     // a pull request review has no scope by design
     const pr = task({ kind: 'pr_review', scope: [] });
     expect(of(plan({ tasks: [pr] }), pr)).toMatchObject({ type: 'start', role: 'validate' });

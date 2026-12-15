@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { AI_ROLES, ATTENTION_STATES, HARD_RULES, MAX_RETRY_AFTER_MS, PARKED_STATES, ROLE_OUTPUT, ZERO_USAGE, addUsage, awaitsStart, canTransition, mergedEarly, taskRef, toolLogLine } from '@craftops/contracts';
 import type { AgentRole, AgentRunRequest, AgentRunResult, FailureClass, Policy, RuleFile, Run, SchedulerDecision, SchedulerInput, Task, TaskKind, TaskState, Usage } from '@craftops/contracts';
-import { backoffMs, diskIsLow, planDispatch, scopesOverlap } from '@craftops/scheduler';
+import { backoffMs, diskIsLow, planDispatch, routeModel, scopesOverlap } from '@craftops/scheduler';
+import { modelPerformance } from './usage';
 import { redactSecrets } from '@craftops/worker';
 import { createPipeline } from './pipeline';
 import { pendingMerges } from './overlap';
@@ -233,8 +234,10 @@ export function createEngine(ctx: Ctx) {
       store.backoffs.set('provider', key, waits[key]);
       const deadlines = providerBackoffs(waits);
       resumeAt = deadlines[run.provider]!;
-      const { secondary } = ctx.policy(task.repoId).models;
-      if (secondary.provider !== 'none' && secondary.provider !== run.provider && (deadlines[secondary.provider] ?? 0) <= now) fallback = secondary.provider;
+      if (run.role !== 'validate') {
+        const next = routeModel({ now, accounts: ports.accounts?.list(), providerBackoffUntil: deadlines }, ctx.policy(task.repoId), task, run.role);
+        if (next.provider !== run.provider && !next.wait && (deadlines[next.provider] ?? 0) <= now) fallback = next.provider;
+      }
     }
     if (fallback) store.backoffs.clear('task', task.id);
     else store.backoffs.set('task', task.id, until);
@@ -439,7 +442,9 @@ export function createEngine(ctx: Ctx) {
       if (task.state !== d.stage) store.transition(task.id, d.stage, { runId: run.id, patch: { policyVersion: ctx.policyVersion(), ...began } });
       else if (explained.has(task.id) || began.startedAt) store.updateTask(task.id, { ...(explained.has(task.id) && { stateReason: null }), ...began });
       explained.delete(task.id);
-      store.event({ type: 'run.started', repoId: run.repoId, taskId: run.taskId, runId: run.id, message: `${capital(run.role)} run started${run.model ? ` on ${run.provider} (${run.model})` : ''}`, data: { stage: run.stage, fencingToken: run.fencingToken } });
+      const route = d.routingReason ? `. ${d.routingReason}` : '';
+      store.event({ type: 'run.started', repoId: run.repoId, taskId: run.taskId, runId: run.id, message: `${capital(run.role)} run started${run.model ? ` on ${run.provider} (${run.model})` : ''}${route}`,
+        data: { stage: run.stage, fencingToken: run.fencingToken, model: d.model, effort: d.reasoningEffort, routingReason: d.routingReason } });
       return run;
     });
   }
@@ -572,6 +577,15 @@ export function createEngine(ctx: Ctx) {
 
   /* ───── scheduler pass ───── */
 
+  let history: { until: number; rows: ReturnType<typeof modelPerformance> } | undefined;
+  function recentPerformance(now: number) {
+    if (!history || history.until <= now) {
+      const since = new Date(now - 14 * 86_400_000).toISOString();
+      history = { until: now + 300_000, rows: modelPerformance(store, since) };
+    }
+    return history.rows;
+  }
+
   function schedulerInput(): SchedulerInput {
     const tasks = store.openTasks();
     const known = new Set(tasks.map((t) => t.id));
@@ -587,8 +601,12 @@ export function createEngine(ctx: Ctx) {
       store.unlock(lock.taskId);
       return false;
     });
+    const now = ctx.now();
+    const accounts = ports.accounts?.list();
+    const compare = accounts?.length && tasks.some(t => ['queued', 'planning', 'implementing', 'revising'].includes(t.state) && ctx.policy(t.repoId).models.adaptive);
     return {
-      now: ctx.now(), paused: ctx.paused(), tasks: [...tasks, ...dependencies], repos, activeRuns, locks,
+      now, paused: ctx.paused(), tasks: [...tasks, ...dependencies], repos, activeRuns, locks,
+      accounts, performance: compare ? recentPerformance(now) : undefined,
       policies: Object.fromEntries(repos.map((r) => [r.id, ctx.policy(r.id)])), globalPolicy: ctx.policy(null), spend: ctx.spend(),
       providerBackoffUntil: providerBackoffs(), taskNotBefore: store.backoffs.all('task'), freeDiskBytes: freeDisk, runNow: store.note.tasks('run_now'),
     };

@@ -1,5 +1,7 @@
 import { ACTIVE_STATES, AI_ROLES, HARD_RULES, HELD_REASON, awaitsStart, canTransition, isActive, ownWork, taskRef } from '@craftops/contracts';
-import type { AgentRole, PlanDispatch, Policy, RoleModel, SchedulerDecision, ScopeLock, Task, TaskState } from '@craftops/contracts';
+import type { AgentRole, PlanDispatch, Policy, SchedulerDecision, ScopeLock, Task, TaskState } from '@craftops/contracts';
+import { routeModel } from './routing';
+export { routeModel } from './routing';
 
 /** An empty path ("./", ".") is the repository root, so it locks everything. */
 const normalise = (p: string) => p.replaceAll('\\', '/').replace(/^(\.\/)+|^\.$/, '').replace(/\/+$/, '') || '*';
@@ -34,20 +36,12 @@ const MANAGED: ReadonlySet<TaskState> = new Set(['discovered', 'triaged', 'queue
 const DEAD_DEPENDENCY: readonly TaskState[] = ['cancelled', 'closed', 'superseded', 'failed'];
 const STAGE_ROLE: Partial<Record<TaskState, AgentRole>> = { planning: 'implement', implementing: 'implement', revising: 'implement', validating: 'validate', reviewing: 'review' };
 
-const NO_MODEL: { provider: 'none'; model: null; reasoningEffort?: undefined } = { provider: 'none', model: null };
+const NO_MODEL = { provider: 'none', model: null, reasoningEffort: undefined, routingReason: undefined, wait: undefined } as const;
 
 const isAi = (role: AgentRole) => (AI_ROLES as readonly AgentRole[]).includes(role);
 const usd = (n: number) => `$${n.toFixed(2)}`;
 const label = (t: Task) => `${taskRef(t)} "${t.title}"`;
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-
-function modelFor(role: Exclude<AgentRole, 'validate'>, task: Task, { models, review }: Policy): RoleModel {
-  const large = task.complexity === 'large';
-  if (role === 'triage') return models.triage;
-  if (role === 'plan') return models.plan;
-  if (role === 'implement') return models.allowComplexEscalation && large ? models.implementComplex : models.implement;
-  return review.escalateComplexReview && large ? models.reviewComplex : models.review;
-}
 
 export const planDispatch: PlanDispatch = (input) => {
   if (input.paused) return [];
@@ -99,15 +93,12 @@ export const planDispatch: PlanDispatch = (input) => {
   const explain = (t: Task, reason: string): SchedulerDecision | null => (reason === t.stateReason ? null : { type: 'explain', taskId: t.id, reason });
 
   const out = (provider: string) => (input.providerBackoffUntil[provider] ?? 0) > now;
-  /** The secondary, while the provider of a role's own model is out (quota used up, rate limited) and the secondary's is not. */
-  const standIn = (own: RoleModel, { models: { secondary } }: Policy): RoleModel | null =>
-    out(own.provider) && secondary.provider !== 'none' && secondary.provider !== own.provider && !out(secondary.provider) ? { provider: secondary.provider, model: secondary.model } : null;
+  let codexBackground = input.activeRuns.filter(r => r.provider === 'codex' && r.role !== 'review').length;
 
   const start = (t: Task, stage: TaskState, role: AgentRole, lockPaths: string[]): SchedulerDecision | null => {
     const policy = policyOf(t);
-    const own = role === 'validate' ? NO_MODEL : modelFor(role, t, policy);
-    const model = own.provider === 'none' ? own : (standIn(own, policy) ?? own);
-    const { provider, reasoningEffort } = model;
+    const model = role === 'validate' ? NO_MODEL : routeModel(input, policy, t, role, codexBackground);
+    const { provider, reasoningEffort, routingReason } = model;
     const running = count('ai') + count('validation');
     if (diskIsLow(input.freeDiskBytes, running)) return explain(t, `Waiting for disk space (${wholeGb(input.freeDiskBytes)} free, ${wholeGb(DISK_PER_RUN_BYTES * (running + 1))} needed to start another run)`);
     let blocked: string | null;
@@ -118,6 +109,7 @@ export const planDispatch: PlanDispatch = (input) => {
       const providerLimit = policy.concurrency.perProvider[provider];
       blocked =
         budgetReason ??
+        model.wait ??
         (backoff > 0 ? `${provider} is rate limited for another ${Math.ceil(backoff / 60_000)} min` : null) ??
         (count('ai') >= HARD_RULES.maxConcurrentAgents ? `All ${HARD_RULES.maxConcurrentAgents} agent slots are in use` : null) ??
         // Run now may skip configured limits below the hard ceiling.
@@ -128,9 +120,10 @@ export const planDispatch: PlanDispatch = (input) => {
             (providerLimit === undefined ? null : full(`${provider} slot`, `provider:${provider}`, providerLimit))));
     }
     if (blocked) return explain(t, blocked);
+    if (provider === 'codex' && role !== 'review') codexBackground++;
     take(slotKeys(role, t.repoId, provider));
     reserve(t, lockPaths);
-    return { type: 'start', taskId: t.id, stage, role, provider, model: model.model, ...(reasoningEffort && { reasoningEffort }), lockPaths };
+    return { type: 'start', taskId: t.id, stage, role, provider, model: model.model, ...(reasoningEffort && { reasoningEffort }), ...(routingReason && { routingReason }), lockPaths };
   };
 
   // a dependency that no longer exists counts as satisfied
@@ -183,9 +176,8 @@ export const planDispatch: PlanDispatch = (input) => {
         return rival ? move(t, 'blocked', `${label(t)} and ${label(rival)} each wait for files the other holds. This one was set aside so the other can finish: retry it afterwards`, [rival.id]) : null;
       }
       case 'rate_limited': {
-        const own = t.kind === 'roadmap' ? policy.models.plan : ownWork(t) ? modelFor('implement', t, policy) : null;
-        const other = own && standIn(own, policy);
-        return ready && (!own || other || !out(own.provider)) ? move(t, 'queued', other ? `Continuing on ${other.provider}` : 'Rate limit window has passed') : null;
+        const next = routeModel(input, policy, t, t.kind === 'roadmap' ? 'plan' : 'implement', codexBackground);
+        return ready && !next.wait && !out(next.provider) ? move(t, 'queued', next.routingReason ? `Continuing on ${next.provider}` : 'Rate limit window has passed') : null;
       }
       case 'queued': {
         if (!ready) return null;
@@ -222,7 +214,8 @@ export const planDispatch: PlanDispatch = (input) => {
     .filter((t) => MANAGED.has(t.state) && !inFlight.has(t.id))
     .sort(
       (a, b) =>
-        // finish what is started before taking new work
+        // Ready reviews clear existing work before another long writer takes the last slot.
+        Number(globalPolicy.models.adaptive && b.state === 'reviewing') - Number(globalPolicy.models.adaptive && a.state === 'reviewing') ||
         Number(!isActive(a.state)) - Number(!isActive(b.state)) ||
         a.priority - b.priority ||
         (prFirst ? Number(ownWork(a)) - Number(ownWork(b)) : 0) ||

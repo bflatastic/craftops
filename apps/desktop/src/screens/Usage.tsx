@@ -1,15 +1,11 @@
-import type { UsageBucket, UsageReport, UsageSummary } from '@craftops/contracts';
+import { PERFORMANCE_GUIDE, USAGE_DAYS, modelComparison, type ModelComparisonRow, type ModelPerformance, type UsageBucket, type UsageReport, type UsageSummary } from '@craftops/contracts';
 import { layout } from '@craftops/design-tokens';
 import { memo, useMemo, useState, type ReactNode } from 'react';
 import { useQuery, useRepoNames, useUsageSummary } from '../app/store';
 import { formatDuration, formatMoney, formatPercent } from '../lib/format';
 import { Button, DataState, DefList, EmptyState, Meter, Money, Page, Section, Select, Tokens, VirtualTable, type Column } from '../ui';
 
-const RANGES = [
-  { value: '7', label: 'Last 7 days' },
-  { value: '30', label: 'Last 30 days' },
-  { value: '90', label: 'Last 90 days' },
-] as const;
+const RANGES = USAGE_DAYS.map((days) => ({ value: `${days}` as const, label: `Last ${days} days` }));
 type Range = (typeof RANGES)[number]['value'];
 
 const GROUPS = [
@@ -87,14 +83,45 @@ const BREAKDOWN_COLUMNS: ReadonlyArray<Column<Totals>> = [
   { id: 'elapsed', header: 'Elapsed', className: NUM, cell: (t) => formatDuration(t.elapsedMs) },
 ];
 
+const PERFORMANCE_COLUMNS: ReadonlyArray<Column<ModelComparisonRow>> = [
+  { id: 'role', header: 'Role', className: 'w-16 shrink-0 text-muted', cell: (row) => row.role },
+  { id: 'model', header: 'Model', className: 'flex-1', cell: ({ label, item }) => <span className="truncate" title={`${item.provider} · ${label}`}>{label}</span> },
+  { id: 'runs', header: 'Succeeded', className: 'w-18 shrink-0 justify-end', cell: ({ item }) => `${item.succeeded}/${item.runs}` },
+  { id: 'median', header: 'Median', className: NUM, cell: ({ item }) => item.medianMs === null ? <span title="No successful runs">—</span> : formatDuration(item.medianMs) },
+  {
+    id: 'approved', header: 'Approved', className: 'w-30 shrink-0 justify-end',
+    cell: ({ item, approval, writesCode }) => approval
+      ? <><span className="text-muted">{item.approved}/{item.reviewed}</span><span className="font-medium">{approval}</span></>
+      : <span className="text-muted">{writesCode ? 'No reviews' : '—'}</span>,
+  },
+  { id: 'tokens', header: 'In / out', className: 'w-24 shrink-0 justify-end', cell: (row) => <><Tokens value={row.input} /> / <Tokens value={row.output} /></> },
+  { id: 'cache', header: 'Cache read / write', className: 'w-30 shrink-0 justify-end', cell: (row) => <><Tokens value={row.read} /> / <Tokens value={row.write} /></> },
+];
+
 /** A table sized to its rows, scrolling inside itself past `maxRows`. */
-function TotalsTable({ label, rows, columns, maxRows }: { label: string; rows: readonly Totals[]; columns: ReadonlyArray<Column<Totals>>; maxRows: number }) {
+function UsageTable<T extends { key: string }>({ label, rows, columns, maxRows }: { label: string; rows: readonly T[]; columns: ReadonlyArray<Column<T>>; maxRows: number }) {
   return (
     <div className="flex flex-col border-t border-line" style={{ height: (Math.min(rows.length, maxRows) + 1) * layout.rowHeight + 1 /* the top border */ }}>
       <VirtualTable label={label} rows={rows} columns={columns} getKey={(t) => t.key} />
     </div>
   );
 }
+
+const Performance = memo(function Performance({ data, names }: { data: ModelPerformance[]; names: ReadonlyMap<string, string> }) {
+  const [picked, setPicked] = useState('');
+  const { repositories, repoId, rows } = useMemo(() => modelComparison(data, names, picked), [data, names, picked]);
+  const options = repositories.map(({ id, label }) => ({ value: id, label }));
+  return (
+    <Section title="Model performance" aside={
+      options.length > 1
+        ? <Select inline searchable={options.length > 8} label="Repository" options={options} value={repoId} onChange={setPicked} />
+        : <span className="truncate">{options[0]?.label}</span>
+    }>
+      <UsageTable key={repoId} label="Model performance by role" rows={rows} columns={PERFORMANCE_COLUMNS} maxRows={10} />
+      <p className="pt-2 text-sm text-muted">{PERFORMANCE_GUIDE}</p>
+    </Section>
+  );
+});
 
 /* ───────────── chart ───────────── */
 
@@ -181,6 +208,8 @@ function Report({ report, summary, range, onRange }: { report: UsageReport; summ
         </p>
       </Section>
 
+      {!!report.performance?.length && <Performance data={report.performance} names={repoNames} />}
+
       {buckets.length === 0 ? (
         <Section title="Daily spend">
           <EmptyState title={`No agent runs were recorded in the ${rangeLabel}.`} action={range !== '90' ? <Button onClick={() => onRange('90')}>Show the last 90 days</Button> : undefined} />
@@ -195,11 +224,11 @@ function Report({ report, summary, range, onRange }: { report: UsageReport; summ
               </Button>
             }
           >
-            {asTable ? <TotalsTable label="Daily spend" rows={days} columns={DAILY_COLUMNS} maxRows={8} /> : <SpendChart days={days} />}
+            {asTable ? <UsageTable label="Daily spend" rows={days} columns={DAILY_COLUMNS} maxRows={8} /> : <SpendChart days={days} />}
           </Section>
 
           <Section title="Breakdown" aside={<Select inline label="Group by" value={group} onChange={setGroup} options={GROUPS} />}>
-            <TotalsTable label={`Usage by ${GROUPS.find((g) => g.value === group)!.label.toLowerCase()}`} rows={breakdown} columns={BREAKDOWN_COLUMNS} maxRows={10} />
+            <UsageTable label={`Usage by ${GROUPS.find((g) => g.value === group)!.label.toLowerCase()}`} rows={breakdown} columns={BREAKDOWN_COLUMNS} maxRows={10} />
           </Section>
 
           <Section title="Tokens">

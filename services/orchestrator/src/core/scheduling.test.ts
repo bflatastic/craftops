@@ -339,7 +339,7 @@ describe('scope locks', () => {
     // A failed check reopens both for writing. The first gets the lock back, then
     // the other goes as soon as it finishes writing, without waiting for a merge.
     const fixing = gate();
-    h.claude.script.implement = { until: fixing.promise };
+    h.codex.script.implement = { until: fixing.promise };
     for (const task of h.tasks()) h.github.setChecks(REPO, task.headSha!, [{ name: 'test', status: 'failed' }]);
     await h.pump(10);
     expect(running(h)).toHaveLength(1);
@@ -583,6 +583,7 @@ describe('budgets and rate limits', () => {
       codex!,
     ];
     await h.enable();
+    h.policy('models: { adaptive: false }');
     const issue = h.issue('Starts once any account returns');
     const pr = h.pr('Review now');
     await h.settle();
@@ -597,6 +598,19 @@ describe('budgets and rate limits', () => {
     await h.core.stop();
   });
 
+  it('reviews a large contributor change at high effort, then reassesses a smaller replacement', async () => {
+    const h = harness();
+    await h.enable();
+    const pr = h.pr('Large change', { pr: { changedFiles: 20, changedLines: 100 } });
+    await h.settle();
+    expect(h.codex.calls[0]).toMatchObject({ role: 'review', model: 'gpt-6.3-astra', reasoningEffort: 'high', readOnly: true, resumeSession: null });
+    pr.pr!.changedFiles = 3;
+    h.github.movePrHead(REPO, pr.number);
+    await h.settle();
+    expect(h.codex.calls[1]).toMatchObject({ role: 'review', model: 'gpt-6.2-sol', reasoningEffort: 'medium', readOnly: true, resumeSession: null });
+    await h.core.stop();
+  });
+
   it('uses a configured secondary only while all primary accounts are unavailable', async () => {
     const accounts = createFakeAccounts([]);
     const h = harness({ accounts });
@@ -604,7 +618,7 @@ describe('budgets and rate limits', () => {
     const outUntil = new Date(h.clock.now() + 600_000).toISOString();
     accounts.list = () => seed.map((a) => ({ ...a, outUntil }));
     await h.enable();
-    h.policy('models:\n  secondary:\n    provider: codex\n');
+    h.policy('models:\n  adaptive: false\n  secondary:\n    provider: codex\n');
     const first = h.issue('Wait for a provider');
     await h.settle();
     expect(h.claude.calls).toHaveLength(0);

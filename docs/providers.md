@@ -33,16 +33,26 @@ Things to know:
 
 ## Models and reasoning effort
 
-Models are policy, not code. Each role has an entry under `models` in the policy (global, or per repository):
+### Model settings and routing
+
+Change models globally or for an individual repository in **Rules → Models**. The shipped settings apply to new installations and repositories without overrides.
 
 ```yaml
 models:
-  triage:           { provider: claude, model: claude-haiku-5-5 }
-  implement:        { provider: claude, model: claude-sonnet-5-5 }
-  implementComplex: { provider: claude, model: claude-opus-5-5 }
-  review:           { provider: codex, model: default, reasoningEffort: medium }
-  reviewComplex:    { provider: codex, model: default, reasoningEffort: high }
-  allowComplexEscalation: false
+  triage:           { provider: claude, model: claude-haiku-5-5, reasoningEffort: medium }
+  plan:             { provider: codex, model: gpt-6.2-astra, reasoningEffort: high }
+  implement:        { provider: claude, model: claude-opus-5-5, reasoningEffort: medium }
+  implementComplex: { provider: claude, model: claude-opus-5-5, reasoningEffort: high }
+  revise:           { provider: codex, model: gpt-6.2-astra, reasoningEffort: medium }
+  review:           { provider: codex, model: gpt-6.2-sol, reasoningEffort: medium }
+  reviewComplex:    { provider: codex, model: gpt-6.3-astra, reasoningEffort: high }
+  trial:            { provider: codex, model: gpt-6.3-astra, reasoningEffort: medium }
+  allowComplexEscalation: true
+  adaptive: true
+  reviewReservePercent: 20
+  trialPercent: 10
+review:
+  escalateComplexReview: true
 ```
 
 - `provider` is `claude` or `codex`.
@@ -50,8 +60,12 @@ models:
   when you set the server up, and update them here when the provider retires one.
 - `model: default` means "do not name a model": the provider CLI picks its own default. This works for both
   providers. Note that the default can change when the SDK packages are updated.
-- Reading a repository's planning documents for features (the `plan` role) uses the `implement` entry: it is the same kind of
-  thinking, reading the code and cutting work up.
+- Roadmap discovery uses `plan`. An implementation run can plan and write code in the same session.
+- Large tasks use the complex model when escalation is enabled. Community PRs skip triage, so CraftOps uses GitHub's counts of changed files and lines. At least 20 files or 800 added and deleted lines trigger complex review.
+- Adaptive routing reads the active account's usage windows. At 90% usage it prefers a healthy alternate. A rate limit or exhaustion can move work sooner. A configured `secondary` gets first consideration for blocked work. Without subscription data, fixed assignments and explicit fallback apply.
+- By default, at 70% Codex usage at most two background jobs can run there alongside reviews. At 80% new background jobs move to Claude or wait. Quota figures are snapshots, so running jobs can cross the threshold. Changing providers or models starts a fresh session. The checkout, checks and independent review requirements stay with the task.
+- When quota is healthy, a stable sample of non-complex implementations runs on the trial model. Each task goes to one model. Set `trialPercent` to zero to disable the comparison. With adaptive routing off, the role assignments and any explicit secondary remain in effect.
+- Every five minutes at most, the scheduler compares 14 days of results for each repository, separately for new implementations and revisions. Each model needs at least 20 reviewed commits. It considers first-review approval, successful runs, median duration and input plus output tokens per run. A model with a lower approval rate cannot win on speed. Task difficulty and timing can affect the comparison. The run start event records the routing reason when an assignment changes.
 - `reasoningEffort` is optional: `low`, `medium` or `high`. It maps to the Claude SDK's `effort` and to Codex's
   `modelReasoningEffort`. Leave it out to use the model's default.
 - Turn, time and cost limits for a run come from `budgets` (`perRunTurns`, `perRunMinutes`, `perTaskUsd`).

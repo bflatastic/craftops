@@ -256,6 +256,7 @@ function Spend() {
       <SectionHeader title="Spend" detail={usage.estimated ? 'Includes estimates' : undefined} />
       <SpendRow label="Today" spent={usage.todayUsd} limit={usage.dailyLimitUsd} />
       <SpendRow label="This month" spent={usage.monthUsd} limit={usage.monthlyLimitUsd} />
+      <NavRow label="Model performance" description="Compare approvals, time and tokens by repository." onPress={() => router.push('/performance')} />
     </>
   );
 }

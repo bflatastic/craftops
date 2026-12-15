@@ -7,3 +7,4 @@ export * from './ports';
 export * from './markdown';
 export * from './coverage';
 export * from './merges';
+export * from './performance';
