@@ -120,7 +120,7 @@ describe('task transitions', () => {
 
 describe('migrations', () => {
   /** Fills a database of an older schema through today's store, which also writes columns that came later: they are lent for the writes and taken back. */
-  const LATER = [['repos', 'auto_start INTEGER NOT NULL DEFAULT 0'], ['repos', 'parity TEXT'], ['repos', 'parity_status TEXT'], ['tasks', 'started_at TEXT'], ['tasks', 'brief TEXT'], ['tasks', 'closes_issue INTEGER'], ['tasks', 'opened_at TEXT'], ['tasks', 'finished_at TEXT']] as const;
+  const LATER = [['repos', 'auto_start INTEGER NOT NULL DEFAULT 0'], ['repos', 'parity TEXT'], ['repos', 'parity_status TEXT'], ['tasks', 'started_at TEXT'], ['tasks', 'brief TEXT'], ['tasks', 'closes_issue INTEGER'], ['tasks', 'opened_at TEXT'], ['tasks', 'finished_at TEXT'], ['tasks', 'plan_request TEXT']] as const;
   function fillOld(db: ReturnType<typeof openDb>, fill: (store: ReturnType<typeof createStore>) => void): void {
     for (const [table, column] of LATER) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column}`);
     fill(createStore(db, () => Date.UTC(2026, 0, 15, 12)));

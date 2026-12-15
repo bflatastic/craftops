@@ -1,7 +1,7 @@
 import { Button as BaseButton } from '@base-ui/react/button';
 import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip';
-import type { TaskState } from '@craftops/contracts';
-import { STATE_META, type StateIcon as StateIconName, type Tone } from '@craftops/design-tokens';
+import type { TaskState, TaskWait } from '@craftops/contracts';
+import { statusMeta, type StateIcon as StateIconName, type Tone } from '@craftops/design-tokens';
 import {
   Archive,
   Ban,
@@ -204,19 +204,19 @@ const STATE_ICONS: Record<StateIconName, LucideIcon> = {
   'circle-minus': CircleMinus,
 };
 
-export const StateIcon = memo(function StateIcon({ state, size = 14 }: { state: TaskState; size?: number }) {
-  const meta = STATE_META[state];
+export const StateIcon = memo(function StateIcon({ state, wait, plan, size = 14 }: { state: TaskState; wait?: TaskWait; plan?: boolean; size?: number }) {
+  const meta = statusMeta(state, wait, plan);
   const Icon = STATE_ICONS[meta.icon];
   // the only looping motion in the app: an agent is working right now
   return <Icon size={size} aria-hidden className={cn('shrink-0', TONE_TEXT[meta.tone], meta.icon === 'loader' && 'animate-spin')} />;
 });
 
 /** Status is always icon + label. `tinted` adds the subtle tone background used on dense boards. */
-export const StatusBadge = memo(function StatusBadge({ state, tinted, className }: { state: TaskState; tinted?: boolean; className?: string }) {
-  const meta = STATE_META[state];
+export const StatusBadge = memo(function StatusBadge({ state, wait, plan, tinted, className }: { state: TaskState; wait?: TaskWait; plan?: boolean; tinted?: boolean; className?: string }) {
+  const meta = statusMeta(state, wait, plan);
   return (
     <span title={meta.description} className={cn('inline-flex min-w-0 items-center gap-1.5', tinted && cn('h-5 rounded-sm px-1.5 text-xs', TONE_BG[meta.tone]), className)}>
-      <StateIcon state={state} />
+      <StateIcon state={state} wait={wait} plan={plan} />
       <span className="truncate">{meta.label}</span>
     </span>
   );

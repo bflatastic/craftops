@@ -245,10 +245,11 @@ export async function runOnAccounts(
   once: (req: AgentRunRequest, dir: string | undefined) => Promise<AgentRunResult>,
 ): Promise<AgentRunResult> {
   const refused = new Set<string>();
-  const deadline = Date.now() + req.limits.timeoutMs;
+  const now = () => ctx.clock?.now() ?? Date.now();
+  const deadline = now() + req.limits.timeoutMs;
   for (let request = req; ; ) {
     const account = accounts?.pick(refused);
-    const result = await once({ ...request, limits: { ...request.limits, timeoutMs: Math.max(1, deadline - Date.now()) } }, account?.dir);
+    const result = await once({ ...request, limits: { ...request.limits, timeoutMs: Math.max(1, Math.ceil(deadline - now())) } }, account?.dir);
     if (request.resumeSession && result.status === 'failed' && lostSession.test(result.failureDetail ?? '')) {
       request = { ...request, resumeSession: null };
       continue;

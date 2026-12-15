@@ -100,7 +100,7 @@ export function TaskQueue({ workspace = false }: { workspace?: boolean }) {
       <Stack.Toolbar placement="right">
         {!workspace && <Stack.Toolbar.Button icon="point.3.connected.trianglepath.dotted" accessibilityLabel="Open workspace" accessibilityHint="Shows tasks and agent handoffs as a flow." onPress={() => router.push({ pathname: '/workspace', params: { group, repo: repoId ?? undefined } })} />}
         {/* a searchable sheet, not a menu: there can be hundreds of repositories */}
-        <Stack.Toolbar.Button icon="plus" accessibilityLabel="New task" accessibilityHint="Writes a feature or a bug fix for an agent, or sends an open issue to work." onPress={() => router.push({ pathname: '/new-task', params: repoId ? { repo: repoId } : {} })} />
+        <Stack.Toolbar.Button icon="plus" accessibilityLabel="New task" accessibilityHint="Create a feature, plan several tasks, fix a bug or start an issue." onPress={() => router.push({ pathname: '/new-task', params: repoId ? { repo: repoId } : {} })} />
         <Stack.Toolbar.Button icon="line.3.horizontal.decrease.circle" accessibilityLabel={`Repository: ${repoName ?? 'all'}`} accessibilityHint="Chooses which repository's tasks are listed." onPress={() => setPickingRepo(true)} />
       </Stack.Toolbar>
       {pickingRepo ? <PickerSheet title="Repository" options={repoOptions} value={repoId ?? ''} onChange={chooseRepo} onClose={() => setPickingRepo(false)} /> : null}

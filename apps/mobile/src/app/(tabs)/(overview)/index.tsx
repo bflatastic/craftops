@@ -157,6 +157,7 @@ function FindFeatures({ repos }: { repos: QueueRepo[] }) {
   const find = async (repo: QueueRepo) => setError(await confirmed(async () => accepted(await getActive().client.api.readRoadmap(repo.id)), `Reading the roadmap documents of ${repoLabel(repo)}.`));
   return (
     <>
+      <NavRow label="Plan tasks" description="Describe a goal and choose which tasks to start." onPress={() => router.push({ pathname: '/new-task', params: { type: 'plan' } })} />
       <NavRow label="Find features" description={error ?? 'Reads a repository’s roadmap, parity, TODO and plan documents and lists what is still to build. You pick which to start.'} onPress={() => setChoosing(true)} />
       <NavRow label="Compare reference app" description="Find missing features or keep the roadmap filled with continuous discovery." onPress={() => router.push('/compare')} />
       {choosing ? (

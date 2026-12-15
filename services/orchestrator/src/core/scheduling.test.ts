@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HELD_REASON } from '@craftops/contracts';
+import { BUILD_WAIT, HELD_REASON } from '@craftops/contracts';
 import type { AgentRunRequest, Change, TriageOutput } from '@craftops/contracts';
 import { createFakeAccounts, defaultOutput, demoAccounts, workItemNumberOf } from '@craftops/test-fixtures';
 import type { FakeStep } from '@craftops/test-fixtures';
@@ -12,6 +12,27 @@ const triage = (req: AgentRunRequest, over: Partial<TriageOutput>): FakeStep => 
 const running = (h: Harness) => h.core.snapshot().runs.filter((r) => r.status === 'running');
 
 describe('concurrency limits', () => {
+  it('shows a genuine build wait immediately and restores tool activity on grant', async () => {
+    const h = harness();
+    await h.enable();
+    const original = h.claude.run.bind(h.claude);
+    const observed: (string | null | undefined)[] = [];
+    h.claude.run = async (req, ctx) => {
+      if (req.role === 'implement') {
+        ctx.clock!.enterQueue();
+        ctx.onEvent({ type: 'tool', name: 'Bash', summary: 'cargo test' });
+        observed.push(running(h)[0]?.lastActivity);
+        ctx.clock!.leaveQueue();
+        observed.push(running(h)[0]?.lastActivity);
+      }
+      return original(req, ctx);
+    };
+    h.issue('Build status');
+    await h.settle();
+    expect(observed).toEqual([BUILD_WAIT, 'Bash: cargo test']);
+    await h.core.stop();
+  });
+
   it('shares CPU across simultaneous Codex writers without changing the build queue limit', async () => {
     const h = harness();
     await h.enable();
@@ -174,6 +195,24 @@ describe('concurrency limits', () => {
     await h.pump();
     await h.pump();
     expect(h.workspace.reclaimed).toHaveLength(1);
+  });
+
+  it.each(['expiry', 'pressure'] as const)('retains local build output for a quick first-party correction until %s', async (scenario) => {
+    const h = harness();
+    await h.enable();
+    const gb = 1024 ** 3;
+    h.workspace.diskFree = 500 * gb;
+    let local = 200 * gb;
+    h.workspace.worktreeFreeBytes = async () => local;
+    const id = h.issue('Waiting for CI');
+    await h.settle();
+    expect(h.task(id).state).toBe('waiting_ci');
+    expect(h.workspace.reclaimed).toEqual([]);
+    if (scenario === 'pressure') local = 80 * gb;
+    h.clock.advance(scenario === 'pressure' ? 60_000 : 45 * 60_000);
+    await h.settle();
+    expect(h.workspace.reclaimed).toEqual([h.task(id).id]);
+    await h.core.stop();
   });
 
   it('holds new agents back while disk space is low, and wins space back from the worktrees nobody works in', async () => {
@@ -941,6 +980,7 @@ describe('operator controls', () => {
     expect(h.task(number)).toMatchObject({ state: 'queued', attempts: 0 });
     await h.settle();
     expect(h.task(number).state).toBe('waiting_ci');
+    expect(h.claude.calls.filter((call) => call.role === 'implement').at(-1)?.prompt).toContain('The last run was interrupted');
     await h.core.stop();
   });
 });

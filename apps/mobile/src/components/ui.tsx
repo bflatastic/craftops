@@ -1,5 +1,5 @@
-import type { TaskState } from '@craftops/contracts';
-import { STATE_META, fontWeight, layout, radius, space, type ThemeColors, type Tone } from '@craftops/design-tokens';
+import type { TaskState, TaskWait } from '@craftops/contracts';
+import { statusMeta, fontWeight, layout, radius, space, type ThemeColors, type Tone } from '@craftops/design-tokens';
 import { useLayoutEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { ActivityIndicator, FlatList, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, TextInput, View, type PressableProps, type StyleProp, type TextInputProps, type TextProps, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -199,9 +199,9 @@ export function Bar({ percent, tone }: { percent: number; tone: Tone }) {
 }
 
 /** Status as icon + label, never color alone. */
-export function StatusBadge({ state }: { state: TaskState }) {
+export function StatusBadge({ state, wait, plan }: { state: TaskState; wait?: TaskWait; plan?: boolean }) {
   const c = useColors();
-  const meta = STATE_META[state];
+  const meta = statusMeta(state, wait, plan);
   return (
     <View style={styles.badge}>
       <Icon name={meta.icon} color={toneColor(c, meta.tone)} />

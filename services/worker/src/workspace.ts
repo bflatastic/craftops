@@ -620,6 +620,12 @@ export function createWorkspaceManager(opts: WorkspaceManagerOptions): Workspace
 
     freeDiskBytes: async (locations) => (await places(locations)).reduce<number | null>((most, place) => (place.free !== null && place.free > (most ?? -1) ? place.free : most), null),
 
+    async worktreeFreeBytes(taskId) {
+      assertSegment('task id', taskId);
+      const tree = await load(taskId);
+      return tree ? freeBytes(tree.path) : null;
+    },
+
     async reclaim(taskId) {
       assertSegment('task id', taskId);
       // -X: only what git ignores. Untracked work that is not ignored stays, and so does everything committed.

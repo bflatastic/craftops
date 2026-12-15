@@ -146,7 +146,7 @@ export type TaskDetail = z.infer<typeof TaskDetail>;
 /** A task can move on while its detail request is in flight. Never link to obsolete blockers. */
 export function relatedTasks(task: Task, detail: Pick<TaskDetail, 'task' | 'blockedByTaskIds' | 'timeline'> | null | undefined) {
   if (detail?.task.id !== task.id || detail.task.version !== task.version) return null;
-  const proposals = task.kind === 'roadmap' ? detail.timeline.find((event) => event.type === 'roadmap.compared' || event.type === 'roadmap.read')?.data.featureIds : null;
+  const proposals = task.kind === 'roadmap' ? detail.timeline.find((event) => event.type === 'roadmap.compared' || event.type === 'roadmap.read' || event.type === 'roadmap.planned')?.data.featureIds : null;
   const features = Array.isArray(proposals);
   const ids = new Set((features ? proposals : detail.blockedByTaskIds).filter((id): id is string => typeof id === 'string' && !!id && id !== task.id));
   return ids.size ? { title: features ? 'Proposed features' : 'Blocked by', ids: [...ids] } : null;
@@ -165,17 +165,21 @@ export type SendMessageBody = z.infer<typeof SendMessage>;
 
 /**
  * What a person can ask for themselves. `feature` and `fix` make a task of that kind from their own words: it has no item on
- * GitHub until its pull request opens. `issue` sends the open task of an issue to work. None of them waits to be started.
+ * GitHub until its pull request opens. `issue` sends the open task of an issue to work. `plan` starts only a read-only planner. Its proposals wait for someone to pick them.
  */
-export const NEW_TASK_TYPES = ['feature', 'fix', 'issue'] as const;
+export const NEW_TASK_TYPES = ['feature', 'plan', 'fix', 'issue'] as const;
 export type NewTaskType = (typeof NEW_TASK_TYPES)[number];
-export const NEW_TASK_LABELS: Record<NewTaskType, string> = { feature: 'Feature', fix: 'Bug fix', issue: 'GitHub issue' };
+export const NEW_TASK_LABELS: Record<NewTaskType, string> = { feature: 'Feature', plan: 'Plan tasks', fix: 'Bug fix', issue: 'GitHub issue' };
 /** Which rules the work follows, and what comes of it: shown where the type is picked. */
 export const NEW_TASK_HELP: Record<NewTaskType, string> = {
+  plan: 'Describe a goal. An agent checks the repository and creates separate tasks with acceptance criteria and tests. You choose which to start.',
   feature: 'Builds what you describe by the rules for features, on its own branch, and opens a pull request.',
   fix: 'Finds the cause of what you describe and fixes it by the rules for issues and bug fixes, on its own branch, and opens a pull request.',
   issue: 'Sends an open issue of the repository to work by the rules for issues: it is triaged, then implemented. What you write is added as your instructions.',
 };
+export const PLAN_PLACEHOLDER = 'Add bulk export. Let me select several items, choose a format, see progress and retry failed exports. Keep single export working.';
+export const PLAN_INPUT = 'What do you want to work on?';
+export const PLAN_HELP = 'Include constraints, examples and anything to leave unchanged.';
 /** `text` and `attachments` are what the person says about it: the first message in the task's chat. */
 export const NewTask = z
   .object({
@@ -187,7 +191,9 @@ export const NewTask = z
     issue: z.number().int().positive().nullable().default(null),
     ...SAID,
   })
-  .refine((task) => task.type === 'issue' || task.title !== '', 'A task needs a title')
+  .refine((task) => task.type === 'issue' || task.type === 'plan' || task.title !== '', 'A task needs a title')
+  .refine((task) => task.type !== 'plan' || !!task.text.trim(), 'Describe what you want to work on.')
+  .refine((task) => task.type !== 'plan' || (!task.attachments.length && !task.issue), 'Planning accepts a text prompt only.')
   .refine((task) => task.type !== 'issue' || task.issue !== null, 'Say which issue to work on');
 export type NewTask = z.input<typeof NewTask>;
 export type NewTaskBody = z.infer<typeof NewTask>;

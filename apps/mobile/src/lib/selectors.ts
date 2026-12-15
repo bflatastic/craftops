@@ -1,5 +1,5 @@
 import { makeRunningTaskSelector, type RealtimeState } from '@craftops/api-client';
-import { ATTENTION_STATES, awaitsStart, isMergedPullRequest, mergedCountsByRepo, unreadNotices, type ActivityEvent, type AgentAccount, type Repo, type Run, type Task, type TaskDetail, type TaskState } from '@craftops/contracts';
+import { ATTENTION_STATES, awaitsStart, isMergedPullRequest, mergedCountsByRepo, taskWait, unreadNotices, type ActivityEvent, type AgentAccount, type Repo, type Run, type Task, type TaskDetail, type TaskState } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META, isShelved, type StateMeta } from '@craftops/design-tokens';
 
 /** These shortcuts overlap. A PR ready to review also contributes to the Needs you tab badge. */
@@ -108,6 +108,7 @@ export function filterMerges(history: Task[], repoId: string, query: string) {
 
 const NO_RUNNING: ReadonlySet<string> = new Set();
 export const selectRunningTasks = makeRunningTaskSelector();
+export const selectTaskWait = (s: RealtimeState, task: Task | null) => task ? taskWait(task, selectRunningRun(s, task.id)) : undefined;
 export const selectRunningRun = (s: RealtimeState, id: string) => selectRunningTasks(s).has(id) ? selectRuns(s).find((run) => run.taskId === id && run.status === 'running') : undefined;
 export { relatedTasks } from '@craftops/contracts';
 

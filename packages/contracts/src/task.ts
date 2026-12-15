@@ -150,6 +150,8 @@ export const Task = z.object({
   title: z.string(),
   /** Feature or fix instructions, or the public reference product and optional focus on a comparison roadmap. */
   brief: z.string().nullable(),
+  /** Private goal of a manual task breakdown. Kept separate from public reference searches. */
+  planRequest: z.string().nullable().optional(),
   /** the open issue a feature answers, when there is one: its pull request closes that issue; null for everything else */
   closesIssue: z.number().int().nullable(),
   url: z.string(),
@@ -438,13 +440,20 @@ export const awaitsStart = (task: Pick<Task, 'state' | 'startedAt'> & { kind?: T
   (repo?.autoStart === false || task.kind === 'feature') && task.startedAt === null && !isTerminal(task.state) && !includes(NEEDS_MORE_THAN_START, task.state);
 
 /** How the scheduler's reason for a task begins while every agent slot is taken. Validation has a slot of its own. */
-const WAITS_FOR_AGENT = /^Waiting for a free (?!validation slot)/;
+export const waitsForAgent = (reason: string | null) => /^Waiting for a free (?!validation slot)/.test(reason ?? '');
+export const BUILD_WAIT = 'Waiting for a build slot';
+export type TaskWait = 'agent' | 'build';
+/** Keep the workflow stage intact while showing what currently prevents progress. */
+export function taskWait(task: Pick<Task, 'stateReason'> | null, run?: Pick<Run, 'status' | 'lastActivity'>): TaskWait | undefined {
+  if (run?.status === 'running') return run.lastActivity === BUILD_WAIT ? 'build' : undefined;
+  return task && waitsForAgent(task.stateReason) ? 'agent' : undefined;
+}
 /**
  * Only its turn keeps the task from running: nobody started it yet, or the agents allowed at once are all busy.
  * Such a task can be run now, ahead of that limit.
  */
 export const canRunNow = (task: Pick<Task, 'state' | 'startedAt' | 'stateReason'> & { kind?: TaskKind }, repo: Pick<Repo, 'autoStart' | 'enabled'> | null | undefined): boolean =>
-  !!repo?.enabled && (awaitsStart(task, repo) || WAITS_FOR_AGENT.test(task.stateReason ?? ''));
+  !!repo?.enabled && (awaitsStart(task, repo) || waitsForAgent(task.stateReason));
 
 /** Starts the reason of a task that an agent could do, but that the repository's rules leave to a person to decide on first. */
 export const NEEDS_APPROVAL = 'Needs your approval: ';

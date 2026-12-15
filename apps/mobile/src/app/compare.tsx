@@ -16,7 +16,7 @@ function ResearchForm({ repo, tasks, continuous }: { repo: Repo; tasks: Task[]; 
   const role = getActive().session.device.role;
   const live = useRealtime(selectLive);
   const admin = controlBlock(role, live, 'admin');
-  const history = useMemo(() => tasks.filter((task) => task.repoId === repo.id && task.kind === 'roadmap'), [tasks, repo.id]);
+  const history = useMemo(() => tasks.filter((task) => task.repoId === repo.id && task.kind === 'roadmap' && !task.planRequest), [tasks, repo.id]);
   const previous = latestComparison(history, repo.id);
   const [draft, setDraft] = useState(() => ({ ...parityDraft(repo, previous), repeat: continuous || !!repo.parity }));
   const edit = (patch: Partial<typeof draft>) => setDraft((saved) => ({ ...saved, ...patch }));

@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentEvent, AgentRunRequest, AgentRunResult, FailureClass, Usage } from '@craftops/contracts';
-import { MAX_RETRY_AFTER_MS, ZERO_USAGE } from '@craftops/contracts';
+import { MAX_RETRY_AFTER_MS, RunClock, ZERO_USAGE } from '@craftops/contracts';
 
 /* What the Claude and Codex adapters share: env allowlist, deadline and cancellation, failure classification, JSON extraction. */
 
@@ -127,7 +127,7 @@ export interface AgentRun {
 /** Runs `body` under the deadline and the caller's signal; a throw becomes a classified result; `secret` is masked in all output. */
 export async function runAgent(
   req: AgentRunRequest,
-  ctx: { signal: AbortSignal; onEvent(e: AgentEvent): void },
+  ctx: { signal: AbortSignal; clock?: RunClock; onEvent(e: AgentEvent): void },
   secret: string,
   body: (run: AgentRun) => Promise<AgentRunResult>,
 ): Promise<AgentRunResult> {
@@ -143,7 +143,8 @@ export async function runAgent(
   const onCancel = () => stop('cancelled');
   if (ctx.signal.aborted) onCancel();
   else ctx.signal.addEventListener('abort', onCancel, { once: true });
-  const timer = setTimeout(() => stop('timeout'), req.limits.timeoutMs);
+  const clock = ctx.clock ?? new RunClock(req.limits.timeoutMs);
+  const clearDeadline = clock.after(req.limits.timeoutMs, () => stop('timeout'));
 
   const fail: AgentRun['fail'] = (failureClass, detail, retryAfterMs) => {
     const hint = failureClass === 'rate_limit' || failureClass === 'quota' ? (retryAfterMs ?? state.retryAfterMs) : null;
@@ -191,7 +192,7 @@ export async function runAgent(
     const { failureClass, retryAfterMs } = classifyFailure(detail);
     return fail(failureClass, detail, retryAfterMs);
   } finally {
-    clearTimeout(timer);
+    clearDeadline();
     ctx.signal.removeEventListener('abort', onCancel);
     // whatever the outcome, no provider process outlives the run
     controller.abort();

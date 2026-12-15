@@ -1,8 +1,8 @@
 import type { RealtimeState } from '@craftops/api-client';
-import { mergedEarlyReason } from '@craftops/contracts';
+import { BUILD_WAIT, mergedEarlyReason } from '@craftops/contracts';
 import { describe, expect, it } from 'vitest';
 
-import { TASK_FILTERS, activeWorkers, connectionAnnouncement, countNeedsYou, countUnread, displayState, eventMessage, filterMerges, filterTasks, groupCounts, isGroupFilter, mergeEvents, mergeFilters, needsYou, notices, pickable, pullRequestOf, relatedTasks, selectAccounts, selectPhase, selectQueueRepos, selectRepos, selectRunningTasks, selectTask, selectTasks } from './selectors';
+import { TASK_FILTERS, activeWorkers, connectionAnnouncement, countNeedsYou, countUnread, displayState, eventMessage, filterMerges, filterTasks, groupCounts, isGroupFilter, mergeEvents, mergeFilters, needsYou, notices, pickable, pullRequestOf, relatedTasks, selectAccounts, selectPhase, selectQueueRepos, selectRepos, selectRunningTasks, selectTask, selectTasks, selectTaskWait } from './selectors';
 import { event, run, snapshot, task } from './test-data';
 
 const state = (over: Partial<RealtimeState> = {}): RealtimeState => ({ status: 'live', snapshot: snapshot(), syncedAt: 1, stale: false, error: null, ...over });
@@ -14,6 +14,14 @@ const tasks = [
   task({ id: 'd', number: 120, title: 'Bump deps', state: 'blocked', priority: 2, updatedAt: '2026-12-02T10:00:00.000Z' }),
   task({ id: 'e', number: 14, title: 'Old work', state: 'completed', priority: 3 }),
 ];
+
+it('separates an idle writer from a live build wait and clears stale waits when work resumes', () => {
+  const t = task({ state: 'implementing', stateReason: 'Waiting for a free writing agent within build capacity (9 of 9 in use)' });
+  const current = (lastActivity: string) => state({ snapshot: snapshot({ runs: [run({ taskId: t.id, status: 'running', lastActivity })] }) });
+  expect(selectTaskWait(state({ snapshot: snapshot({ runs: [] }) }), t)).toBe('agent');
+  expect(selectTaskWait(current(BUILD_WAIT), t)).toBe('build');
+  expect(selectTaskWait(current('Bash: cargo test'), t)).toBeUndefined();
+});
 
 describe('Merged PRs', () => {
   const early = task({ kind: 'pr_review', id: 'early', number: 26, state: 'closed', stateReason: mergedEarlyReason(26), author: 'Ada' });
@@ -212,7 +220,7 @@ describe('related tasks', () => {
     expect(relatedTasks(waiting, null)).toBeNull();
   });
 
-  it.each(['roadmap.read', 'roadmap.compared'])('links the proposals of a %s report in their original order', (type) => {
+  it.each(['roadmap.read', 'roadmap.compared', 'roadmap.planned'])('links the proposals of a %s report in their original order', (type) => {
     const report = task({ kind: 'roadmap', state: 'closed' });
     const timeline = [event(1, { type, data: { featureIds: ['b', null, '', 'a', 'b'] } })];
     expect(relatedTasks(report, { task: report, timeline, blockedByTaskIds: [] })).toEqual({ title: 'Proposed features', ids: ['b', 'a'] });

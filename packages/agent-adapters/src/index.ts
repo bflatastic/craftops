@@ -1,4 +1,4 @@
-export { startCompilerCache } from './build-gate';
+export { buildCapacity, writerCapacity, startCompilerCache } from './build-gate';
 export { createClaudeAdapter } from './claude';
 export type { ClaudeAdapterOptions, ClaudeQuery } from './claude';
 export { combineAccounts, createAccounts } from './accounts';

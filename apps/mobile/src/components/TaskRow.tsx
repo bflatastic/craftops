@@ -1,5 +1,5 @@
 import { awaitsApproval, canRetry, canTakeOver, openedAtOf, taskRef, type Task, type TaskAction } from '@craftops/contracts';
-import { STATE_META, space } from '@craftops/design-tokens';
+import { statusMeta, space } from '@craftops/design-tokens';
 import { Link } from 'expo-router';
 import { memo, useState } from 'react';
 import { Alert, Platform, StyleSheet, View } from 'react-native';
@@ -8,8 +8,8 @@ import { ACTION_LABELS, ACTION_PENDING, legalActions, type ActionId } from '@/li
 import { timeAgo } from '@/lib/format';
 import { useMinute } from '@/lib/now';
 import { confirmTaskAction, openExternal, performTaskAction } from '@/lib/perform';
-import { displayState, pullRequestOf } from '@/lib/selectors';
-import { getActive } from '@/lib/session';
+import { displayState, pullRequestOf, selectTaskWait } from '@/lib/selectors';
+import { getActive, useRealtime } from '@/lib/session';
 
 import { ActionSheet, Button, Row, StatusBadge, T, type Choice } from './ui';
 
@@ -24,7 +24,8 @@ const SHOWS_CAUSE = new Set(['active', 'waiting', 'review', 'attention', 'aside'
  */
 export const TaskRow = memo(function TaskRow({ task, repo, block, startable = false }: { task: Task; repo: string; block: string | null; startable?: boolean }) {
   const state = displayState(task);
-  const meta = STATE_META[state];
+  const wait = useRealtime((s) => selectTaskWait(s, task));
+  const meta = statusMeta(state, wait, !!task.planRequest);
   const pull = pullRequestOf(task, repo);
   const source = task.kind === 'pr_review' ? `PR ${taskRef(task)}` : taskRef(task);
   const reference = pull && (task.kind !== 'pr_review' || pull.number !== task.number) ? `${source} · PR #${pull.number}` : source;
@@ -72,7 +73,7 @@ export const TaskRow = memo(function TaskRow({ task, repo, block, startable = fa
             <View style={styles.body}>
               <T numberOfLines={2}>{task.title}</T>
               <View style={styles.meta}>
-                <StatusBadge state={state} />
+                <StatusBadge state={state} wait={wait} plan={!!task.planRequest} />
                 <T variant="secondary" color="textMuted" style={styles.tabular}>
                   {reference}
                 </T>

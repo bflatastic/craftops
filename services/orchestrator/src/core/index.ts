@@ -378,6 +378,7 @@ export function createCore(opts: CoreOptions): Core {
 
   /** Why a task takes no messages, in plain words; null when it does. */
   function chatClosed(task: Task): string | null {
+    if (task.planRequest) return 'This plan is read-only. Start a proposed task to work with its agent.';
     if (!ownWork(task)) return task.kind === 'roadmap' ? 'Chat is for work CraftOps does itself. This task only reads the roadmap documents.' : 'Chat is for work CraftOps does itself. This task only reviews someone else’s pull request.';
     if (isTerminal(task.state)) return `This task is ${words(task.state)} and takes no more messages.`;
     if (engine.foreignHead(task)) return 'Someone else pushed to this branch, so CraftOps no longer changes it.';
@@ -421,18 +422,24 @@ export function createCore(opts: CoreOptions): Core {
 
   /**
    * Work a person asks for themselves. A feature or a fix becomes a task of that kind, made from their words. An issue is
-   * the open task of that issue, sent to work. What they wrote is the first message in the task's chat, and nothing waits to be started.
+   * the open task of that issue, sent to work. What they wrote is the first message in the task's chat, except for a plan, which produces tasks awaiting manual start.
    */
   async function createTask(input: NewTaskBody, actor: Actor, author: string): Promise<ActionResult> {
     const repo = store.repo(input.repoId);
     if (!repo) return chatResult('', 'Repository not found');
     if (!repo.enabled) return chatResult('', 'Enable this repository first.');
+    const { type } = input;
+    if (type === 'plan') {
+      const result = roadmaps.planTasks(repo, actor, input.text.trim());
+      if (result.ok) void tick().catch(report);
+      return result;
+    }
     const { files, problem } = filesOf(input);
     if (problem) return chatResult('', problem);
     const text = input.text.trim();
     const said = text !== '' || files.length > 0;
     const outcome = store.write((): { task: Task } | { error: string } => {
-      if (input.type === 'issue') {
+      if (type === 'issue') {
         const task = store.tasksIn(repo.id).find((t) => t.kind === 'issue' && t.number === input.issue && !isTerminal(t.state));
         if (!task) return { error: `No open task tracks issue #${input.issue} of ${repoSlug(repo)}. An open issue is listed here once the rules of the repository pick it up.` };
         const closed = chatClosed(task);
@@ -445,7 +452,7 @@ export function createCore(opts: CoreOptions): Core {
           : `Issue #${task.number} is already ${words(task.state)}. Write what you want changed, and it goes to the agent working on it.`;
         return error ? { error } : { task };
       }
-      const task = insertMadeHere(repo, input.type, { title: input.title.replace(/\s+/g, ' '), brief: text || null, author, priority: 1 });
+      const task = insertMadeHere(repo, type, { title: input.title.replace(/\s+/g, ' '), brief: text || null, author, priority: 1 });
       store.event({ type: 'task.created', repoId: repo.id, taskId: task.id, actor, message: `${author} asked for ${KIND_LABELS[task.kind].toLowerCase()} ${task.number} in ${repoSlug(repo)}: ${task.title}` });
       return { task };
     });

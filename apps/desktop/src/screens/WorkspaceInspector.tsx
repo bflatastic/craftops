@@ -133,6 +133,7 @@ function Context({ task, detail, onSelect }: { task: Task; detail?: TaskDetail; 
         ['Cost', <Money key="cost" value={task.usage.costUsd} estimated={task.usage.estimated} />],
         ['Updated', <RelativeTime key="updated" iso={task.updatedAt} />],
       ]} />
+      {task.planRequest && <section><h3 className="mb-1 font-semibold">Your goal</h3><p className="whitespace-pre-wrap break-words">{task.planRequest}</p></section>}
       {task.brief && <section><h3 className="mb-1 font-semibold">{task.kind === 'roadmap' ? 'Reference app' : 'Brief'}</h3><p className="whitespace-pre-wrap break-words">{task.brief}</p></section>}
       {task.plan && <section><h3 className="mb-1 font-semibold">{task.kind === 'roadmap' && task.brief ? 'Comparison report' : 'Plan'}</h3><Markdown repo={repo}>{task.plan}</Markdown></section>}
     </div>
@@ -153,7 +154,7 @@ function Controls({ task, detail, onClose }: { task: Task; detail?: TaskDetail; 
   return (
     <>
       <div className="flex flex-wrap items-center gap-1.5">
-        <StatusBadge state={task.state} tinted />
+        <StatusBadge plan={!!task.planRequest} state={task.state} tinted />
         <ExternalLink url={githubUrl(task, repo)} className="mr-auto text-sm">{pr ? `PR #${pr}` : KIND_SOURCE[task.kind]}</ExternalLink>
         {segment && <Link className="rounded-sm text-sm font-medium text-accent-text hover:underline" href={`/pull-requests?${new URLSearchParams({ segment, inspect: task.id })}`}>Inspect PR</Link>}
         <div className="flex items-center gap-1">
