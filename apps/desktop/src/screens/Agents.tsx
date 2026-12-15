@@ -1,17 +1,15 @@
 import { AI_ROLES, type AgentRole, type Run } from '@craftops/contracts';
-import { Ban, CircleCheck, CircleX, Clock, type LucideIcon } from 'lucide-react';
+import { Workflow } from 'lucide-react';
 import { memo, useMemo } from 'react';
 import { Link } from 'wouter';
-import { navigate, taskPath } from '../app/router';
+import { navigate, RUNNING_TREE_PATH, taskPath, workspacePath } from '../app/router';
+import { runDuration, RunDuration, runModel, RunStatus } from '../app/RunStatus';
 import { SnapshotGate } from '../app/Shell';
-import { useRuns, useServer } from '../app/store';
+import { useConnection, useRuns, useServer } from '../app/store';
 import { TaskLabel } from '../app/TaskLabel';
-import { formatDuration } from '../lib/format';
 import { ROLE_LABEL } from '../lib/tasks';
-import { Badge, Button, cn, Elapsed, EmptyState, Mono, Money, RelativeTime, Row, Rows, Section, StatusBadge, Tokens, VirtualTable, type Column } from '../ui';
+import { Badge, Button, EmptyState, Mono, Money, RelativeTime, Row, Rows, Section, StatusBadge, Tokens, VirtualTable, type Column } from '../ui';
 
-// validation runs no model: it is the repository's own build and test commands
-const modelOf = (run: Run) => (run.provider === 'none' ? 'deterministic' : `${run.provider}${run.model ? ` / ${run.model}` : ''}`);
 const isAi = (run: Run) => (AI_ROLES as readonly AgentRole[]).includes(run.role);
 
 const TaskLink = ({ taskId }: { taskId: string }) => (
@@ -29,12 +27,15 @@ const RunningRow = memo(function RunningRow({ slot, run }: { slot: string; run: 
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <div className="flex min-w-0 items-center gap-3">
           <Badge>{ROLE_LABEL[run.role]}</Badge>
-          <Mono className="shrink-0 text-muted max-[1100px]:hidden">{modelOf(run)}</Mono>
+          <Mono className="shrink-0 text-muted max-[1100px]:hidden">{runModel(run)}</Mono>
           <TaskLink taskId={run.taskId} />
           <span className="flex-1" />
+          <Link href={workspacePath({ task: run.taskId, run: run.id })} aria-label={`View ${slot} in workspace`} className="inline-flex shrink-0 items-center gap-1 rounded-sm text-accent-text hover:underline">
+            <Workflow size={14} aria-hidden /> Workspace
+          </Link>
           <StatusBadge state={run.stage} className="shrink-0" />
           <span className="w-20 shrink-0 text-right" title="Elapsed">
-            <Elapsed since={run.startedAt} />
+            <RunDuration run={run} />
           </span>
           <span className="w-16 shrink-0 text-right">
             <Money value={run.usage.costUsd} estimated={run.usage.estimated} />
@@ -57,32 +58,10 @@ const RunningRow = memo(function RunningRow({ slot, run }: { slot: string; run: 
 
 /* ───────────── recent runs ───────────── */
 
-const RUN_STATUS: Record<Exclude<Run['status'], 'running'>, { label: string; icon: LucideIcon; tone: string }> = {
-  succeeded: { label: 'Succeeded', icon: CircleCheck, tone: 'text-success' },
-  failed: { label: 'Failed', icon: CircleX, tone: 'text-danger' },
-  timeout: { label: 'Timed out', icon: Clock, tone: 'text-warning' },
-  cancelled: { label: 'Cancelled', icon: Ban, tone: 'text-muted' },
-};
-
-type FinishedRun = Run & { status: Exclude<Run['status'], 'running'> };
-
-const RECENT_COLUMNS: ReadonlyArray<Column<FinishedRun>> = [
-  {
-    id: 'status',
-    header: 'Result',
-    className: 'w-28 shrink-0',
-    cell: (r) => {
-      const s = RUN_STATUS[r.status];
-      return (
-        <>
-          <s.icon size={14} aria-hidden className={cn('shrink-0', s.tone)} />
-          <span className="truncate">{s.label}</span>
-        </>
-      );
-    },
-  },
+const RECENT_COLUMNS: ReadonlyArray<Column<Run>> = [
+  { id: 'status', header: 'Result', className: 'w-28 shrink-0', cell: (r) => <RunStatus run={r} /> },
   { id: 'role', header: 'Role', className: 'w-20 shrink-0', cell: (r) => ROLE_LABEL[r.role] },
-  { id: 'model', header: 'Model', className: 'w-44 shrink-0 text-muted max-[1280px]:hidden', cell: (r) => <Mono className="truncate">{modelOf(r)}</Mono> },
+  { id: 'model', header: 'Model', className: 'w-44 shrink-0 text-muted max-[1280px]:hidden', cell: (r) => <Mono className="truncate">{runModel(r)}</Mono> },
   // the row itself opens the task (click or Enter), so the grid stays one tab stop
   { id: 'task', header: 'Task', className: 'flex-[3]', cell: (r) => <TaskLabel taskId={r.taskId} /> },
   {
@@ -102,7 +81,7 @@ const RECENT_COLUMNS: ReadonlyArray<Column<FinishedRun>> = [
         <span className="text-muted">{r.status === 'succeeded' ? '—' : 'No reason was recorded'}</span>
       ),
   },
-  { id: 'duration', header: 'Duration', className: 'w-20 shrink-0 justify-end text-muted', cell: (r) => formatDuration(Date.parse(r.endedAt ?? r.heartbeatAt) - Date.parse(r.startedAt)) },
+  { id: 'duration', header: 'Duration', className: 'w-20 shrink-0 justify-end text-muted', cell: runDuration },
   { id: 'cost', header: 'Cost', className: 'w-16 shrink-0 justify-end', cell: (r) => <Money value={r.usage.costUsd} estimated={r.usage.estimated} /> },
   { id: 'ended', header: 'Ended', className: 'w-20 shrink-0 justify-end text-muted max-[1180px]:hidden', cell: (r) => <RelativeTime iso={r.endedAt} /> },
 ];
@@ -112,6 +91,7 @@ const openRunTask = (r: Run) => navigate(taskPath(r.taskId));
 
 function AgentsBody() {
   const server = useServer();
+  const live = useConnection() === 'live';
   const runs = useRuns();
 
   const { ai, validation, finished } = useMemo(() => {
@@ -120,20 +100,19 @@ function AgentsBody() {
       ai: running.filter(isAi),
       validation: running.filter((r) => !isAi(r)),
       // newest first
-      finished: runs.filter((r): r is FinishedRun => r.status !== 'running').sort((a, b) => Date.parse(b.endedAt ?? b.heartbeatAt) - Date.parse(a.endedAt ?? a.heartbeatAt)),
+      finished: runs.filter((r) => r.status !== 'running').sort((a, b) => Date.parse(b.endedAt ?? b.heartbeatAt) - Date.parse(a.endedAt ?? a.heartbeatAt)),
     };
   }, [runs]);
 
   if (!server) return null;
   const { slots } = server;
-  // every configured slot gets a row; more runs than slots (limit just lowered) are still all shown
-  const slotCount = Math.max(slots.aiLimit, ai.length);
+  const idle = slots.aiLimit - ai.length;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex max-h-[60%] shrink-0 flex-col gap-6 overflow-y-auto border-b border-line px-4 py-4">
         <Section
-          title="Running now"
+          title={live ? 'Running now' : 'Agents at last sync'}
           aside={
             <>
               {/* the slot rows below and the top bar already show the counts; only the limits and where to change them are new here */}
@@ -144,21 +123,17 @@ function AgentsBody() {
               <Link href="/rules" className="shrink-0 rounded-sm hover:text-fg hover:underline">
                 Change in Rules
               </Link>
+              <Link href={RUNNING_TREE_PATH} className="shrink-0 rounded-sm text-accent-text hover:underline">
+                View workflow tree
+              </Link>
             </>
           }
         >
           <Rows label="Agent slots">
-            {Array.from({ length: slotCount }, (_, i) => {
-              const run = ai[i];
-              return run ? (
-                <RunningRow key={run.id} slot={`Slot ${i + 1}`} run={run} />
-              ) : (
-                <Row key={`idle-${i}`}>
-                  <span className="w-24 shrink-0 text-muted">Slot {i + 1}</span>
-                  <span className="text-muted">Idle</span>
-                </Row>
-              );
-            })}
+            {ai.map((run, i) => (
+              <RunningRow key={run.id} slot={`Slot ${i + 1}`} run={run} />
+            ))}
+            {idle > 0 && <Row className="text-muted">{idle} idle {idle === 1 ? 'slot' : 'slots'}</Row>}
             {validation.map((run) => (
               <RunningRow key={run.id} slot="Validation" run={run} />
             ))}

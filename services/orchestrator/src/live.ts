@@ -48,7 +48,7 @@ export function createLivePorts(config: Config): { ports: Ports; secrets: string
   } catch (err) {
     throw new ConfigError([(err as Error).message]);
   }
-  const compilerCache = startCompilerCache();
+  const compilerCache = startCompilerCache(config.dataDir);
   // one for the whole server: it is what makes runs take turns at the screen
   const screen = createScreenDriver();
   // a key has no plan limits to show and no second sign-in to move to

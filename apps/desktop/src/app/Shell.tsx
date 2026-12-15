@@ -3,17 +3,18 @@ import { ATTENTION_STATES, taskRef, unreadNotices, type Task, type TaskState } f
 import { STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
 import { CircleAlert, FlaskConical, Loader, Pause, Play, RefreshCw, Search, Wifi, WifiOff, X } from 'lucide-react';
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
-import { Link, Route, Switch, useLocation, useRoute, useSearch } from 'wouter';
+import { Link, Route, Switch, useLocation, useRoute } from 'wouter';
 import { formatClock } from '../lib/format';
 import { createShortcutHandler, isEditable, type Shortcut } from '../lib/shortcuts';
 import { groupOf } from '../lib/tasks';
 import { platform } from '../platform';
 import { Overview } from '../screens/Overview';
+import { Repositories } from '../screens/Repositories';
 import { Button, cn, Count, ErrorState, FLOAT, IconButton, Kbd, Money, SkeletonRows, Strip, Tooltip } from '../ui';
 import { CommandPalette } from './CommandPalette';
 import { usePause, type PauseState } from './pause';
 import { DEFAULT_NOTIFY, PREF, readPref, usePref, withNotifyDefaults, type NotifyPrefs } from './prefs';
-import { NAV, navForPath, navigate, NEW_TASK_ID, taskPath } from './router';
+import { COMPARE_PATH, NAV, navForPath, navigate, NEW_TASK_ID, openNewTask, taskBackPath, taskPath, TREE_PATH, useHashSearch, WORKSPACE_PATH } from './router';
 import { useSession } from './session';
 import { useConnection, useHasSnapshot, useRealtime, useServer, useTask, useTasks, useUsageSummary } from './store';
 import { BELOW_TITLE_BAR } from './TitleBar';
@@ -29,6 +30,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
   ...MENU_SHORTCUTS,
   { keys: '/', action: 'search', label: 'Focus search' },
   { keys: 'n', action: 'new-task', label: 'New task' },
+  { keys: 'g w', action: 'workflow', label: 'Open workflow tree' },
   { keys: '?', action: 'shortcuts', label: 'Show keyboard shortcuts' },
   { keys: 'Escape', action: 'escape', label: 'Close the detail pane' },
   { keys: 'j', action: 'list', label: 'Next row' },
@@ -37,23 +39,31 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { keys: 'ArrowUp', action: 'list-arrow', label: 'Previous row' },
   ...NAV.map((n) => ({ keys: `g ${n.key}`, action: `navigate:${n.id}`, label: `Go to ${n.label}` })),
 ];
-/** handled by the focused list itself, listed here for the sheet */
+/** Handled by the focused list or diagram itself, listed here for the sheet. */
 const LIST_KEYS: ReadonlyArray<readonly [string, string]> = [
   ['j', 'Next row (also ↓)'],
   ['k', 'Previous row (also ↑)'],
   ['Enter', 'Open the selected row'],
+  ['← →', 'Collapse or expand a workflow branch'],
   ['x', 'Select the row'],
   ['Shift x', 'Select a range'],
-  ['Esc', 'Close the detail pane'],
 ];
+const FLOW_KEYS: ReadonlyArray<readonly [string, string]> = [
+  ['← ↑ ↓ →', 'Move between cards'],
+  ['Enter', 'Open the focused card'],
+  ['+ −', 'Zoom in or out'],
+  ['0', 'Fit the diagram'],
+];
+const GLOBAL_KEYS = SHORTCUTS.filter((s) => !s.action.startsWith('list')).map((s) => [s.keys === 'Escape' ? 'Esc' : s.keys.replaceAll('+', ' '), s.label] as const);
 
-/** Every screen but the first one is its own chunk, fetched when its route is first opened. */
+/** Only the landing screen and its first-run repository picker are needed at startup. */
 const screen = <K extends string, P>(load: () => Promise<Record<K, ComponentType<P>>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));
+const Workspace = screen(() => import('../screens/Workspace'), 'Workspace');
 const Inbox = screen(() => import('../screens/Inbox'), 'Inbox');
 const Tasks = screen(() => import('../screens/Tasks'), 'Tasks');
 const PullRequests = screen(() => import('../screens/PullRequests'), 'PullRequests');
 const Agents = screen(() => import('../screens/Agents'), 'Agents');
-const Repositories = screen(() => import('../screens/Repositories'), 'Repositories');
+const Compare = screen(() => import('../screens/Compare'), 'Compare');
 const Activity = screen(() => import('../screens/Activity'), 'Activity');
 const Usage = screen(() => import('../screens/Usage'), 'Usage');
 const Rules = screen(() => import('../screens/Rules'), 'Rules');
@@ -81,7 +91,7 @@ const Sidebar = memo(function Sidebar({ path }: { path: string }) {
   const unread = useRealtime((s) => (s.snapshot ? unreadNotices(s.snapshot.recentEvents, seen) : 0));
   const current = navForPath(path);
   return (
-    <nav aria-label="Main" className="lit flex w-(--co-layout-sidebar-width) shrink-0 flex-col gap-0.5 border-r border-line bg-surface p-2 max-[1100px]:w-12">
+    <nav aria-label="Main" className="lit flex w-(--co-layout-sidebar-width) shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-line bg-surface p-2 max-[1100px]:w-12">
       {NAV.map((n) => {
         const active = n === current;
         // one meaning per badge: Inbox counts what was not shown yet, Tasks the attention group, Pull Requests what waits for a human merge review
@@ -92,7 +102,7 @@ const Sidebar = memo(function Sidebar({ path }: { path: string }) {
             href={n.path}
             title={count > 0 ? `${n.label} — ${count} ${countLabel}` : n.label}
             aria-current={active ? 'page' : undefined}
-            className={cn('focus-inset relative flex h-7 items-center gap-2 rounded-md px-2 max-[1100px]:justify-center max-[1100px]:px-0', active ? 'inset-shadow-edge bg-active font-medium text-fg' : 'text-muted hover:bg-raised hover:text-fg')}
+            className={cn('focus-inset relative flex h-7 shrink-0 items-center gap-2 rounded-md px-2 max-[1100px]:justify-center max-[1100px]:px-0', active ? 'inset-shadow-edge bg-active font-medium text-fg' : 'text-muted hover:bg-raised hover:text-fg')}
           >
             <n.icon size={15} aria-hidden className="shrink-0" />
             <span className="flex-1 truncate max-[1100px]:sr-only">{n.label}</span>
@@ -272,10 +282,9 @@ function Background() {
 
 /* ───────────── shortcuts sheet ───────────── */
 
-function ShortcutSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+function ShortcutSheet({ open, onOpenChange, workspace }: { open: boolean; onOpenChange: (open: boolean) => void; workspace: boolean }) {
   // focus starts on the title: on the Close button its tooltip would open and swallow the first Esc
   const title = useRef<HTMLHeadingElement>(null);
-  const rows: Array<readonly [string, string]> = [...SHORTCUTS.filter((s) => !s.action.startsWith('list') && s.action !== 'escape').map((s) => [s.keys.replaceAll('+', ' '), s.label] as const), ...LIST_KEYS];
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
@@ -290,7 +299,7 @@ function ShortcutSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (o
             </Dialog.Close>
           </div>
           <dl className="min-h-0 flex-1 overflow-y-auto px-4 py-2">
-            {rows.map(([keys, label]) => (
+            {[...(workspace ? FLOW_KEYS : LIST_KEYS), ...GLOBAL_KEYS].map(([keys, label]) => (
               <div key={keys + label} className="flex h-8 items-center justify-between gap-3 border-b border-line">
                 <dt className="truncate">{label}</dt>
                 <dd>
@@ -307,17 +316,23 @@ function ShortcutSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (o
 
 /* ───────────── shell ───────────── */
 
-/** The selected task (route `/tasks/:id`) feeds the palette's context actions. */
-function useSelectedTask(): Task | null {
+/** Both the task detail pane and workspace inspector feed the palette's context actions. */
+function useSelectedTask(path: string, search: string): Task | null {
   const [, params] = useRoute('/tasks/:id');
-  return useTask(params?.id ?? null);
+  let id = params?.id ?? null;
+  if (path === WORKSPACE_PATH) {
+    const workspace = new URLSearchParams(search);
+    const task = workspace.get('task');
+    if (task && workspace.get('new') !== '1') id = workspace.get('focus') || task;
+  }
+  return useTask(id);
 }
 
 export function Shell() {
   const [path] = useLocation();
-  const search = useSearch();
+  const search = useHashSearch();
   const pause = usePause();
-  const selectedTask = useSelectedTask();
+  const selectedTask = useSelectedTask(path, search);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
 
@@ -328,16 +343,17 @@ export function Shell() {
     } else if (action === 'palette' || action === 'command-palette') setPaletteOpen(true);
     else if (action === 'shortcuts') setSheetOpen(true);
     else if (action === 'settings') navigate('/settings');
+    else if (action === 'workflow') navigate(TREE_PATH);
     else if (action === 'pause-toggle') pause.toggle();
     else if (action === 'search') {
       const input = document.querySelector<HTMLInputElement>('main input[type="search"]');
       if (input) input.focus();
       else setPaletteOpen(true);
-    } else if (action === 'new-task') navigate(taskPath(NEW_TASK_ID, path.startsWith('/tasks') ? search : ''));
+    } else if (action === 'new-task') openNewTask();
     else if (action === 'escape') {
       // a task being written is not thrown away by a stray Esc in one of its fields: its Close and Cancel buttons do that
       if (!path.startsWith('/tasks/') || inFloatingLayer(e?.target ?? null) || (path === taskPath(NEW_TASK_ID) && isEditable(e?.target))) return false;
-      navigate(`/tasks${search ? `?${search}` : ''}`);
+      navigate(taskBackPath(search));
     } else if (action === 'list' || action === 'list-arrow') {
       // a focused list handles its own keys; this only moves focus into the page's main list
       const list = document.querySelector<HTMLElement>('[data-primary-list]');
@@ -392,10 +408,12 @@ export function Shell() {
             <Suspense fallback={<SkeletonRows rows={8} />}>
               <Switch>
                 <Route path="/" component={Overview} />
+                <Route path={WORKSPACE_PATH} component={Workspace} />
                 <Route path="/inbox" component={Inbox} />
                 <Route path="/tasks/:id?">{(params) => <Tasks taskId={params.id ?? null} />}</Route>
                 <Route path="/pull-requests" component={PullRequests} />
                 <Route path="/agents" component={Agents} />
+                <Route path={COMPARE_PATH} component={Compare} />
                 <Route path="/repositories" component={Repositories} />
                 <Route path="/activity" component={Activity} />
                 <Route path="/usage" component={Usage} />
@@ -411,7 +429,7 @@ export function Shell() {
       </div>
       <Background />
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} pause={pause} selectedTask={selectedTask} onShowShortcuts={() => setSheetOpen(true)} />
-      <ShortcutSheet open={sheetOpen} onOpenChange={setSheetOpen} />
+      <ShortcutSheet open={sheetOpen} onOpenChange={setSheetOpen} workspace={path === WORKSPACE_PATH} />
       {pause.dialog}
     </div>
   );

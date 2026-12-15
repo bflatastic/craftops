@@ -1,5 +1,5 @@
-import { accepted, type CraftOpsClient, type RealtimeState, type RunLog } from '@craftops/api-client';
-import { ROLE_RANK, type AgentAccount, type DeviceRole, type Repo, type Run, type Task, type TaskAction } from '@craftops/contracts';
+import { accepted, makeRunningTaskSelector, type CraftOpsClient, type RealtimeState, type RunLog } from '@craftops/api-client';
+import { ROLE_RANK, type AgentAccount, type DeviceRole, type Repo, type Run, type ServerStatus, type Snapshot, type Task, type TaskAction } from '@craftops/contracts';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { toast, type QueryLike } from '../ui';
 import { useSession } from './session';
@@ -23,7 +23,7 @@ export const useTasks = () => useRealtime((s) => s.snapshot?.tasks ?? (EMPTY as 
 export const useRepos = () => useRealtime((s) => s.snapshot?.repos ?? (EMPTY as Repo[]));
 export const useRuns = () => useRealtime((s) => s.snapshot?.runs ?? EMPTY);
 export const useRecentEvents = () => useRealtime((s) => s.snapshot?.recentEvents ?? EMPTY);
-export const useServer = () => useRealtime((s) => s.snapshot?.server ?? null);
+export const useServer = () => useRealtime((s) => (s.snapshot ? displayServer(s.snapshot) : null));
 export const useUsageSummary = () => useRealtime((s) => s.snapshot?.usage ?? null);
 /** the Claude sign-ins work runs on; empty where it runs on keys */
 export const useAccounts = () => useRealtime((s) => s.snapshot?.accounts ?? (EMPTY as AgentAccount[]));
@@ -43,10 +43,34 @@ function derived<K extends object, V>(compute: (slice: K) => V) {
 const tasksById = derived((tasks: readonly Task[]) => new Map(tasks.map((t) => [t.id, t])));
 const reposById = derived((repos: readonly Repo[]) => new Map(repos.map((r) => [r.id, r])));
 const repoNames = derived((repos: readonly Repo[]) => new Map(repos.map((r) => [r.id, `${r.owner}/${r.name}`])));
-const runningByTask = derived((runs: readonly Run[]) => {
+const activeRuns = derived((runs: readonly Run[]) => {
   const byTask = new Map<string, Run>();
-  for (const r of runs) if (r.status === 'running' && !byTask.has(r.taskId)) byTask.set(r.taskId, r);
-  return byTask;
+  let aiActive = 0;
+  let validationActive = 0;
+  for (const run of runs) {
+    if (run.status !== 'running') continue;
+    if (!byTask.has(run.taskId)) byTask.set(run.taskId, run);
+    if (run.role === 'validate') validationActive++;
+    else aiActive++;
+  }
+  return { byTask, aiActive, validationActive };
+});
+
+// A cancelled worker can hold its slot until it exits. For display, count running jobs as the
+// Agents screen does, even during a pause. Keep the server's scheduling limits and pause state.
+let previousServer: ServerStatus | null = null;
+const displayServer = derived(({ server, runs }: Snapshot) => {
+  const { aiActive, validationActive } = activeRuns(runs);
+  const { slots } = server;
+  const previous = previousServer;
+  // Activity updates can carry a fresh copy of the same server status on every heartbeat.
+  if (previous && previous.slots.aiActive === aiActive && previous.slots.validationActive === validationActive &&
+      previous.slots.aiLimit === slots.aiLimit && previous.slots.validationLimit === slots.validationLimit &&
+      (Object.keys(server) as (keyof ServerStatus)[]).every((key) => key === 'slots' || server[key] === previous[key])) return previous;
+  previousServer = slots.aiActive === aiActive && slots.validationActive === validationActive
+    ? server
+    : { ...server, slots: { ...slots, aiActive, validationActive } };
+  return previousServer;
 });
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
 const NO_REPOS: ReadonlyMap<string, Repo> = new Map();
@@ -57,7 +81,11 @@ export const useRepoNames = (): ReadonlyMap<string, string> => useRealtime((s) =
 /** repo id → repository */
 export const useRepoMap = (): ReadonlyMap<string, Repo> => useRealtime((s) => (s.snapshot ? reposById(s.snapshot.repos) : NO_REPOS));
 /** The run working on a task right now, if any. */
-export const useRunningRun = (taskId: string) => useRealtime((s) => (s.snapshot ? runningByTask(s.snapshot.runs).get(taskId) : undefined));
+export const useRunningRun = (taskId: string | null) => useRealtime((s) => (taskId && s.snapshot ? activeRuns(s.snapshot.runs).byTask.get(taskId) : undefined));
+/** Only handoffs matter to the inspector query, not heartbeats or log activity. */
+export const useRunningRunId = (taskId: string | null) => useRealtime((s) => (taskId && s.snapshot ? activeRuns(s.snapshot.runs).byTask.get(taskId)?.id : undefined));
+const runningTaskIds = makeRunningTaskSelector();
+export const useRunningTasks = (enabled: boolean) => useRealtime((s) => (enabled && s.snapshot ? runningTaskIds(s) : undefined));
 
 /** What the run working on a task has logged so far, followed live while the caller is mounted. */
 export function useRunLog(taskId: string): RunLog | undefined {
@@ -81,25 +109,33 @@ export function useGate(minRole: DeviceRole = 'operator'): string | null {
 }
 
 /** One-shot REST read with loading / error / reload. Refetches when `deps` change and when the connection comes back. */
-export function useQuery<T>(fn: (api: Api) => Promise<T>, deps: readonly unknown[]): QueryLike<T> {
+export function useQuery<T>(fn: (api: Api) => Promise<T>, deps: readonly unknown[], resource?: string | null): QueryLike<T> {
   const { client } = useSession();
   const live = useConnection() === 'live';
-  const [state, setState] = useState<{ data: T | undefined; error: string | null; loading: boolean }>({ data: undefined, error: null, loading: true });
+  type Result = Omit<QueryLike<T>, 'reload'> & { resource?: string | null };
+  const [state, setState] = useState<Result>({ resource, data: undefined, error: null, loading: resource !== null });
   const [nonce, setNonce] = useState(0);
   useEffect(() => {
+    if (resource === null) {
+      // Closing a detail pane releases its diff and history.
+      setState((s) => s.resource === null ? s : { resource, data: undefined, error: null, loading: false });
+      return;
+    }
     let current = true;
-    setState((s) => (s.loading ? s : { ...s, loading: true }));
+    setState((s) => (s.loading || s.resource !== resource ? s : { ...s, loading: true }));
     fn(client.api).then(
-      (data) => current && setState({ data, error: null, loading: false }),
+      (data) => current && setState({ resource, data, error: null, loading: false }),
       // keep the last good data on a failed refresh
-      (err) => current && setState((s) => ({ data: s.data, error: errorMessage(err), loading: false })),
+      (err) => current && setState((s) => ({ resource, data: s.resource === resource ? s.data : undefined, error: errorMessage(err), loading: false })),
     );
     return () => {
       current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, live, nonce, ...deps]);
+  }, [client, live, nonce, resource, ...deps]);
   const reload = useCallback(() => setNonce((n) => n + 1), []);
+  // Keep the last result on refresh, never across resources (e.g. when switching tasks).
+  if (state.resource !== resource) return { data: undefined, error: null, loading: resource !== null, reload };
   return { ...state, reload };
 }
 

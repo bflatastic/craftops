@@ -5,6 +5,7 @@ import { LOCAL_URL, probe, useSession } from '../app/session';
 import { errorMessage } from '../app/store';
 import { platform } from '../platform';
 import { Button, Mono, TextField } from '../ui';
+import { CraftOpsIcon } from '../ui/CraftOpsIcon';
 
 type Mode = 'demo' | 'local' | 'remote';
 type Health = Awaited<ReturnType<ReturnType<typeof probe>['health']>>;
@@ -201,7 +202,7 @@ export const Pairing = memo(function Pairing() {
     <main className="flex h-full justify-center overflow-y-auto px-6 py-[10vh]">
       <div className="flex w-full max-w-md flex-col gap-6">
         <header className="flex flex-col gap-1">
-          <h1 className="text-xl font-semibold">Connect to CraftOps</h1>
+          <h1 className="flex items-center gap-2.5 text-xl font-semibold"><CraftOpsIcon size={28} />Connect to CraftOps</h1>
           <p className="text-muted">This app is a client of a CraftOps server. Pairing gives this device its own token{platform.isTauri ? ', stored in the system keychain' : ''}. Nothing is enabled by pairing.</p>
         </header>
         {!choice ? (

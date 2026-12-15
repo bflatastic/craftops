@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { NEEDS_APPROVAL } from '@craftops/contracts';
 import { makeTask } from '../test/fixtures';
-import { DEFAULT_VIEW, NEEDS_YOU, NOT_STARTED, eventMessage, filterTasks, isLegal, legalActions, legalTargets, parseView, pickableTasks, serializeView, sortTasks, summarizeResults, toggleSelection, upcomingTasks, type RepoLookup } from './tasks';
+import { DEFAULT_VIEW, NEEDS_YOU, NOT_STARTED, RUNNING, eventMessage, filterTasks, isLegal, legalActions, legalTargets, parseView, pickableTasks, serializeView, sortTasks, summarizeResults, toggleSelection, upcomingTasks, type RepoLookup } from './tasks';
+import { relatedTaskPath, taskBackPath } from '../app/router';
 
 const repos = new Map([
   ['r1', 'acme/app'],
@@ -18,6 +19,16 @@ const ids = (list: readonly { id: string }[]) => list.map((t) => t.id).join('');
 const view = (patch: Partial<typeof DEFAULT_VIEW>) => ({ ...DEFAULT_VIEW, ...patch });
 
 describe('task view', () => {
+  it('preserves a filtered tree across nested blocker jumps without changing the saved layout', () => {
+    const current = view({ view: 'tree', q: '#5 + svg', repo: 'r1', status: RUNNING, sort: 'cost' });
+    const search = serializeView(current);
+    expect(parseView(search)).toEqual(current);
+    const first = relatedTaskPath('t2', 't1', search);
+    const second = relatedTaskPath('t3', 't2', first.split('?')[1]!);
+    expect(taskBackPath(second.split('?')[1]!)).toBe(first);
+    expect(taskBackPath(first.split('?')[1]!)).toBe(`/tasks/t1?${search}`);
+    expect(taskBackPath(search)).toBe(`/tasks?${search}`);
+  });
   it('round-trips through the URL and writes only non-defaults', () => {
     expect(serializeView(DEFAULT_VIEW)).toBe('');
     const v = view({ view: 'board', q: 'zoom fix', repo: 'r2', status: 'g:attention', kind: 'issue', priority: '0', blocker: true, done: true, sort: 'cost', dir: 'asc' });
@@ -39,6 +50,12 @@ describe('eventMessage', () => {
 });
 
 describe('filterTasks', () => {
+  it('filters on actual runs, including triage before a task reaches an active state', () => {
+    const discovered = makeTask({ id: 'triage', state: 'discovered' });
+    const active = new Set(['triage']);
+    expect(ids(filterTasks([...tasks, discovered], view({ status: RUNNING }), repos, undefined, active))).toBe('triage');
+    expect(filterTasks(tasks, view({ status: RUNNING }), repos)).toEqual([]);
+  });
   it('searches title, #number and repository, requiring every term', () => {
     expect(ids(filterTasks(tasks, view({ q: 'zoom' }), repos))).toBe('a');
     expect(ids(filterTasks(tasks, view({ q: '#3' }), repos))).toBe('c');

@@ -46,7 +46,9 @@ Without it the app builds and runs, but Settings → Notifications says that pus
 
 Before the first store build, change `ios.bundleIdentifier` and `android.package` from the placeholder
 `dev.craftops.mobile` to identifiers you own. They cannot be changed after the app is on the store.
-Replace the placeholder icons in `apps/mobile/assets` too.
+The Signal artwork in `apps/mobile/assets` comes from the [shared icon generator](desktop-build.md#icons).
+Rebuild the native app for launcher, splash and notification changes. The iOS launcher uses an opaque
+square image. Android uses separate background, foreground and monochrome layers.
 
 ## Apple Developer setup (the account owner does this)
 

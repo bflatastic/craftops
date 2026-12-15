@@ -1,8 +1,9 @@
 import { ApiRequestError } from '@craftops/api-client';
 import type { TaskDetail } from '@craftops/contracts';
-import { useCallback, useEffect, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 
-import { selectLive } from './selectors';
+import { selectLive, selectTask } from './selectors';
 import { errorMessage, getActive, useRealtime } from './session';
 
 /**
@@ -12,7 +13,7 @@ import { errorMessage, getActive, useRealtime } from './session';
 export function useTaskDetail(id: string) {
   const live = useRealtime(selectLive);
   // the same object until this task changes, so other tasks' updates do not re-render the screen
-  const snapshotTask = useRealtime((s) => s.snapshot?.tasks.find((t) => t.id === id) ?? null);
+  const snapshotTask = useRealtime((s) => selectTask(s, id));
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -31,9 +32,10 @@ export function useTaskDetail(id: string) {
     [id],
   );
   const version = snapshotTask?.version;
-  useEffect(() => {
+  // A task, its flow and its chat may all be in the stack. Only the visible one should request the full diff and log.
+  useFocusEffect(useCallback(() => {
     if (live) void load();
-  }, [live, version, load]);
+  }, [live, version, load]));
 
   return { live, task: snapshotTask ?? detail?.task ?? null, detail, loadError, load };
 }

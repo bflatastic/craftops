@@ -4,15 +4,15 @@ import { join } from 'node:path';
 import type { HookCallback, Options, SDKAssistantMessageError, SDKMessage, SDKResultMessage, SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentAdapter, AgentRunRequest, AgentRunResult, FailureClass, ScreenPort, Usage } from '@craftops/contracts';
 import { ScreenAction, ZERO_USAGE } from '@craftops/contracts';
-import { buildEnv, buildSlot, isBuild } from './build-gate';
+import { buildEnv, buildSlot, detachedBuild, isBuild } from './build-gate';
 import { claudeEnv } from './claude-accounts';
 import { runOnAccounts } from './accounts';
 import type { Accounts } from './accounts';
 import { runJobs } from './run-jobs';
 import { SCREEN_PROMPT } from './screen';
-import { agentEnv, classifyFailure, cliLogin, modelOf, runAgent, untilAborted, webPrompt } from './shared';
+import { agentEnv, classifyFailure, cliLogin, modelOf, restrictResearch, runAgent, untilAborted, webPrompt } from './shared';
 import type { AgentAuth } from './shared';
-import { checkToolUse, TASK_LIST_TOOLS } from './tool-policy';
+import { checkToolUse, READING_TOOLS, TASK_LIST_TOOLS } from './tool-policy';
 import type { ToolDecision } from './tool-policy';
 
 /** The part of the Claude Agent SDK's `query` the adapter uses; injectable so tests need no network or credentials. */
@@ -31,7 +31,7 @@ export interface ClaudeAdapterOptions {
 }
 
 // a subagent (Agent) has the tools of the run that started it, checked call by call like its own; it is also how a page is opened (the web-fetch subagent)
-const READ_TOOLS = ['Read', 'Grep', 'Glob', ...TASK_LIST_TOOLS, 'Agent', 'Skill'];
+const READ_TOOLS = [...READING_TOOLS, ...TASK_LIST_TOOLS, 'Agent', 'Skill'];
 const WRITE_TOOLS = [...READ_TOOLS, 'Edit', 'Write', 'NotebookEdit', 'Bash'];
 const WEB_TOOLS = ['WebSearch', 'WebFetch'];
 /** Put before the service's instructions, which follow Claude Code's own and the operator's. */
@@ -136,18 +136,14 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
       slot = null;
       (await held)?.();
     };
-    const giveBack: HookCallback = async (input) => {
-      if ('tool_use_id' in input && building.delete(input.tool_use_id) && building.size === 0) await freeSlot();
-      return {};
-    };
     return runAgent(req, ctx, key, async (run) => {
       // without a key the CLI would fall back to a personal login stored on this machine; that only happens when `cli` asks for it
       if (!cli && !key) return run.fail('auth', 'ANTHROPIC_API_KEY is not set on the server.');
 
-      // A run that works in a checkout is Claude Code itself: its own instructions, the operator's setup (instructions, settings,
-      // hooks, skills) and, while it is the base branch's own, the checkout's. A run without one only answers a question.
-      const code = req.cwd !== null;
+      // Ordinary checkout runs use Claude Code's setup. A comparison reads the checkout as data with no setup.
+      const code = req.cwd !== null && !req.research;
       const tools = code ? [...(req.readOnly ? READ_TOOLS : WRITE_TOOLS), ...(req.web ? WEB_TOOLS : [])] : [];
+      if (req.research && req.cwd !== null) tools.push(...READING_TOOLS, ...(req.web ? ['WebSearch'] : []));
       // skills bring files of their own: read like the files an operator attached, never written
       const readDirs = code ? [...(req.readDirs ?? []), ...['skills', 'plugins'].map((folder) => join(configDir(dir), folder))] : req.readDirs;
       const instructions = [code && SERVICE_PROMPT, req.system, screen && SCREEN_PROMPT, code && webPrompt(req.web)].filter(Boolean).join('\n\n');
@@ -166,6 +162,16 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
           return { allow: false, reason: 'The tool call could not be checked.' };
         }
       };
+      const afterTool: HookCallback = async (input) => {
+        if ('tool_use_id' in input && building.delete(input.tool_use_id) && building.size === 0) await freeSlot();
+        // Only a completed search counts as evidence. An assistant tool_use can still be refused or fail.
+        if (req.research && input.hook_event_name === 'PostToolUse' && input.tool_name === 'WebSearch' && tools.includes('WebSearch')) {
+          const query = (input.tool_input as { query?: unknown } | null)?.query;
+          const summary = typeof query === 'string' ? query.trim() : '';
+          if (summary) run.tool('WebSearch', summary);
+        }
+        return {};
+      };
 
       const options: Options = {
         abortController: run.controller,
@@ -180,6 +186,7 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
         outputFormat: { type: 'json_schema', schema: req.outputSchema },
         // The checkout's setup can run commands by itself (hooks), so it is loaded only when the service found it unchanged.
         settingSources: code ? ['user', ...(req.projectSetup ? (['project'] as const) : [])] : [],
+        ...(req.research && { skills: [], plugins: [], verbatimPrompts: true }),
         // no MCP server from any setup: what one can do cannot be checked call by call
         strictMcpConfig: true,
         tools,
@@ -199,6 +206,9 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
                   if (!decision.allow) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: decision.reason } };
                   const command = (input.tool_input as { command?: unknown } | null)?.command;
                   if (req.builds && input.tool_name === 'Bash' && typeof command === 'string' && isBuild(command, req.builds.commands)) {
+                    if ((input.tool_input as { run_in_background?: boolean }).run_in_background || detachedBuild(command)) {
+                      return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Run builds and tests in the foreground so CraftOps can hold the build slot until completion. Use a focused command with a suitable timeout.' } };
+                    }
                     building.add(input.tool_use_id);
                     // waiting here is before the command starts, so it costs the command none of its own time limit
                     slot ??= buildSlot(req.builds.slots, run.controller.signal, ({ running, waiting }) =>
@@ -213,15 +223,14 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
               timeout: Math.ceil(req.limits.timeoutMs / 1000),
             },
           ],
-          PostToolUse: [{ hooks: [giveBack] }],
-          PostToolUseFailure: [{ hooks: [giveBack] }],
+          PostToolUse: [{ hooks: [afterTool] }],
+          PostToolUseFailure: [{ hooks: [afterTool] }],
         },
         // the allowlist carries no key of its own, so `cli` can never be billed to a key that happens to be in the server's environment
         // No background commands: the run ends with its answer, so the agent could never read what one that ends later printed.
         env: { ...(cli ? claudeEnv(dir) : agentEnv({ ANTHROPIC_API_KEY: key })), ...buildEnv(req.builds), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' },
         ...(process.platform === 'win32' && { spawnClaudeCodeProcess: spawnWithTree(cut.signal, (text) => void (stderr = (stderr + text).slice(-STDERR_KEPT))) }),
-        // sessions are only resumed for workspace runs
-        persistSession: req.cwd !== null,
+        persistSession: code,
       };
 
       const sdk = opts.query && !screen ? null : await import('@anthropic-ai/claude-agent-sdk');
@@ -245,12 +254,12 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
 
       try {
         for await (const message of withStderr(untilAborted(query({ prompt: req.prompt, options }), run.controller.signal), () => stderr)) {
-          if ('session_id' in message && message.session_id) run.state.sessionRef = message.session_id;
+          if (!req.research && 'session_id' in message && message.session_id) run.state.sessionRef = message.session_id;
           if (message.type === 'assistant') {
             apiError = message.error ?? apiError;
             for (const block of message.message.content) {
               if (block.type === 'text') run.log(block.text);
-              else if (block.type === 'tool_use') run.tool(block.name, summarize(block.input));
+              else if (block.type === 'tool_use' && (!req.research || READING_TOOLS.has(block.name))) run.tool(block.name, summarize(block.input));
             }
           } else if (message.type === 'system' && message.subtype === 'api_retry') {
             apiError = message.error;
@@ -308,6 +317,6 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): AgentAdapt
     },
 
     // a session kept under another login, or by another provider: the work goes on without it
-    run: (req, ctx) => runOnAccounts(accounts, /no conversation found/i, req, ctx, (request, dir) => once(request, ctx, dir)),
+    run: (req, ctx) => runOnAccounts(accounts, /no conversation found/i, restrictResearch(req), ctx, (request, dir) => once(request, ctx, dir)),
   };
 }

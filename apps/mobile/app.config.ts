@@ -1,10 +1,11 @@
 import type { ExpoConfig } from 'expo/config';
 import { withAndroidManifest, type ConfigPlugin } from 'expo/config-plugins';
 
-// Splash backgrounds. This file is evaluated by plain Node, which cannot import the TypeScript workspace
-// packages, so the two values are repeated here; src/lib/app-config.test.ts fails if they drift from the tokens.
+// Expo's config loader cannot import the TypeScript workspace packages. app-config.test.ts
+// checks these native colors against the design tokens.
 const SPLASH_LIGHT = '#FFFFFF';
 const SPLASH_DARK = '#0C0D0E';
+const BRAND = '#5E6AD2';
 
 // The desktop app's typeface, linked into the native project as the family "Figtree" (src/lib/theme.ts).
 // One file per weight in the design tokens' `fontWeight`.
@@ -51,17 +52,22 @@ const config: ExpoConfig = {
   },
   android: {
     package: 'dev.craftops.mobile',
-    adaptiveIcon: { foregroundImage: './assets/icon-foreground.png', backgroundColor: SPLASH_DARK },
+    adaptiveIcon: {
+      foregroundImage: './assets/icon-foreground.png',
+      backgroundImage: './assets/icon-background.png',
+      monochromeImage: './assets/icon-monochrome.png',
+      backgroundColor: BRAND,
+    },
   },
   plugins: [
     'expo-router',
     'expo-secure-store',
     'expo-sqlite',
     ['expo-font', { ios: { fonts: FIGTREE.map((face) => face.path) }, android: { fonts: [{ fontFamily: 'Figtree', fontDefinitions: FIGTREE }] } }],
-    'expo-notifications',
+    ['expo-notifications', { icon: './assets/notification.png', color: BRAND }],
     // the camera only reads the pairing QR code: no microphone
     ['expo-camera', { cameraPermission: 'CraftOps uses the camera to scan the pairing QR code shown by your CraftOps server.', microphonePermission: false, recordAudioAndroid: false }],
-    ['expo-splash-screen', { image: './assets/icon-foreground.png', imageWidth: 120, backgroundColor: SPLASH_LIGHT, dark: { backgroundColor: SPLASH_DARK } }],
+    ['expo-splash-screen', { image: './assets/signal.png', imageWidth: 96, backgroundColor: SPLASH_LIGHT, dark: { backgroundColor: SPLASH_DARK } }],
   ],
   experiments: { typedRoutes: true, reactCompiler: true },
   // `eas init` creates the project id. With a dynamic config it cannot write it for you: pass it as

@@ -1,14 +1,15 @@
 import { Dialog } from '@base-ui/react/dialog';
 import { isTerminal, taskRef, type Task } from '@craftops/contracts';
 import { STATE_META } from '@craftops/design-tokens';
-import { Check, ExternalLink, Keyboard, type LucideIcon, Pause, Play, Plus, RotateCcw, SunMoon, X, Zap } from 'lucide-react';
+import { Check, ExternalLink, GitPullRequest, Globe, Keyboard, ListTree, type LucideIcon, Pause, Play, Plus, RotateCcw, SunMoon, X, Zap } from 'lucide-react';
 import { useMemo, useState, type KeyboardEvent } from 'react';
+import { useRoute } from 'wouter';
 import { fuzzyFilter } from '../lib/fuzzy';
 import { ACTION_DONE, ACTION_LABEL, isLegal, searchText, type TaskActionName } from '../lib/tasks';
 import { platform } from '../platform';
 import { cn, ConfirmDialog, FLOAT, Kbd, StateIcon, toast } from '../ui';
 import type { PauseState } from './pause';
-import { NAV, navigate, NEW_TASK_ID, taskPath } from './router';
+import { COMPARE_PATH, NAV, navigate, openNewTask, PR_REVIEW_PATH, taskPath, TREE_PATH, WORKSPACE_PATH, workspacePath } from './router';
 import { useSession } from './session';
 import { errorMessage, sendTaskAction, useGate, useRepoMap, useRepoNames, useTasks } from './store';
 import { nextTheme, setTheme, useTheme } from './theme';
@@ -44,6 +45,7 @@ export function CommandPalette({ open, onOpenChange, pause, selectedTask, onShow
 
 function PaletteBody({ close, pause, selectedTask, onShowShortcuts }: { close: () => void; pause: PauseState; selectedTask: Task | null; onShowShortcuts: () => void }) {
   const { api } = useSession().client;
+  const [inWorkspace] = useRoute(WORKSPACE_PATH);
   const tasks = useTasks();
   const repoNames = useRepoNames();
   const repos = useRepoMap();
@@ -74,7 +76,10 @@ function PaletteBody({ close, pause, selectedTask, onShowShortcuts }: { close: (
       const url = selectedTask.prUrl ?? selectedTask.url;
       list.push({ id: 'task:github', label: `Open ${name} on GitHub`, hint: selectedTask.title, icon: icon(ExternalLink), run: () => platform.openExternal(url) });
     }
-    list.push({ id: 'new-task', label: 'New task', hint: 'A feature, a bug fix or an issue, in your own words', icon: icon(Plus), keys: 'n', blocked: gate, run: () => navigate(taskPath(NEW_TASK_ID)) });
+    list.push({ id: 'new-task', label: 'New task', hint: 'A feature, a bug fix or an issue, in your own words', icon: icon(Plus), keys: 'n', blocked: gate, run: openNewTask });
+    list.push({ id: 'tree', label: 'Open workflow tree', hint: 'Tasks, agents and dependencies by repository', icon: icon(ListTree), keys: 'g w', run: () => navigate(TREE_PATH) });
+    list.push({ id: 'pr-queue', label: 'Review pull requests that need me', hint: 'Check changes, CI and merge readiness', icon: icon(GitPullRequest), run: () => navigate(PR_REVIEW_PATH) });
+    list.push({ id: 'compare', label: 'Compare reference app', hint: 'Research feature gaps and update the roadmap', icon: icon(Globe), run: () => navigate(COMPARE_PATH) });
     list.push({
       id: 'pause-toggle',
       label: pause.paused ? 'Resume automation' : 'Pause automation',
@@ -83,7 +88,7 @@ function PaletteBody({ close, pause, selectedTask, onShowShortcuts }: { close: (
       blocked: pause.gate,
       run: pause.toggle,
     });
-    for (const n of NAV) list.push({ id: `nav:${n.id}`, label: `Go to ${n.label}`, icon: icon(n.icon), keys: `g ${n.key}`, run: () => navigate(n.path) });
+    for (const n of NAV) list.push({ id: `nav:${n.id}`, label: n.id === 'workspace' ? 'Go to Workspace flow diagram' : `Go to ${n.label}`, icon: icon(n.icon), keys: `g ${n.key}`, run: () => navigate(n.path) });
     list.push({ id: 'theme', label: `Switch theme to ${nextTheme(theme)}`, hint: `Currently ${theme}`, icon: icon(SunMoon), run: () => setTheme(nextTheme(theme)) });
     list.push({ id: 'shortcuts', label: 'Show keyboard shortcuts', icon: icon(Keyboard), keys: '?', run: onShowShortcuts });
     return list;
@@ -95,9 +100,15 @@ function PaletteBody({ close, pause, selectedTask, onShowShortcuts }: { close: (
     if (!query.trim()) return matched;
     // open work before finished work, best match first within each (the sort is stable)
     const found = fuzzyFilter(query, tasks, (t) => searchText(t, repoNames), 30).sort((a, b) => Number(isTerminal(a.state)) - Number(isTerminal(b.state)));
-    const hint = (t: Task) => [STATE_META[t.state].label, repoNames.get(t.repoId)].filter(Boolean).join(' · ');
-    return [...matched, ...found.map((t): Command => ({ id: `open:${t.id}`, label: `${taskRef(t)} ${t.title}`, hint: hint(t), icon: <StateIcon state={t.state} />, run: () => navigate(taskPath(t.id)) }))];
-  }, [commands, query, repoNames, tasks]);
+    const hint = (t: Task) => [inWorkspace && 'Focus in workspace', STATE_META[t.state].label, repoNames.get(t.repoId)].filter(Boolean).join(' · ');
+    return [...matched, ...found.map((t): Command => ({
+      id: `open:${t.id}`,
+      label: `${taskRef(t)} ${t.title}`,
+      hint: hint(t),
+      icon: <StateIcon state={t.state} />,
+      run: () => navigate(inWorkspace ? workspacePath({ task: t.id }) : taskPath(t.id)),
+    }))];
+  }, [commands, inWorkspace, query, repoNames, tasks]);
 
   const active = Math.min(cursor, results.length - 1);
 

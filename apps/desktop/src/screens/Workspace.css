@@ -1,0 +1,133 @@
+.workspace-body {
+  display: grid;
+  min-height: 0;
+  flex: 1;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+.workspace-body.has-inspector {
+  grid-template-columns: minmax(0, 1fr) clamp(354px, 30%, 432px);
+}
+.workspace-body > :first-child {
+  container-type: inline-size;
+}
+@container (width < 760px) {
+  .flow-hint { display: none; }
+}
+.flow-canvas {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: clip;
+  user-select: none;
+  touch-action: none;
+  cursor: grab;
+  background-color: var(--co-bg);
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--co-text-faint) 30%, transparent) 0.8px, transparent 1px);
+}
+.flow-canvas.is-dragging,
+.flow-canvas.is-dragging * {
+  cursor: grabbing;
+}
+.flow-node {
+  position: absolute;
+}
+.flow-card {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  text-align: left;
+  background-color: var(--co-surface);
+  background-image: linear-gradient(180deg, var(--co-sheen), transparent);
+  border: 1px solid var(--co-border-strong);
+  border-radius: var(--co-radius-lg);
+  box-shadow: inset 0 1px 0 var(--co-edge);
+  transition: background-color var(--co-motion-fast), border-color var(--co-motion-fast), box-shadow var(--co-motion-fast);
+}
+.flow-card > button {
+  border-radius: inherit;
+}
+.flow-card:hover {
+  background-color: var(--co-surface-raised);
+  border-color: var(--co-text-faint);
+}
+.flow-icon {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  border-radius: var(--co-radius-md);
+  width: 32px;
+  height: 32px;
+}
+.flow-scheduler {
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-color: color-mix(in srgb, var(--co-accent) 60%, var(--co-border));
+  background-image: linear-gradient(110deg, var(--co-glow), transparent);
+}
+.flow-repo { align-items: center; }
+.flow-run {
+  padding: 10px 12px;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.flow-active {
+  border-color: color-mix(in srgb, var(--co-accent) 54%, var(--co-border));
+}
+.flow-central {
+  background-color: var(--co-surface-raised);
+  border-color: var(--co-accent);
+}
+.flow-node:is(.is-selected, :focus-within) { z-index: 1; }
+.flow-node.is-selected .flow-card {
+  border-color: var(--co-accent-text);
+  box-shadow: 0 0 0 3px var(--co-accent-subtle);
+  background-image: linear-gradient(140deg, var(--co-glow), transparent);
+}
+.flow-node.is-moving { z-index: 2; }
+.flow-node.is-moving .flow-card {
+  box-shadow: 0 8px 30px -12px var(--co-overlay);
+}
+.flow-wire {
+  color: var(--co-border-strong);
+  fill: currentColor;
+}
+.flow-wire path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+}
+.flow-wire.active { color: color-mix(in srgb, var(--co-accent) 65%, var(--co-border-strong)); }
+.flow-wire.dependency { color: var(--co-info); }
+.flow-wire.dependency path { stroke-dasharray: 5 5; }
+.flow-wire.handoff { color: var(--co-text-faint); }
+.flow-wire.selected { color: var(--co-accent-text); }
+.flow-wire.blocker { color: var(--co-warning); }
+.flow-wire path.flow-traffic {
+  stroke: var(--co-accent-text);
+  stroke-dasharray: 5 24;
+  animation: flow-advance 2s linear infinite;
+}
+@keyframes flow-advance {
+  to { stroke-dashoffset: -58; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flow-traffic { display: none; }
+}
+.flow-minimap {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  width: 124px;
+  height: 66px;
+  padding: 6px;
+  background-color: var(--co-surface);
+  border: 1px solid var(--co-border-strong);
+  border-radius: var(--co-radius-md);
+  cursor: crosshair;
+  opacity: 0.88;
+}
+.flow-minimap:hover { opacity: 1; }

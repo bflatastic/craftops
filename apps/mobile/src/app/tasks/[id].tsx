@@ -1,4 +1,4 @@
-import { KIND_SOURCE, PRIORITY_LABELS, awaitsApproval, canFollowUp, canRetry, canRunNow, canTakeOver, taskRef, type Check, type Finding, type Task, type TaskAction, type TaskDetail } from '@craftops/contracts';
+import { KIND_SOURCE, PRIORITY_LABELS, awaitsApproval, canFollowUp, canRetry, canRunNow, canSendFixes, canTakeOver, roadmapDraft, taskRef, type Check, type Finding, type Task, type TaskAction, type TaskDetail } from '@craftops/contracts';
 import { STATE_META, space, type Tone } from '@craftops/design-tokens';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
@@ -7,12 +7,13 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { EventRow } from '@/components/EventRow';
 import { Icon, type IconName } from '@/components/Icon';
+import { SendFixes } from '@/components/SendFixes';
 import { StatusStrip } from '@/components/StatusStrip';
-import { Button, Chips, Field, ListPlaceholder, Note, Row, SectionHeader, StatusBadge, T, useRefresh } from '@/components/ui';
+import { Button, Chips, Field, ListPlaceholder, NavRow, Note, Row, SectionHeader, StatusBadge, T, useRefresh } from '@/components/ui';
 import { ACTION_LABELS, ACTION_PENDING, controlBlock, legalActions, type ActionId } from '@/lib/actions';
 import { formatSyncTime, formatUsd, shortSha } from '@/lib/format';
 import { confirmTaskAction, openExternal, performTaskAction } from '@/lib/perform';
-import { repoLabel, selectRepos, waitsForStart } from '@/lib/selectors';
+import { currentDetail, displayState, pullRequestOf, relatedTasks, repoLabel, selectRepos, selectTask, waitsForStart } from '@/lib/selectors';
 import { getActive, resync, useRealtime } from '@/lib/session';
 import { useTaskDetail } from '@/lib/task-detail';
 import { toneColor, useColors } from '@/lib/theme';
@@ -25,6 +26,31 @@ const PRIORITY_OPTIONS = PRIORITY_LABELS.map((label, id) => ({ id, label }));
 const dateTime = (iso: string) => formatSyncTime(Date.parse(iso), Date.now());
 /** said before GitHub's number; a feature or a roadmap reading is named in full by `taskRef` */
 const KIND_PREFIX: Partial<Record<Task['kind'], string>> = { issue: 'Issue ', pr_review: 'PR ' };
+
+/** Push another task onto the native stack so Back restores the original task and scroll position. */
+function RelatedTask({ id, index }: { id: string; index: number }) {
+  const task = useRealtime((s) => selectTask(s, id));
+  return (
+    <NavRow
+      label={task ? `${taskRef(task)} ${task.title}` : `Open related task ${index + 1}`}
+      description={task ? STATE_META[displayState(task)].label : 'Load this task from the server.'}
+      onPress={() => router.push({ pathname: '/tasks/[id]', params: { id } })}
+    />
+  );
+}
+
+function DraftRoadmap({ id }: { id: string }) {
+  // New task pre-fills the editable draft from this same snapshot.
+  const task = useRealtime((s) => selectTask(s, id));
+  if (!task || !roadmapDraft(task)) return null;
+  return (
+    <NavRow
+      label="Draft roadmap update"
+      description="Review the instructions before starting a documentation task."
+      onPress={() => router.push({ pathname: '/new-task', params: { repo: task.repoId, report: task.id } })}
+    />
+  );
+}
 
 interface Mark {
   label: string;
@@ -181,7 +207,7 @@ function Evidence({ task, detail }: { task: Task; detail: TaskDetail }) {
 export default function TaskScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const c = useColors();
-  const { live, task, detail, loadError, load } = useTaskDetail(id);
+  const { live, task, detail: fetched, loadError, load } = useTaskDetail(id);
   const repos = useRealtime(selectRepos);
   const [planOpen, setPlanOpen] = useState(false);
   const [pending, setPending] = useState<ActionId | null>(null);
@@ -198,8 +224,24 @@ export default function TaskScreen() {
     );
   }
 
-  const meta = STATE_META[task.state];
+  // During a refresh, checks and actions must refer to the same revision as the task header.
+  const detail = currentDetail(task, fetched);
+  const state = displayState(task);
+  const meta = STATE_META[state];
   const repo = repos.find((r) => r.id === task.repoId);
+  const slug = repo && repoLabel(repo);
+  const roadmap = task.kind === 'roadmap';
+  const comparison = roadmap && !!task.brief;
+  const report = roadmap && task.state === 'closed';
+  const pull = pullRequestOf(task, slug);
+  const githubLabel = pull?.url ? `Open pull request #${pull.number} on GitHub` : `Open the ${KIND_SOURCE[task.kind].toLowerCase()} on GitHub`;
+  const related = relatedTasks(task, detail);
+  const links = related ? (
+    <>
+      <SectionHeader title={related.title} detail={String(related.ids.length)} />
+      {related.ids.map((relatedId, index) => <RelatedTask key={relatedId} id={relatedId} index={index} />)}
+    </>
+  ) : null;
   const { role } = getActive().session.device;
   const actions = legalActions(task.state, role, waitsForStart(task, repo), canRetry(task), awaitsApproval(task), canRunNow(task, repo), canTakeOver(task), canFollowUp(task, detail?.findings ?? []));
   const block = controlBlock(role, live);
@@ -227,28 +269,34 @@ export default function TaskScreen() {
             {task.title}
           </T>
           <View style={styles.meta}>
-            <StatusBadge state={task.state} />
+            <StatusBadge state={state} />
             <T variant="secondary" color="textMuted">
               {KIND_PREFIX[task.kind]}
               {taskRef(task)}
             </T>
             <T variant="secondary" color="textMuted" style={styles.shrink}>
-              {repo ? repoLabel(repo) : 'Unknown repository'}
+              {slug ?? 'Unknown repository'}
             </T>
           </View>
-          <T variant="secondary" color="textMuted">
-            {meta.description}
-          </T>
+          {report ? null : (
+            <T variant="secondary" color="textMuted">
+              {meta.description}
+            </T>
+          )}
           {task.stateReason ? (
             <Note quiet tone={meta.tone === 'danger' || meta.tone === 'warning' ? meta.tone : 'neutral'} icon={meta.tone === 'danger' || meta.tone === 'warning' ? 'warning' : 'info'}>
               {task.stateReason}
             </Note>
           ) : null}
+          {canSendFixes(task) ? <SendFixes source={task} messages={detail?.messages ?? []} disabled={block !== null || pending !== null} /> : null}
         </View>
 
-        <Row onPress={() => openExternal(task.prUrl ?? task.url)} accessibilityLabel={task.prUrl ? `Open pull request ${task.prNumber ?? ''} on GitHub` : `Open the ${KIND_SOURCE[task.kind].toLowerCase()} on GitHub`}>
+        <NavRow label="Show in workspace" description="Trace agent runs and related tasks." onPress={() => router.push({ pathname: '/workspace', params: { task: id } })} />
+        {!roadmap && links}
+
+        <Row onPress={() => openExternal(pull?.url ?? task.url)} accessibilityLabel={githubLabel}>
           <T color="accent" style={styles.fill}>
-            {task.prUrl ? `Open pull request #${task.prNumber ?? task.number} on GitHub` : `Open the ${KIND_SOURCE[task.kind].toLowerCase()} on GitHub`}
+            {githubLabel}
           </T>
           <Icon name="external" color={c.accentText} size={16} />
         </Row>
@@ -264,12 +312,16 @@ export default function TaskScreen() {
           <Icon name="chevron-right" color={c.textFaint} size={16} />
         </Row>
 
-        <SectionHeader title="Priority" detail={pending === 'reprioritize' ? ACTION_PENDING.reprioritize : undefined} />
-        <Chips label="Priority" options={PRIORITY_OPTIONS} value={task.priority} disabled={block !== null || pending !== null || !actions.includes('reprioritize')} onChange={(priority) => priority !== task.priority && void run({ action: 'reprioritize', priority })} />
+        {!report ? (
+          <>
+            <SectionHeader title="Priority" detail={pending === 'reprioritize' ? ACTION_PENDING.reprioritize : undefined} />
+            <Chips label="Priority" options={PRIORITY_OPTIONS} value={task.priority} disabled={block !== null || pending !== null || !actions.includes('reprioritize')} onChange={(priority) => priority !== task.priority && void run({ action: 'reprioritize', priority })} />
+          </>
+        ) : null}
 
         {task.brief ? (
           <>
-            <SectionHeader title="What to build" />
+            <SectionHeader title={comparison ? 'Reference app' : 'What to build'} />
             <View style={styles.block}>
               <T variant="secondary" selectable>
                 {task.brief}
@@ -280,7 +332,7 @@ export default function TaskScreen() {
 
         {task.plan ? (
           <>
-            <SectionHeader title="Plan" />
+            <SectionHeader title={comparison ? 'Comparison report' : 'Plan'} />
             <View style={styles.block}>
               <T variant="secondary" numberOfLines={planOpen ? undefined : PLAN_LINES_COLLAPSED} selectable>
                 {task.plan}
@@ -288,18 +340,23 @@ export default function TaskScreen() {
             </View>
             <Row onPress={() => setPlanOpen((open) => !open)} accessibilityState={{ expanded: planOpen }}>
               <T variant="secondary" color="accent">
-                {planOpen ? 'Show less' : 'Show the full plan'}
+                {planOpen ? 'Show less' : comparison ? 'Show the full report' : 'Show the full plan'}
               </T>
             </Row>
+            {comparison && repo?.enabled ? <DraftRoadmap id={task.id} /> : null}
           </>
         ) : null}
 
-        <SectionHeader title="Pull request" />
-        <Field label="Pull request" value={task.prNumber === null ? 'Not opened yet' : `#${task.prNumber}`} />
-        {task.closesIssue === null ? null : <Field label="Closes issue" value={`#${task.closesIssue}`} />}
-        {task.branch ? <Field label="Branch" value={task.branch} mono /> : null}
-        {task.headSha ? <Field label="Head commit" value={shortSha(task.headSha)} mono /> : null}
-        <Field label="Revisions" value={String(task.revision)} />
+        {roadmap ? links : (
+          <>
+            <SectionHeader title="Pull request" />
+            <Field label="Pull request" value={pull ? `#${pull.number}` : 'Not opened yet'} />
+            {task.closesIssue === null ? null : <Field label="Closes issue" value={`#${task.closesIssue}`} />}
+            {task.branch ? <Field label="Branch" value={task.branch} mono /> : null}
+            {task.headSha ? <Field label="Head commit" value={shortSha(task.headSha)} mono /> : null}
+            <Field label="Revisions" value={String(task.revision)} />
+          </>
+        )}
 
         {detail ? (
           <Evidence task={task} detail={detail} />

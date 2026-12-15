@@ -127,4 +127,7 @@ export const MIGRATIONS: readonly string[] = [
   `,
   // The courses an agent's question offers the operator to choose from, as JSON.
   "ALTER TABLE messages ADD COLUMN choices TEXT NOT NULL DEFAULT '[]';",
+  // Opt-in reference research and its current scan. Existing repositories remain opted out.
+  `ALTER TABLE repos ADD COLUMN parity TEXT;
+   ALTER TABLE repos ADD COLUMN parity_status TEXT;`,
 ];

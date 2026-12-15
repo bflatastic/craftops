@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_PARITY_AREAS } from './coverage';
 
 /** Durable task lifecycle. The orchestrator is the only writer; every change goes through `canTransition`. */
 export const TASK_STATES = [
@@ -62,15 +63,16 @@ const EDGES: Record<TaskState, readonly TaskState[]> = {
   queued: ['planning', 'validating', 'waiting_dependency', 'waiting_scope_lock', 'rate_limited'],
   planning: ['implementing', 'queued', 'rate_limited'],
   implementing: ['validating', 'waiting_scope_lock', 'queued', 'rate_limited'],
-  validating: ['reviewing', 'revising', 'queued'],
+  validating: ['reviewing', 'revising', 'queued', 'changes_requested'],
   // pr_review tasks end a review at ready_for_merge (approved) or changes_requested (waiting for the author)
   reviewing: ['revising', 'draft_pr', 'ready_for_merge', 'changes_requested', 'queued', 'rate_limited'],
-  revising: ['validating', 'queued', 'rate_limited'],
+  revising: ['validating', 'waiting_scope_lock', 'queued', 'rate_limited'],
   draft_pr: ['waiting_ci', 'ready_for_merge'],
   waiting_ci: ['ready_for_merge', 'revising', 'queued'],
   // queued again when the head SHA moves and the stored review no longer matches; back to waiting_ci when a check of the same commit is re-run
-  ready_for_merge: ['completed', 'queued', 'waiting_ci'],
-  changes_requested: ['queued'],
+  ready_for_merge: ['completed', 'queued', 'waiting_ci', 'changes_requested'],
+  // A confirmed transfer can revise the exact commit that was just reviewed.
+  changes_requested: ['queued', 'revising'],
   waiting_dependency: ['queued'],
   waiting_scope_lock: ['queued'],
   rate_limited: ['queued'],
@@ -146,7 +148,7 @@ export const Task = z.object({
   /** GitHub issue or PR number this task tracks; a feature or roadmap task counts for itself within its repository */
   number: z.number().int(),
   title: z.string(),
-  /** what a feature or fix task is to do, as the roadmap documents or the person who wrote it say it; null for everything else */
+  /** Feature or fix instructions, or the public reference product and optional focus on a comparison roadmap. */
   brief: z.string().nullable(),
   /** the open issue a feature answers, when there is one: its pull request closes that issue; null for everything else */
   closesIssue: z.number().int().nullable(),
@@ -199,6 +201,24 @@ export const Task = z.object({
 export type Task = z.infer<typeof Task>;
 /** Since when the work exists: opened on GitHub, or made here. */
 export const openedAtOf = (task: Pick<Task, 'openedAt' | 'createdAt'>): string => task.openedAt ?? task.createdAt;
+
+// Reconciliation records a merge observed before ready_for_merge as closed. Existing rows keep this reason.
+const MERGED_EARLY = 'was merged before CraftOps had marked it ready';
+export const mergedEarlyReason = (prNumber: number) => `Pull request #${prNumber} ${MERGED_EARLY}`;
+export const mergedEarly = (task: Pick<Task, 'state' | 'stateReason'>): boolean =>
+  task.state === 'closed' && (task.stateReason?.endsWith(MERGED_EARLY) ?? false);
+export const isMergedPullRequest = (task: Pick<Task, 'kind' | 'prNumber' | 'state' | 'stateReason'>): boolean =>
+  (task.kind === 'pr_review' || task.prNumber !== null) && (task.state === 'completed' || mergedEarly(task));
+
+/** Count the merged PR rows in full history or any filtered view of it. */
+export function mergedCountsByRepo(tasks: readonly Task[], repos: readonly { id: string; enabled: boolean }[] = []): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const repo of repos) if (repo.enabled) counts.set(repo.id, 0);
+  for (const task of tasks) {
+    if (isMergedPullRequest(task)) counts.set(task.repoId, (counts.get(task.repoId) ?? 0) + 1);
+  }
+  return counts;
+}
 
 export const AgentRole = z.enum(['triage', 'implement', 'review', 'validate', 'plan']);
 export type AgentRole = z.infer<typeof AgentRole>;
@@ -326,6 +346,42 @@ export const noticesIn = (events: ActivityEvent[]) => events.filter((event) => e
 export const noticeIsNew = (event: Pick<ActivityEvent, 'ts'>, seen: number) => Date.parse(event.ts) > seen;
 export const unreadNotices = (events: ActivityEvent[], seen: number) => noticesIn(events).reduce((n, event) => n + (noticeIsNew(event, seen) ? 1 : 0), 0);
 
+const searchTerm = z.string().trim().regex(/^[^\p{Cc}\p{Cf}]*$/u, 'Use a single line of public search terms.');
+export const ReferenceApp = z.strictObject({
+  product: searchTerm.min(2, 'Enter a public product name.').max(100),
+  focus: searchTerm.max(180).optional(),
+});
+export type ReferenceApp = z.infer<typeof ReferenceApp>;
+
+export const ParitySettings = ReferenceApp.extend({
+  target: z.number().int().min(10).max(500),
+  autoStart: z.boolean(),
+});
+export type ParitySettings = z.infer<typeof ParitySettings>;
+export const ParityStatus = z.object({
+  round: z.number().int().nonnegative(),
+  taskId: z.string(),
+  nextAt: z.string().nullable(),
+  quietRounds: z.number().int().nonnegative(),
+  areas: z.array(z.string().max(75)).max(MAX_PARITY_AREAS).optional(),
+});
+export type ParityStatus = z.infer<typeof ParityStatus>;
+
+/** Proposed and in-progress gaps for this product. Keep the final reference line
+ * authoritative, even if the agent's description also includes a reference. */
+export function parityBacklog(tasks: readonly Task[], repoId: string, product: string, focus?: string): Task[] {
+  const needle = product.trim().toLowerCase();
+  const scope = focus?.trim().toLowerCase();
+  return tasks.filter((t) => {
+    if (t.repoId !== repoId || t.kind !== 'feature' || !t.brief || isTerminal(t.state) || isParked(t.state) || t.state === 'paused') return false;
+    const marker = '\n\nReference: ';
+    const start = t.brief.lastIndexOf(marker);
+    if (start < 0) return false;
+    const line = t.brief.slice(start + marker.length).split('\n', 1)[0]!.trim().toLowerCase();
+    return scope ? line === needle + ' · ' + scope : line === needle || line.startsWith(needle + ' · ');
+  });
+}
+
 export const Repo = z.object({
   id: z.string(),
   owner: z.string(),
@@ -337,6 +393,8 @@ export const Repo = z.object({
   mode: z.enum(['read_only', 'draft_pr']),
   /** false ("you pick"): a task starts only when someone starts it. true ("automatic"): every eligible issue and pull request is taken on. */
   autoStart: z.boolean(),
+  parity: ParitySettings.nullable().optional(),
+  parityStatus: ParityStatus.nullable().optional(),
   priority: Priority,
   /** YAML policy override, merged over the global policy */
   policyOverride: z.string().nullable(),
@@ -406,6 +464,36 @@ export const canRetry = (task: Pick<Task, 'state'> & Partial<Pick<Task, 'kind' |
  */
 export const canTakeOver = (task: Pick<Task, 'state'> & Partial<Pick<Task, 'kind' | 'contributorOwned'>>): boolean =>
   task.state === 'changes_requested' && task.kind === 'pr_review' && task.contributorOwned === true;
+
+export const FIXES_SENT = 'Fixes sent to PR #';
+/** Only unpublished work that has stopped can supply a stable reference for another branch. */
+export const canSendFixes = (task: Task): boolean =>
+  ownWork(task) && task.prNumber === null && !!task.branch && !!task.baseSha && !!task.headSha &&
+  (task.state === 'blocked' || task.state === 'failed' || task.state === 'set_aside' || (task.state === 'paused' && !task.stateReason?.startsWith(FIXES_SENT)));
+
+export function fixTargets(source: Task, tasks: readonly Task[]): Task[] {
+  if (!canSendFixes(source)) return [];
+  return tasks.filter((t) => t.repoId === source.repoId && t.id !== source.id && t.kind === 'pr_review' &&
+    t.state === 'changes_requested' && !!t.branch && !!t.headSha && t.validatedSha === t.headSha && t.reviewedSha === t.headSha && t.reviewVerdict === 'request_changes');
+}
+
+/** A mention can suggest a destination in the picker. Only a confirmed selection sends work. */
+export function suggestedFixTarget(targets: readonly Task[], messages: readonly { text: string }[]): Task | undefined {
+  if (targets.length < 2) return targets[0];
+  const byNumber = new Map(targets.map((t) => [t.number, t]));
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const mentioned = new Set<Task>();
+    for (const match of messages[i]!.text.matchAll(/(?:#|\b(?:pr|pull request)\s+|\/pull\/)(\d+)\b/gi)) {
+      const task = byNumber.get(Number(match[1]));
+      if (task) mentioned.add(task);
+    }
+    if (mentioned.size) return mentioned.size === 1 ? [...mentioned][0] : undefined;
+  }
+  return undefined;
+}
+
+export const SEND_FIXES_NOTE =
+  'CraftOps pauses the original task and keeps its files. An agent compares its changes, including tracked edits, with the PR and adapts the missing fixes and tests. The normal validation, review and merge rules apply. If the branch cannot be updated, CraftOps stops without opening a second PR.';
 
 /**
  * Whether what a review left open can be done in a task of its own: the pull request is merged, and findings that were
@@ -563,4 +651,23 @@ const TOOL_WORDS: Record<string, string> = {
 export function toolLabel(name: string): string {
   const word = name.split(/__|\./).at(-1)!.replace(/[_-]+/g, ' ');
   return TOOL_WORDS[name] ?? word.charAt(0).toUpperCase() + word.slice(1);
+}
+
+/** Compact run cards show the work, leaving full tool invocation details in the log. */
+export function runActivity(run: Pick<Run, 'lastActivity' | 'failureDetail' | 'failureClass' | 'status'>): string | null {
+  if (run.failureDetail) return run.failureDetail;
+  if (run.failureClass) return run.failureClass.replaceAll('_', ' ');
+  const activity = run.lastActivity?.trim();
+  if (!activity) return null;
+  const live = run.status === 'running';
+  if (activity.startsWith('StructuredOutput:')) {
+    return activity.slice('StructuredOutput:'.length).trim() || (live ? 'Preparing report' : 'Agent report');
+  }
+  if (/^(shell|Bash):/i.test(activity)) {
+    const command = activity.slice(activity.indexOf(':') + 1).trim()
+      .replace(/^["']?(?:.*[\\/])?(?:pwsh|powershell|cmd)(?:\.exe)?["']?\s+.*?[-/](?:command|c)\s+/i, '');
+    if (!command || /^["']?[A-Z]:\\/i.test(command)) return live ? 'Running a command' : 'Shell command';
+    return command;
+  }
+  return activity;
 }

@@ -1,9 +1,10 @@
 import type { ActivityEvent } from '@craftops/contracts';
 import { space } from '@craftops/design-tokens';
 import { useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { EventRow, LEVELS } from '@/components/EventRow';
+import { FilteredList } from '@/components/FilteredList';
 import { StatusStrip } from '@/components/StatusStrip';
 import { Button, Chips, ListPlaceholder, Note, T, useRefresh, type ChipOption } from '@/components/ui';
 import { mergeEvents, selectEvents, selectLive, selectPhase, type LevelFilter } from '@/lib/selectors';
@@ -55,6 +56,7 @@ export default function ActivityScreen() {
     if (live && !history.loading && !history.ended && !history.error) void load(level, oldestSeq, false);
   };
   const changeLevel = (next: LevelFilter) => {
+    if (next === level) return;
     setLevel(next);
     setHistory(NO_HISTORY);
     // the live feed only holds the latest events of every level; fetch this level's own latest page right away
@@ -65,12 +67,11 @@ export default function ActivityScreen() {
   const { refreshControl, refreshing } = useRefresh(async () => (await resync()) && load(level, undefined, true));
 
   return (
-    <FlatList
+    <FilteredList
+      filters={{ group: level }}
       data={events}
       keyExtractor={keyOf}
       renderItem={renderItem}
-      contentInsetAdjustmentBehavior="automatic"
-      stickyHeaderIndices={[0]}
       contentContainerStyle={styles.content}
       onEndReached={loadOlder}
       onEndReachedThreshold={0.5}

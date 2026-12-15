@@ -1,5 +1,5 @@
 import { accepted } from '@craftops/api-client';
-import { CHAT_LIMITS, NEW_TASK_HELP, NEW_TASK_LABELS, NEW_TASK_TYPES, isTerminal, type NewTaskType } from '@craftops/contracts';
+import { CHAT_LIMITS, NEW_TASK_HELP, NEW_TASK_LABELS, NEW_TASK_TYPES, isTerminal, roadmapDraft, type NewTaskType } from '@craftops/contracts';
 import { space } from '@craftops/design-tokens';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
@@ -33,7 +33,7 @@ function Choice({ label, value, onPress }: { label: string; value: string; onPre
  */
 export default function NewTaskScreen() {
   // the repository the task list was filtered to
-  const params = useLocalSearchParams<{ repo?: string }>();
+  const params = useLocalSearchParams<{ repo?: string; report?: string }>();
   const files = useFiles();
   const enabled = useRealtime(selectRepos).filter((r) => r.enabled);
   const tasks = useRealtime(selectTasks);
@@ -41,9 +41,10 @@ export default function NewTaskScreen() {
 
   const [type, setType] = useState<NewTaskType>('feature');
   const [picked, setPicked] = useState(params.repo ?? '');
-  const [title, setTitle] = useState('');
+  const [draft] = useState(() => params.report && enabled.some((r) => r.id === params.repo) ? roadmapDraft(tasks.find((t) => t.id === params.report && t.repoId === params.repo)) : null);
+  const [title, setTitle] = useState(draft?.title ?? '');
   const [issue, setIssue] = useState('');
-  const [text, setText] = useState('');
+  const [text, setText] = useState(draft?.text ?? '');
   const [picking, setPicking] = useState<'repo' | 'issue' | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);

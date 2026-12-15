@@ -105,12 +105,22 @@ export function createAccounts({ provider, site, cli: providerCli, stopsAll }: A
 
   async function check(e: Entry): Promise<void> {
     if (e.signIn) return;
+    const previousUntil = e.outUntil;
     const found = await cli.check(e.dir).catch(() => null);
     // not answered, or signed in again or removed meanwhile: what is known stays
     if (!found || e.signIn || entries.get(e.id) !== e) return;
     // a used-up plan rests until it resets: the next account takes over without a run being refused to find that out
-    if (found.email) Object.assign(e, { email: found.email, plan: found.plan, limits: found.limits ?? e.limits, state: 'ready', detail: null, outUntil: Math.max(e.outUntil, usedUpUntil(found.limits ?? [])) });
-    else Object.assign(e, { plan: null, limits: [], state: 'signed_out', detail: e.detail ?? (e === own ? `${product} is not signed in on this computer.` : 'This account is signed out.') });
+    if (found.email) {
+      // A subscription can reset early. Only a fresh reading of every exhausted window
+      // can release it. A missing reading or a newer refusal must keep its own deadline.
+      const exhausted = e.limits.filter((limit) => stopsAll(limit) && limit.percent >= 100);
+      const reset = e.email === found.email && previousUntil === e.outUntil && exhausted.length > 0 &&
+        exhausted.every((old) => found.limits?.some((limit) => limit.label === old.label && limit.percent < 100));
+      const missing = exhausted.filter((old) => Date.parse(old.resetsAt ?? '') > now() && !found.limits?.some((limit) => limit.label === old.label));
+      const limits = found.limits ? [...found.limits, ...missing] : e.limits;
+      const outUntil = Math.max(reset ? 0 : e.outUntil, usedUpUntil(limits));
+      Object.assign(e, { email: found.email, plan: found.plan, limits, state: 'ready', detail: null, outUntil });
+    } else Object.assign(e, { plan: null, limits: [], state: 'signed_out', detail: e.detail ?? (e === own ? `${product} is not signed in on this computer.` : 'This account is signed out.') });
   }
 
   async function finish(e: Entry, session: SignIn, problem: string | null): Promise<void> {

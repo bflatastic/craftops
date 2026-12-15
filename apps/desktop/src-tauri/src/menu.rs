@@ -8,7 +8,7 @@ use tauri::{
     App, AppHandle, Emitter, Manager, State, Wry,
 };
 
-/// `navigate:<slug>` payloads, in sidebar order; Cmd+1..9 on macOS, then Cmd+0.
+/// Pages with established macOS shortcuts, Cmd+1..9 then Cmd+0.
 const PAGES: [(&str, &str); 10] = [
     ("overview", "Overview"),
     ("inbox", "Inbox"),
@@ -101,6 +101,10 @@ fn app_menu(app: &AppHandle, pause: &MenuItem<Wry>) -> tauri::Result<Menu<Wry>> 
     for (index, (slug, label)) in PAGES.iter().enumerate() {
         let accelerator = format!("CmdOrCtrl+{}", (index + 1) % 10);
         view = view.item(&item(&format!("navigate:{slug}"), label, &accelerator)?);
+        // Workspace follows Overview in the sidebar without shifting any numbered shortcut.
+        if *slug == "overview" {
+            view = view.text("navigate:workspace", "Workspace");
+        }
     }
     MenuBuilder::new(app)
         .item(

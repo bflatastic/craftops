@@ -2,6 +2,7 @@ import {
   API_PREFIX,
   ROUTES,
   ServerMessage,
+  isMergedPullRequest,
   type AccountSignIn,
   type ActionResult,
   type AgentAccount,
@@ -22,10 +23,14 @@ import {
   type PolicyVersion,
   type Repo,
   type RepoPatch,
+  type ReferenceApp,
+  type Run,
+  type SendFixes,
   type SendMessage,
   type ServerStatus,
   type SetupHealth,
   type Snapshot,
+  type Task,
   type TaskAction,
   type TaskDetail,
   type UsageReport,
@@ -69,6 +74,8 @@ export type ConnectionStatus = 'idle' | 'connecting' | 'live' | 'offline' | 'una
 
 export interface RealtimeState {
   status: ConnectionStatus;
+  /** Invalidates merge history on resync or a relevant task batch, independently of agent heartbeats. */
+  mergeHistoryRevision?: number;
   /** authoritative state plus applied changes; null until the first sync (or the cached copy when offline) */
   snapshot: Snapshot | null;
   /** epoch ms of the last successful sync with the server */
@@ -79,8 +86,28 @@ export interface RealtimeState {
   error: string | null;
 }
 
-const RUNS_KEPT = 200;
+const FINISHED_RUNS_KEPT = 200;
 const EVENTS_KEPT = 200;
+const MAX_BUFFERED_BATCHES = 500;
+type ChangeBatch = Extract<ServerMessage, { type: 'change' }>;
+
+/** Snapshots share the same set across agent heartbeats until running task membership changes. */
+export function makeRunningTaskSelector() {
+  const cache = new WeakMap<Run[], ReadonlySet<string>>();
+  const empty: ReadonlySet<string> = new Set();
+  let previous = empty;
+  return (state: RealtimeState): ReadonlySet<string> => {
+    const runs = state.snapshot?.runs;
+    if (!runs) return empty;
+    const cached = cache.get(runs);
+    if (cached) return cached;
+    const ids = new Set<string>();
+    for (const run of runs) if (run.status === 'running') ids.add(run.taskId);
+    if (ids.size !== previous.size || [...ids].some((id) => !previous.has(id))) previous = ids;
+    cache.set(runs, previous);
+    return previous;
+  };
+}
 
 const upsert = <T extends { id: string }>(list: T[], item: T): T[] => {
   const i = list.findIndex((x) => x.id === item.id);
@@ -90,24 +117,54 @@ const upsert = <T extends { id: string }>(list: T[], item: T): T[] => {
   return next;
 };
 
+// Snapshots put active runs first, so trimming the front would evict the longest-running agents.
+function upsertRun(runs: Run[], run: Run): Run[] {
+  const next = upsert(runs, run);
+  if (run.status === 'running' || next.length <= FINISHED_RUNS_KEPT) return next;
+  let finished = 0;
+  let oldest = -1;
+  let earliest = '';
+  for (const [i, r] of next.entries()) {
+    if (r.status === 'running') continue;
+    finished++;
+    const end = r.endedAt ?? r.heartbeatAt;
+    if (oldest === -1 || end < earliest) {
+      oldest = i;
+      earliest = end;
+    }
+  }
+  if (finished > FINISHED_RUNS_KEPT) next.splice(oldest, 1);
+  return next;
+}
+
 /** Pure reducer: exported for tests and for clients that keep their own store. */
 export function applyChanges(snapshot: Snapshot, seq: number, changes: Change[]): Snapshot {
+  return reduceBatch(snapshot, seq, changes).snapshot;
+}
+
+function reduceBatch(snapshot: Snapshot, seq: number, changes: Change[], revision = 0) {
   const next = { ...snapshot, seq };
+  let mergesChanged = false;
   for (const c of changes) {
     switch (c.entity) {
       case 'task': {
         const current = next.tasks.find((t) => t.id === c.data.id);
         // a late duplicate must never roll a task back
-        if (!current || current.version <= c.data.version) next.tasks = upsert(next.tasks, c.data);
+        if (!current || current.version <= c.data.version) {
+          next.tasks = upsert(next.tasks, c.data);
+          if (isMergedPullRequest(c.data) || (current && isMergedPullRequest(current))) mergesChanged = true;
+        }
         break;
       }
       case 'task_deleted':
+        // The deleted PR may be older than the finished tasks carried by the snapshot.
+        mergesChanged = true;
         next.tasks = next.tasks.filter((t) => t.id !== c.data.id);
         next.runs = next.runs.filter((r) => r.taskId !== c.data.id);
         next.recentEvents = next.recentEvents.filter((e) => e.taskId !== c.data.id);
         break;
       case 'run':
-        next.runs = upsert(next.runs, c.data).slice(-RUNS_KEPT);
+        next.runs = upsertRun(next.runs, c.data);
         break;
       case 'repo':
         next.repos = upsert(next.repos, c.data);
@@ -126,7 +183,7 @@ export function applyChanges(snapshot: Snapshot, seq: number, changes: Change[])
         break;
     }
   }
-  return next;
+  return { snapshot: next, mergeHistoryRevision: revision + Number(mergesChanged) };
 }
 
 export function createClient(opts: ClientOptions) {
@@ -166,9 +223,11 @@ export function createClient(opts: ClientOptions) {
     health: () => request<{ ok: boolean; version: string; mode: 'demo' | 'live' }>('GET', ROUTES.health),
     pair: (body: PairRequest) => request<PairResponse>('POST', ROUTES.pair, body),
     snapshot: () => request<Snapshot>('GET', ROUTES.snapshot),
+    mergedPullRequests: () => request<Task[]>('GET', ROUTES.mergedPullRequests),
     task: (id: string) => request<TaskDetail>('GET', ROUTES.task(id)),
     createTask: (task: NewTask) => request<ActionResult>('POST', ROUTES.tasks, task),
     taskAction: (id: string, action: TaskAction) => request<ActionResult>('POST', ROUTES.taskActions(id), action),
+    sendFixes: (id: string, input: SendFixes) => request<ActionResult>('POST', ROUTES.sendFixes(id), input),
     sendMessage: (id: string, message: SendMessage) => request<ActionResult>('POST', ROUTES.taskMessages(id), message),
     /** stops the run in progress so the waiting messages are read at once */
     sendQueuedNow: (id: string) => request<ActionResult>('POST', ROUTES.taskMessagesNow(id), {}),
@@ -192,6 +251,7 @@ export function createClient(opts: ClientOptions) {
     patchRepo: (id: string, patch: RepoPatch) => request<Repo>('PATCH', ROUTES.repo(id), patch),
     syncRepos: () => request<Repo[]>('POST', ROUTES.reposSync, {}),
     readRoadmap: (repoId: string) => request<ActionResult>('POST', ROUTES.repoRoadmap(repoId), {}),
+    compareReference: (repoId: string, reference: ReferenceApp) => request<ActionResult>('POST', ROUTES.repoCompare(repoId), reference),
     setupHealth: () => request<SetupHealth>('GET', ROUTES.setupHealth),
     signInAccount: (input: AccountSignIn = {}) => request<AgentAccount>('POST', ROUTES.accountSignIn, input),
     submitAccountCode: (id: string, code: string) => request<void>('POST', ROUTES.accountCode(id), { code }),
@@ -216,6 +276,7 @@ export function createClient(opts: ClientOptions) {
   let wanted = false;
   /** false while the snapshot came from a local cache: its seq cannot be replayed from */
   let canReplay = false;
+  let sync: { pending: ChangeBatch[]; done: Promise<void> } | null = null;
 
   const set = (patch: Partial<RealtimeState>) => {
     state = { ...state, ...patch };
@@ -225,15 +286,35 @@ export function createClient(opts: ClientOptions) {
     if (socket?.readyState === 1) socket.send(JSON.stringify(msg));
   };
 
-  async function resync() {
+  // Share one request per connection. Publish the snapshot and any newer changes together,
+  // so a slow HTTP response cannot roll back rows that have already arrived over the socket.
+  function resync(ws: WebSocket, first?: ChangeBatch): Promise<void> {
+    if (sync) return sync.done;
+    const pending = first ? [first] : [];
+    const done = loadSnapshot(ws, pending);
+    sync = { pending, done };
+    return done;
+  }
+
+  async function loadSnapshot(ws: WebSocket, pending: ChangeBatch[]): Promise<void> {
     try {
-      const snapshot = await api.snapshot();
+      let snapshot = await api.snapshot();
+      if (socket !== ws || !wanted) return;
+      sync = null;
+      for (const batch of pending) {
+        if (batch.seq <= snapshot.seq) continue;
+        // A gap during the fetch needs one newer snapshot, never a partial replay.
+        if (batch.seq !== snapshot.seq + 1) return resync(ws);
+        snapshot = applyChanges(snapshot, batch.seq, batch.changes);
+      }
       canReplay = true;
-      set({ snapshot, syncedAt: Date.now(), status: 'live', stale: false, error: null });
+      set({ snapshot, mergeHistoryRevision: (state.mergeHistoryRevision ?? 0) + 1, syncedAt: Date.now(), status: 'live', stale: false, error: null });
     } catch (err) {
+      if (socket !== ws || !wanted) return;
+      sync = null;
       // the socket is up but the snapshot failed: drop it so the normal backoff path retries both
       set({ stale: true, error: err instanceof Error ? err.message : 'Sync failed' });
-      socket?.close();
+      ws.close();
     }
   }
 
@@ -257,20 +338,27 @@ export function createClient(opts: ClientOptions) {
     // the token travels in the first frame, never in the URL
     ws.onopen = () => send({ type: 'auth', token, lastSeq: canReplay && state.snapshot ? state.snapshot.seq : null });
     ws.onmessage = (ev) => {
+      if (socket !== ws || !wanted) return;
       const parsed = ServerMessage.safeParse(JSON.parse(String(ev.data)));
       if (!parsed.success) return;
       const msg = parsed.data;
       if (msg.type === 'ready') {
         attempt = 0;
         for (const taskId of logListeners.keys()) send({ type: 'subscribe_logs', taskId });
-        if (msg.resync || !state.snapshot) void resync();
+        if (msg.resync || !state.snapshot) void resync(ws);
         else set({ status: 'live', stale: false, error: null, syncedAt: Date.now() });
       } else if (msg.type === 'change') {
+        if (sync) {
+          // Bound memory on a stalled connection. A dropped prefix is handled by the gap check.
+          if (sync.pending.length >= MAX_BUFFERED_BATCHES) sync.pending.length = 0;
+          sync.pending.push(msg);
+          return;
+        }
         const snap = state.snapshot;
         if (!snap || msg.seq <= snap.seq) return;
         // a gap means we missed a batch: discard and reload authoritative state
-        if (msg.seq !== snap.seq + 1) return void resync();
-        set({ snapshot: applyChanges(snap, msg.seq, msg.changes), syncedAt: Date.now() });
+        if (msg.seq !== snap.seq + 1) return void resync(ws, msg);
+        set({ ...reduceBatch(snap, msg.seq, msg.changes, state.mergeHistoryRevision), syncedAt: Date.now() });
       } else if (msg.type === 'log') {
         const listening = logListeners.get(msg.taskId);
         if (!listening) return;
@@ -288,6 +376,7 @@ export function createClient(opts: ClientOptions) {
     ws.onclose = () => {
       if (socket !== ws) return;
       socket = null;
+      sync = null;
       if (state.status !== 'unauthorized') set({ status: wanted ? 'offline' : 'idle', stale: true, error: wanted ? 'Connection lost — retrying' : null });
       scheduleReconnect();
     };
@@ -315,11 +404,12 @@ export function createClient(opts: ClientOptions) {
       retry = null;
       socket?.close();
       socket = null;
+      sync = null;
       set({ status: 'idle', stale: true });
     },
     /** Manual refresh (pull-to-refresh): refetch the snapshot when connected, otherwise retry the connection now. */
     async refresh() {
-      if (socket?.readyState === 1) await resync();
+      if (socket?.readyState === 1) await resync(socket);
       else realtime.retryNow();
     },
     /** What the run working on a task has logged so far, while `subscribeLogs` follows that task. The same object until it changes. */

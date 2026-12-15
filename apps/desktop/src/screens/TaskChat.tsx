@@ -1,12 +1,14 @@
 import { accepted } from '@craftops/api-client';
-import { CHAT_IMAGE, CHAT_LIMITS, RUN_ENDED, chatEntries, chatFilesProblem, choiceAnswer, openChoices, runSteps, splitChat, toolLabel, type ChatAttachment, type ChatChoice, type ChatEntry, type ChatMessage, type Run, type Task, type TaskDetail } from '@craftops/contracts';
-import { ArrowUp, ChevronDown, ChevronRight, FileText, Loader, Paperclip, X, Zap } from 'lucide-react';
-import { memo, useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
-import { useSession } from '../app/session';
-import { useAction, useGate, useQuery, useRepoNames, useRunLog, useRunningRun } from '../app/store';
-import { formatBytes, formatDuration } from '../lib/format';
+import { CHAT_IMAGE, CHAT_LIMITS, RUN_ENDED, SEND_FIXES_NOTE, canSendFixes, chatEntries, chatFilesProblem, choiceAnswer, fixTargets, openChoices, runSteps, splitChat, suggestedFixTarget, taskRef, toolLabel, type ChatAttachment, type ChatChoice, type ChatEntry, type ChatMessage, type Run, type Task, type TaskDetail } from '@craftops/contracts';
+import { ArrowUp, ChevronDown, ChevronRight, FileText, GitPullRequestArrow, Loader, Paperclip, X, Zap } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
+import { navigate, relatedTaskPath, useHashPath, useHashSearch, WORKSPACE_PATH, workspaceTaskPath } from '../app/router';
+import { runDuration } from '../app/RunStatus';
+import { useSession, type Session } from '../app/session';
+import { useAction, useGate, useQuery, useRepoNames, useRunLog, useRunningRun, useTasks } from '../app/store';
+import { formatBytes, shortSha } from '../lib/format';
 import { ROLE_LABEL } from '../lib/tasks';
-import { ActionError, Button, cn, DataState, IconButton, Markdown, RelativeTime, toast } from '../ui';
+import { ActionError, Button, cn, ConfirmDialog, DataState, ExternalLink, IconButton, Markdown, RelativeTime, Select, toast } from '../ui';
 
 /** An address for a file kept in memory, released when the file or the component goes away. */
 function useObjectUrl(blob: Blob | undefined) {
@@ -59,6 +61,10 @@ function FileChip({ file, blob, onRemove }: { file: ChatAttachment; blob: Blob |
 /** Files picked, pasted or dropped for a message that is not sent yet. Shared by the chat's composer and a new task. */
 export function useFiles() {
   const [files, setFiles] = useState<readonly File[]>([]);
+  return useAttachments(files, setFiles);
+}
+
+function useAttachments(files: readonly File[], setFiles: (files: readonly File[]) => void) {
   const picker = useRef<HTMLInputElement>(null);
   const attach = (incoming: readonly File[]) => {
     if (!incoming.length) return;
@@ -201,6 +207,64 @@ function Choices({ task, choices, disabledReason }: { task: Task; choices: reado
   );
 }
 
+/** The operator chooses a reviewed PR. A number in the conversation is only a suggestion. */
+function SendFixes({ task, messages, disabledReason }: { task: Task; messages: readonly ChatMessage[]; disabledReason: string | null }) {
+  const { api } = useSession().client;
+  const [path] = useHashPath();
+  const search = useHashSearch();
+  const tasks = useTasks();
+  const targets = useMemo(() => fixTargets(task, tasks), [task, tasks]);
+  const [picked, setPicked] = useState<string>();
+  const [asking, setAsking] = useState<{ source: Task; target: Task } | null>(null);
+  if (!targets.length && !asking) return null;
+  const selected = picked ? targets.find((t) => t.id === picked) : suggestedFixTarget(targets, messages);
+
+  return (
+    <section aria-label="Send fixes to an existing pull request" className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
+      <Select
+        inline searchable label="Existing PR" className="min-w-36 flex-1"
+        value={selected?.id ?? ''}
+        options={targets.map((pr) => ({ value: pr.id, label: `#${pr.number} ${pr.title}` }))}
+        onChange={setPicked}
+      />
+      <Button
+        icon={<GitPullRequestArrow size={14} aria-hidden />}
+        disabledReason={disabledReason ?? (selected ? null : 'Choose a pull request first')}
+        onClick={() => selected && setAsking({ source: task, target: selected })}
+      >
+        Send fixes to PR
+      </Button>
+      {asking && (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => !open && setAsking(null)}
+          title={`Send fixes from ${taskRef(asking.source)} to PR #${asking.target.number}?`}
+          description={
+            <div className="flex flex-col gap-2">
+              <p className="break-words font-medium text-fg">{asking.target.title}</p>
+              <p className="break-words text-sm">@{asking.target.author} · {asking.target.branch} · {shortSha(asking.target.headSha)}</p>
+              <ExternalLink url={asking.target.url} className="self-start">View PR #{asking.target.number} on GitHub</ExternalLink>
+              <p>{SEND_FIXES_NOTE}</p>
+            </div>
+          }
+          confirmLabel={`Send to PR #${asking.target.number}`}
+          onConfirm={async () => {
+            if (disabledReason) throw new Error(disabledReason);
+            // Never switch the operator's confirmed revisions when a live update moves either branch.
+            const { source, target } = asking;
+            if (!source.headSha || !target.headSha || source.headSha !== task.headSha || !targets.some((pr) => pr.id === target.id && pr.headSha === target.headSha)) {
+              throw new Error('The task or pull request changed. Cancel and check the latest work before sending.');
+            }
+            const result = accepted(await api.sendFixes(source.id, { targetTaskId: target.id, sourceHeadSha: source.headSha, targetHeadSha: target.headSha }));
+            toast.success(`Fixes queued for PR #${target.number}`);
+            navigate(path === WORKSPACE_PATH ? workspaceTaskPath(result.taskId, search) : relatedTaskPath(result.taskId, source.id, search));
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
 /* ───────────── the run at work ───────────── */
 
 const NO_LINES: readonly string[] = [];
@@ -222,12 +286,12 @@ const Step = memo(function Step({ tool, text }: { tool: string | null; text: str
 });
 
 /** What a run logged: what the agent said and every tool it used, the way a coding agent shows its own work. */
-const Steps = memo(function Steps({ run, lines }: { run: Run; lines: readonly string[] }) {
+const Steps = memo(function Steps({ run, lines, fullOutput }: { run: Run; lines: readonly string[]; fullOutput?: boolean }) {
   // a validation run prints what the repository's own commands print: shown as it is
   const output = run.role === 'validate';
   const steps = useMemo(() => (output ? [] : runSteps(lines)), [output, lines]);
   if (!lines.length) return null;
-  if (output) return <pre className="max-h-64 overflow-auto rounded-md bg-raised px-3 py-2 font-mono text-sm">{lines.slice(-OUTPUT_LINES).join('\n')}</pre>;
+  if (output) return <pre className="max-h-64 overflow-auto rounded-md bg-raised px-3 py-2 font-mono text-sm">{(fullOutput ? lines : lines.slice(-OUTPUT_LINES)).join('\n')}</pre>;
   return (
     <ol className="flex flex-col gap-2">
       {steps.map((step, i) => (
@@ -239,12 +303,12 @@ const Steps = memo(function Steps({ run, lines }: { run: Run; lines: readonly st
 });
 
 /** The steps of a finished run, read from the server when they are opened. */
-function KeptSteps({ run }: { run: Run }) {
+export function KeptSteps({ run, fullOutput }: { run: Run; fullOutput?: boolean }) {
   const query = useQuery((api) => api.runLog(run.taskId, run.id), [run.taskId, run.id]);
   return (
     <div className="border-l border-line pl-3">
       <DataState query={query} rows={3}>
-        {(lines) => <Steps run={run} lines={lines} />}
+        {(lines) => lines.length ? <Steps run={run} lines={lines} fullOutput={fullOutput} /> : <p className="text-muted">No output recorded.</p>}
       </DataState>
     </div>
   );
@@ -258,7 +322,7 @@ function RunWork({ run }: { run: Run }) {
     <>
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="focus-inset flex min-h-6 items-center gap-1.5 self-start rounded-md pr-1.5 text-sm text-muted hover:bg-raised">
         <Chevron size={14} aria-hidden className="shrink-0 text-faint" />
-        {open ? 'Hide' : 'Show'} what it did · {formatDuration(Date.parse(run.endedAt ?? run.heartbeatAt) - Date.parse(run.startedAt))}
+        {open ? 'Hide' : 'Show'} what it did · {runDuration(run)}
       </button>
       {open && <KeptSteps run={run} />}
     </>
@@ -290,19 +354,50 @@ function Working({ run }: { run: Run }) {
 
 /* ───────────── composer ───────────── */
 
+// Switching nodes or tabs unmounts the composer. Keep unsent messages and in-flight sends per
+// task for this pairing only. Files and text never need to be written to disk.
+type Draft = { text: string; files: readonly File[]; sending: 'now' | 'send' | null };
+const emptyDraft: Draft = { text: '', files: [], sending: null };
+const drafts = new WeakMap<Session, Map<string, ReturnType<typeof createDraft>>>();
+
+function createDraft() {
+  let value = emptyDraft;
+  const listeners = new Set<() => void>();
+  return {
+    read: () => value,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    update(change: Partial<Draft>) {
+      value = { ...value, ...change };
+      for (const notify of listeners) notify();
+    },
+  };
+}
+
+function draftFor(session: Session, id: string) {
+  let tasks = drafts.get(session);
+  if (!tasks) drafts.set(session, (tasks = new Map()));
+  let draft = tasks.get(id);
+  if (!draft) tasks.set(id, (draft = createDraft()));
+  return draft;
+}
+
 function Composer({ task, working, disabledReason }: { task: Task; working: boolean; disabledReason: string | null }) {
-  const { api } = useSession().client;
+  const session = useSession();
   const action = useAction();
-  const [text, setText] = useState('');
-  const files = useFiles();
+  const draft = draftFor(session, task.id);
+  const { text, files: attached, sending } = useSyncExternalStore(draft.subscribe, draft.read);
+  const files = useAttachments(attached, (next) => !draft.read().sending && draft.update({ files: next }));
   const empty = !text.trim() && !files.files.length;
 
   const send = async (now: boolean) => {
-    if (empty || action.pending || disabledReason) return;
-    const sent = await action.run(now ? 'now' : 'send', async () => accepted(await api.sendMessage(task.id, { text: text.trim(), now, attachments: await files.encoded() })));
-    if (!sent) return;
-    setText('');
-    files.clear();
+    if (empty || draft.read().sending || disabledReason) return;
+    const intent = now ? 'now' : 'send';
+    draft.update({ sending: intent });
+    const sent = await action.run(intent, async () => accepted(await session.client.api.sendMessage(task.id, { text: text.trim(), now, attachments: await files.encoded() })));
+    draft.update(sent ? emptyDraft : { sending: null });
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -317,10 +412,11 @@ function Composer({ task, working, disabledReason }: { task: Task; working: bool
         <FileTray files={files} />
         <textarea
           aria-label="Message to the agent"
-          placeholder={working ? 'Write to the agent — it reads this when its turn ends' : 'Write to the agent'}
+          placeholder={working ? 'Queue instructions for the next turn' : 'Write to the agent'}
           value={text}
+          readOnly={!!sending}
           maxLength={CHAT_LIMITS.textChars}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => draft.update({ text: e.target.value })}
           onKeyDown={onKeyDown}
           onPaste={files.onPaste}
           rows={1}
@@ -328,16 +424,16 @@ function Composer({ task, working, disabledReason }: { task: Task; working: bool
         />
         <div className="flex items-center gap-1.5">
           {files.input}
-          <IconButton label="Attach files" onClick={files.open}>
+          <IconButton label="Attach files" disabled={!!sending} onClick={files.open}>
             <Paperclip size={15} aria-hidden />
           </IconButton>
           <span className="min-w-0 flex-1 truncate text-xs text-muted">Paste or drop photos and files here</span>
           {working && (
-            <Button variant="ghost" icon={<Zap size={14} aria-hidden />} disabled={empty} pending={action.pending === 'now'} disabledReason={disabledReason} onClick={() => void send(true)}>
+            <Button variant="ghost" icon={<Zap size={14} aria-hidden />} title="Stop this turn and read the message now" disabled={empty || !!sending} pending={sending === 'now'} disabledReason={disabledReason} onClick={() => void send(true)}>
               Send now
             </Button>
           )}
-          <Button variant="primary" icon={<ArrowUp size={14} aria-hidden />} disabled={empty} pending={action.pending === 'send'} disabledReason={disabledReason} onClick={() => void send(false)}>
+          <Button variant="primary" icon={<ArrowUp size={14} aria-hidden />} disabled={empty || !!sending} pending={sending === 'send'} disabledReason={disabledReason} onClick={() => void send(false)}>
             {working ? 'Queue' : 'Send'}
           </Button>
         </div>
@@ -411,6 +507,7 @@ export function TaskChat({ task, detail }: { task: Task; detail: TaskDetail }) {
             </ul>
           )}
           {!!choices.length && !detail.chatClosed && <Choices task={task} choices={choices} disabledReason={gate} />}
+          {!running && !detail.chatClosed && canSendFixes(task) && <SendFixes key={task.id} task={task} messages={detail.messages} disabledReason={gate} />}
           {running && <Working run={running} />}
         </div>
       </div>

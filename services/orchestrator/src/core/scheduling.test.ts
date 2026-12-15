@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { HELD_REASON } from '@craftops/contracts';
 import type { AgentRunRequest, Change, TriageOutput } from '@craftops/contracts';
-import { defaultOutput, workItemNumberOf } from '@craftops/test-fixtures';
+import { createFakeAccounts, defaultOutput, demoAccounts, workItemNumberOf } from '@craftops/test-fixtures';
 import type { FakeStep } from '@craftops/test-fixtures';
 import { REPO, USER, gate, harness, sleep } from './testing';
 import type { Harness } from './testing';
@@ -12,6 +12,43 @@ const triage = (req: AgentRunRequest, over: Partial<TriageOutput>): FakeStep => 
 const running = (h: Harness) => h.core.snapshot().runs.filter((r) => r.status === 'running');
 
 describe('concurrency limits', () => {
+  it('shares CPU across simultaneous Codex writers without changing the build queue limit', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy('concurrency: { global: 3, perRepo: 3, builds: 1 }\nmodels:\n  implement: { provider: codex, model: default }\n');
+    for (let i = 0; i < 3; i++) h.issue('Parallel work ' + i);
+    await h.settle();
+    const writers = h.codex.calls.filter((c) => c.role === 'implement');
+    expect(writers).toHaveLength(3);
+    for (const writer of writers) expect(writer.builds).toMatchObject({ slots: 1, concurrentBuilds: 3 });
+    expect(h.codex.calls.filter((c) => c.readOnly).every((c) => !c.builds)).toBe(true);
+    await h.core.stop();
+  });
+
+  it('clears 100 mixed PRs with the same review and CI gates and leaves an unverified PR out', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy('concurrency: { global: 50, perRepo: 30, validation: 4 }\nbudgets: { dailyUsd: 5000, monthlyUsd: 30000 }\npublishing: { autoMerge: true, autoMergeReviewedPrs: true }\n');
+    const record = h.workspace.onPush!;
+    h.workspace.onPush = (push) => {
+      record(push);
+      h.github.setChecks(REPO, push.sha, [{ name: 'build' }]);
+    };
+    for (let i = 0; i < 50; i++) {
+      h.pr(`Contributor change ${i}`);
+      h.issue(`New feature ${i}`);
+    }
+    const pending = h.pr('CI still running');
+    h.github.setChecks(REPO, pending.pr!.headSha, [{ name: 'build', status: 'pending' }]);
+    await h.settle(200);
+    const history = h.core.mergedPullRequests();
+    expect(history).toHaveLength(100);
+    expect(history.every((t) => t.headSha && t.validatedSha === t.headSha && t.reviewedSha === t.headSha && t.reviewVerdict === 'approve')).toBe(true);
+    expect(h.task(pending.number, 'pr_review').state).toBe('waiting_ci');
+    expect(h.core.events({ type: 'publication.merged', limit: 200 })).toHaveLength(100);
+    await h.core.stop();
+  }, 30_000);
+
   it('never runs more than two AI agents at once by default, counting triage and review', async () => {
     const h = harness();
     await h.enable();
@@ -263,6 +300,28 @@ describe('scope locks', () => {
     await h.core.stop();
   });
 
+  it('remembers a discovered lock under a wildcard scope and waits without restarting planning', async () => {
+    const h = harness();
+    await h.enable();
+    const held = gate();
+    h.claude.script.triage = (req) => triage(req, { scope: workItemNumberOf(req) === 1 ? ['package.json'] : ['*'] });
+    h.claude.script.implement = (req) => workItemNumberOf(req) === 1 ? { until: held.promise } : {};
+    h.workspace.changes = () => ['package.json'];
+    h.issue('Holder');
+    h.issue('Discovered shared file');
+    await h.pump(12);
+    const waiting = h.detail(2);
+    expect(waiting.task).toMatchObject({ state: 'waiting_scope_lock', scope: ['*', 'package.json'] });
+    expect(waiting.blockedByTaskIds).toEqual([h.task(1).id]);
+    expect(waiting.runs.filter((r) => r.role === 'implement')).toHaveLength(1);
+    h.core.taskAction(h.task(1).id, { action: 'cancel' }, USER);
+    held.open();
+    await h.settle();
+    expect(h.task(2)).toMatchObject({ state: 'waiting_ci', headSha: waiting.task.headSha });
+    expect(h.claude.calls.filter((c) => c.role === 'implement' && workItemNumberOf(c) === 2)).toHaveLength(1);
+    await h.core.stop();
+  });
+
   it('serialises tasks that touch a shared file from the coarse-lock list, also where they work side by side', async () => {
     const h = harness();
     await h.enable();
@@ -276,11 +335,47 @@ describe('scope locks', () => {
     expect(h.tasks().map((t) => t.state).sort()).toEqual(['implementing', 'waiting_scope_lock']);
     held.open();
     await h.settle();
+    expect(h.tasks().map((t) => t.state)).toEqual(['waiting_ci', 'waiting_ci']);
+    // A failed check reopens both for writing. The first gets the lock back, then
+    // the other goes as soon as it finishes writing, without waiting for a merge.
+    const fixing = gate();
+    h.claude.script.implement = { until: fixing.promise };
+    for (const task of h.tasks()) h.github.setChecks(REPO, task.headSha!, [{ name: 'test', status: 'failed' }]);
+    await h.pump(10);
+    expect(running(h)).toHaveLength(1);
+    expect(h.tasks().some((t) => t.stateReason?.includes('finish editing shared files'))).toBe(true);
+    fixing.open();
+    await h.settle();
+    expect(h.tasks().map((t) => t.state)).toEqual(['waiting_ci', 'waiting_ci']);
+    expect(h.tasks().every((t) => t.revision === 1)).toBe(true);
     await h.core.stop();
   });
 });
 
 describe('dependencies', () => {
+  it('waits for explicitly required PRs without spending an implementer slot on them or delaying unrelated issues', async () => {
+    const h = harness();
+    await h.enable();
+    const first = h.pr('Add a shared event loop');
+    const second = h.pr('Add a file watcher');
+    const dependent = h.issue('Connect the editor', { body: `This waits for #${first.number}.\nDepends on: PR #${second.number}, #9999` });
+    const independent = h.issue('Editor shortcut', { body: `See #${first.number}.\n> Blocked by #${first.number}\n~~~\nDepends on #${second.number}\n~~~\nRequires: other/project#${first.number}` });
+    await h.settle();
+    expect(h.task(dependent).state).toBe('waiting_dependency');
+    expect(h.task(dependent).dependsOn.sort()).toEqual([first, second].map((p) => h.task(p.number, 'pr_review').id).sort());
+    expect(h.task(independent).state).toBe('waiting_ci');
+    expect(h.claude.calls.filter((c) => c.role === 'implement').map(workItemNumberOf)).toEqual([independent]);
+    h.github.merge(REPO, first.number);
+    h.clock.advance(1000);
+    await h.settle();
+    expect(h.task(dependent).state).toBe('waiting_dependency');
+    h.github.merge(REPO, second.number);
+    h.clock.advance(1000);
+    await h.settle();
+    expect(h.task(dependent).state).toBe('waiting_ci');
+    await h.core.stop();
+  });
+
   it('waits for a dependency to be merged, then starts', async () => {
     const h = harness();
     await h.enable();
@@ -476,11 +571,122 @@ describe('budgets and rate limits', () => {
     await h.core.stop();
   });
 
+  it('waits for the earliest ready account while unrelated providers run, even across a long reset window', async () => {
+    const accounts = createFakeAccounts([]);
+    const h = harness({ accounts });
+    const start = h.clock.now();
+    const [first, second, codex] = demoAccounts(start);
+    accounts.list = () => [
+      { ...first!, outUntil: new Date(start + 3 * 3_600_000).toISOString() },
+      { ...second!, outUntil: new Date(start + 2 * 3_600_000).toISOString() },
+      { ...second!, id: 'signed-out', state: 'signed_out' },
+      codex!,
+    ];
+    await h.enable();
+    const issue = h.issue('Starts once any account returns');
+    const pr = h.pr('Review now');
+    await h.settle();
+    expect(h.task(issue)).toMatchObject({ state: 'discovered', stateReason: 'claude is rate limited for another 120 min', attempts: 0 });
+    expect(h.task(pr.number, 'pr_review').state).toBe('ready_for_merge');
+    h.clock.advance(2 * 3_600_000 - 1);
+    await h.settle();
+    expect(h.claude.calls).toHaveLength(0);
+    h.clock.advance(1);
+    await h.settle();
+    expect(h.task(issue).state).toBe('waiting_ci');
+    await h.core.stop();
+  });
+
+  it('uses a configured secondary only while all primary accounts are unavailable', async () => {
+    const accounts = createFakeAccounts([]);
+    const h = harness({ accounts });
+    const seed = demoAccounts(h.clock.now());
+    const outUntil = new Date(h.clock.now() + 600_000).toISOString();
+    accounts.list = () => seed.map((a) => ({ ...a, outUntil }));
+    await h.enable();
+    h.policy('models:\n  secondary:\n    provider: codex\n');
+    const first = h.issue('Wait for a provider');
+    await h.settle();
+    expect(h.claude.calls).toHaveLength(0);
+    expect(h.codex.calls).toHaveLength(0);
+    accounts.list = () => seed.map((a) => a.provider === 'claude' ? { ...a, outUntil } : a);
+    await h.settle();
+    expect(h.task(first).state).toBe('waiting_ci');
+    expect(h.claude.calls).toHaveLength(0);
+    expect(h.codex.calls.map((c) => c.role)).toEqual(['triage', 'implement', 'review']);
+    accounts.list = () => seed.map((a) => a.provider === 'claude' && a.active ? { ...a, outUntil } : a);
+    const second = h.issue('Use the other primary account');
+    await h.settle();
+    expect(h.task(second).state).toBe('waiting_ci');
+    expect(h.claude.calls.map((c) => c.role)).toEqual(['triage', 'implement']);
+    await h.core.stop();
+  });
+
+  function withQuotaReset() {
+    const accounts = createFakeAccounts([]);
+    let announce = () => {};
+    accounts.onChange = (listener) => { announce = listener; };
+    const h = harness({ accounts });
+    const account = demoAccounts(h.clock.now()).find((a) => a.provider === 'codex')!;
+    const window = account.limits[0]!;
+    // The provider can refuse work before the account snapshot reflects the exhaustion.
+    accounts.list = () => [account];
+    const reset = () => {
+      accounts.list = () => [{ ...account, outUntil: window.resetsAt, limits: [{ ...window, percent: 100 }] }];
+      announce();
+      accounts.list = () => [account];
+      announce();
+    };
+    return { h, reset };
+  }
+
+  it.each(['quota', 'rate_limit'] as const)('a confirmed early reset only releases quota waits (%s)', async (failureClass) => {
+    const { h, reset } = withQuotaReset();
+    await h.enable();
+    h.codex.script.review = [{ fail: { failureClass, retryAfterMs: 300_000 } }, {}];
+    const issue = h.issue('Review after quota reset');
+    await h.settle();
+    expect(h.task(issue).state).toBe('reviewing');
+    expect(h.codex.calls).toHaveLength(1);
+    reset();
+    await h.settle();
+    expect(h.task(issue).state).toBe(failureClass === 'quota' ? 'waiting_ci' : 'reviewing');
+    expect(h.eventTypes().includes('provider.quota_restored')).toBe(failureClass === 'quota');
+    h.clock.advance(300_000);
+    await h.settle();
+    expect(h.task(issue).state).toBe('waiting_ci');
+    expect(h.codex.calls).toHaveLength(2);
+    await h.core.stop();
+  });
+
+  it('keeps a simultaneous transient rate limit after subscription quota recovers', async () => {
+    const { h, reset } = withQuotaReset();
+    await h.enable();
+    h.policy('concurrency:\n  validation: 2\n');
+    h.codex.script.review = [
+      { fail: { failureClass: 'rate_limit', retryAfterMs: 300_000 } },
+      { fail: { failureClass: 'quota', retryAfterMs: 3_600_000 } },
+      {},
+    ];
+    h.pr('First');
+    h.pr('Second');
+    await h.settle();
+    expect(h.codex.calls).toHaveLength(2);
+    reset();
+    h.clock.advance(299_999);
+    await h.settle();
+    expect(h.codex.calls).toHaveLength(2);
+    h.clock.advance(1);
+    await h.settle();
+    expect(h.tasks().map((t) => t.state)).toEqual(['ready_for_merge', 'ready_for_merge']);
+    await h.core.stop();
+  });
+
   it('goes on with the secondary at once when a subscription runs out', async () => {
     const h = harness();
     await h.enable();
     h.policy('models:\n  secondary:\n    provider: codex\n');
-    h.claude.script.implement = [{ fail: { failureClass: 'quota', retryAfterMs: 3_600_000 } }, {}];
+    h.claude.script.implement = [{ fail: { failureClass: 'quota', retryAfterMs: 3_600_000 }, sessionRef: 'claude-only' }, {}];
     const number = h.issue('Keep going');
     await h.settle();
 
@@ -488,6 +694,7 @@ describe('budgets and rate limits', () => {
     expect(h.task(number)).toMatchObject({ state: 'waiting_ci', attempts: 0 });
     expect(h.claude.calls.filter((c) => c.role === 'implement')).toHaveLength(1);
     expect(h.codex.calls.filter((c) => c.role === 'implement')).toHaveLength(1);
+    expect(h.codex.calls.find((c) => c.role === 'implement')?.resumeSession).toBeNull();
     expect(h.core.events({ type: 'task.transition', limit: 50 }).map((e) => e.data.reason)).not.toContain('Rate limit window has passed');
     // Claude is out for longer than a task may wait, but the work has somewhere to go: nothing is paused
     expect(h.core.snapshot().server.paused).toBe(false);

@@ -1,9 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { CHAT_LIMITS, chatEntries, chatFilesProblem, choiceAnswer, openChoices, runSteps, splitChat, toolLabel, toolLogLine, type ChatMessage, type Run } from './task';
+import { CHAT_LIMITS, chatEntries, chatFilesProblem, choiceAnswer, openChoices, runActivity, runSteps, splitChat, toolLabel, toolLogLine, type ChatMessage, type Run } from './task';
 
 const message = (id: string, over: Partial<ChatMessage> = {}): ChatMessage => ({ id, taskId: 't1', role: 'user', agent: null, author: 'phone', text: id, attachments: [], choices: [], status: 'queued', runId: null, createdAt: '2026-12-05T10:00:00.000Z', ...over });
 
 describe('chat helpers', () => {
+  it('keeps compact activity useful without hiding failures or changing raw logs', () => {
+    const run = { status: 'running', lastActivity: 'shell: "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command pnpm test', failureClass: null, failureDetail: null } as const;
+    expect(runActivity(run)).toBe('pnpm test');
+    expect(runActivity({ ...run, failureDetail: 'Build failed' })).toBe('Build failed');
+    expect(runActivity({ ...run, lastActivity: 'shell: "C:\\Program Files\\WindowsApps' })).toBe('Running a command');
+    expect(runActivity({ ...run, lastActivity: 'StructuredOutput: ' })).toBe('Preparing report');
+    expect(runActivity({ ...run, lastActivity: 'StructuredOutput: Checked 4 files' })).toBe('Checked 4 files');
+    expect(runActivity({ ...run, lastActivity: 'Editing src/App.tsx' })).toBe('Editing src/App.tsx');
+  });
+
   it('offers the courses of a question while the task waits on it and nothing was said since', () => {
     const choices = [{ label: 'Embed the font (Recommended)', description: 'Shows in every build.' }, { label: 'Use craft-fonts', description: 'Needs a change there first.' }];
     const asked = [message('first'), message('question', { role: 'agent', status: 'delivered', choices })];

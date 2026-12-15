@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentEvent, AgentRunRequest, AgentRunResult, FailureClass, Usage } from '@craftops/contracts';
-import { ZERO_USAGE } from '@craftops/contracts';
+import { MAX_RETRY_AFTER_MS, ZERO_USAGE } from '@craftops/contracts';
 
 /* What the Claude and Codex adapters share: env allowlist, deadline and cancellation, failure classification, JSON extraction. */
 
@@ -23,6 +23,13 @@ export function agentEnv(extra: Record<string, string | undefined>): Record<stri
  * `cli`: the login the provider's own CLI saved on this computer (a subscription); no key is passed on.
  */
 export type AgentAuth = 'api-key' | 'cli';
+
+/** A comparison always starts fresh and read-only, even if given implementation options. */
+export function restrictResearch(req: AgentRunRequest): AgentRunRequest {
+  return req.research
+    ? { ...req, readOnly: true, resumeSession: null, screen: false, projectSetup: false, readDirs: undefined, builds: undefined }
+    : req;
+}
 
 /** Setup-checklist answer for a provider that runs on its CLI's saved login. `signIn` is the command that creates it. */
 export function cliLogin(name: string, loginFile: string, signIn: string): { ok: boolean; detail: string } {
@@ -100,9 +107,6 @@ export async function* untilAborted<T>(source: AsyncIterable<T>, signal: AbortSi
 }
 
 type StopReason = 'cancelled' | 'timeout' | 'budget';
-
-/** The longest wait a provider's retry hint may impose: it is parsed from error text nobody vouches for, and retrying after this costs one cheap call. */
-export const MAX_RETRY_AFTER_MS = 3_600_000;
 
 export interface AgentRun {
   /** the request's workspace, or an empty temporary directory for runs without one (triage) */

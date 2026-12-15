@@ -105,6 +105,15 @@ describe('work items', () => {
     [`GET ${R}/pulls/3`]: { body: pull(3, { id: 200, full_name: 'mallory/widgets' }, { merged: true, draft: false, mergeable: true, body: 'closes #4', requested_reviewers: [] }) },
   };
 
+  it('reads the open roadmap index without hydrating every pull request', async () => {
+    const { github, calls } = setup(routes);
+    expect(await github.listOpenTitles!(repo)).toEqual([
+      { kind: 'issue', number: 1, title: 'Item 1' },
+      { kind: 'pull_request', number: 2, title: 'Item 2' },
+    ]);
+    expect(calls.some(({ route }) => route.includes('/pulls/'))).toBe(false);
+  });
+
   it('maps an issue, a same-repo PR and a fork PR from a single listing', async () => {
     const { github, calls, count } = setup(routes);
     const [plain, sameRepo, fork] = await github.listWorkItems(repo);
@@ -223,6 +232,23 @@ describe('getChecks', () => {
     expect(await requiredWith({ [BRANCH]: classic('build', 'test') })).toEqual([{ name: 'build', status: 'passed', required: true, url: 'https://ci.test/build' }, pending('test')]);
   });
 
+  it('shares only outstanding branch rule reads and always refreshes checks and statuses', async () => {
+    const second = 'b'.repeat(40);
+    const parallel = Object.fromEntries(Object.entries(routes).map(([route, reply]) => [route.replace(SHA, second), reply]));
+    let context = 'first';
+    const { github, count } = setup({ ...routes, ...parallel, [BRANCH]: () => classic(context), [RULES]: ruleset('security') }, {}, true);
+    const both = await Promise.all([SHA, second].map((sha) => github.getChecks(repo, sha)));
+    expect(both[0]).toEqual(both[1]);
+    expect(both[0]).toContainEqual(pending('first'));
+    expect(count(BRANCH)).toBe(1);
+    expect(count(RULES)).toBe(1);
+    context = 'next';
+    expect(await github.getChecks(repo, SHA)).toContainEqual(pending('next'));
+    expect(count(BRANCH)).toBe(2);
+    expect(count(RULES)).toBe(2);
+    for (const name of ['check-runs', 'status', 'pulls']) expect(count(`GET ${R}/commits/${SHA}/${name}`)).toBe(2);
+  });
+
   it('reads required checks from rulesets as well as classic protection', async () => {
     expect(await requiredWith({ [BRANCH]: { body: { name: 'main', protected: false } }, [RULES]: ruleset('e2e', 'security') })).toEqual([
       { name: 'e2e', status: 'failed', required: true, url: 'https://ci.test/e2e' },
@@ -256,11 +282,97 @@ describe('getChecks', () => {
 
   it('does not turn a rate limit into an answer about required checks', async () => {
     const limited: Reply = { status: 403, body: { message: 'API rate limit exceeded' }, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 60) } };
-    await expect(setup({ ...routes, [RULES]: limited }).github.getChecks(repo, SHA)).rejects.toMatchObject({ name: 'GitHubRateLimitError' });
+    let blocked = true;
+    const { github } = setup({ ...routes, [RULES]: () => blocked ? limited : ruleset('recovered') });
+    await expect(github.getChecks(repo, SHA)).rejects.toMatchObject({ name: 'GitHubRateLimitError' });
+    blocked = false;
+    expect(await github.getChecks(repo, SHA)).toContainEqual(pending('recovered'));
+  });
+});
+
+describe('GitHub review threads', () => {
+  const url = 'https://github.com/acme/widgets/pull/7#discussion_r42';
+  const thread = (id: string, body = '_⚠️ Potential issue_ | _🟠 Major_', login = 'coderabbitai', type = 'Bot') => ({
+    id, isResolved: false, isOutdated: false, path: 'src/index.ts', line: 3,
+    comments: { nodes: [{ author: { __typename: type, login }, url, body }] },
+  });
+  const pullPage = (nodes: unknown[], totalCount = nodes.length, cursor: string | null = null) => ({
+    headRefOid: SHA, baseRefName: 'main',
+    reviewThreads: { totalCount, nodes, pageInfo: { hasNextPage: cursor !== null, endCursor: cursor } },
+  });
+  const data = (repository: Record<string, unknown>) => ({ body: { data: { repository } } });
+
+  it('batches PRs, pages only unfinished results and returns only active root comments with verified identity', async () => {
+    const entries = [
+      thread('major'), thread('critical', '\n\n_🔴 Critical_\n\nDetails', 'coderabbitai[bot]'),
+      thread('human', '_🔴 Critical_', 'coderabbitai', 'User'), thread('bot', '_🔴 Critical_', 'someone-else'),
+      thread('quoted', 'Looks good\n\n_🔴 Critical_'), thread('minor', '_⚠️ Potential issue_\n_🟡 Minor_'),
+    ];
+    const { github, calls, count } = setup({
+      'POST /graphql': ({ body: { variables } }) => variables.after0
+        ? data({ pr0: pullPage(entries, 8) })
+        : data({ pr0: pullPage([{ ...thread('resolved'), isResolved: true }, { ...thread('old'), isOutdated: true }], 8, 'cursor'), pr1: pullPage([]) }),
+    });
+    const [open, none] = await Promise.all([github.getPullRequestThreads!(repo, 7, SHA, 'main'), github.getPullRequestThreads!(repo, 8)]);
+    expect(none).toEqual([]);
+    expect(open[0]).toEqual({ id: 'major', author: 'coderabbitai', isBot: true, severity: 'major', url, path: 'src/index.ts', line: 3 });
+    expect(open.map((t) => t.severity)).toEqual(['major', 'critical', 'unknown', 'unknown', 'unknown', 'minor']);
+    expect(count('POST /graphql')).toBe(2);
+    const [first, next] = calls.filter((c) => c.route === 'POST /graphql');
+    expect(first!.body.variables).toEqual({ owner: repo.owner, name: repo.name, n0: 7, n1: 8, after0: null, after1: null });
+    expect(first!.body.query).toContain('comments(first: 1)');
+    expect(first!.body.query).not.toContain('mutation');
+    expect(next!.body.variables).toEqual({ owner: repo.owner, name: repo.name, n0: 7, after0: 'cursor' });
+  });
+
+  it('rejects missing, partial, oversized and outdated results instead of clearing a PR', async () => {
+    const pulls = [
+      null, pullPage([null]), pullPage([{}]), pullPage([], 1), pullPage([], 501, 'more'),
+      { ...pullPage([]), headRefOid: 'other' }, { ...pullPage([]), baseRefName: 'release' },
+      pullPage([{ ...thread('no comment'), comments: { nodes: [] } }]),
+    ];
+    const { github, count } = setup({
+      'POST /graphql': ({ body: { variables } }) => data(Object.fromEntries(
+        Object.keys(variables).filter((k) => /^n\d+$/.test(k)).map((k) => [`pr${k.slice(1)}`, pulls[variables[k] - 1]]),
+      )),
+    }, {}, true);
+    const results = await Promise.allSettled(pulls.map((_, i) => github.getPullRequestThreads!(repo, i + 1, SHA, 'main')));
+    expect(results.every((result) => result.status === 'rejected')).toBe(true);
+    expect(count('POST /graphql')).toBe(2);
+  });
+
+  it('keeps siblings usable when one alias fails and refreshes threads on subsequent calls', async () => {
+    let errors = [{ path: ['repository', 'pr0', 'reviewThreads'], message: 'Unavailable' }];
+    const { github, count } = setup({
+      'POST /graphql': () => ({ body: { data: { repository: { pr0: pullPage([]), pr1: pullPage([thread('open')]) } }, ...(errors.length && { errors }) } }),
+    }, {}, true);
+    const outcomes = await Promise.allSettled([7, 8].map((n) => github.getPullRequestThreads!(repo, n)));
+    expect(outcomes).toMatchObject([{ status: 'rejected' }, { status: 'fulfilled', value: [{ id: 'open' }] }]);
+    errors = [];
+    expect(await github.getPullRequestThreads!(repo, 8)).toEqual([]);
+    expect(count('POST /graphql')).toBe(2);
+  });
+
+  it('surfaces GraphQL rate limits and stops queued requests for the same repository', async () => {
+    const { github, count } = setup({
+      'POST /graphql': { body: { errors: [{ type: 'RATE_LIMITED', message: 'Slow down' }] }, headers: { 'retry-after': '120' } },
+    }, {}, true);
+    const results = await Promise.allSettled(Array.from({ length: 9 }, (_, i) => github.getPullRequestThreads!(repo, i + 1)));
+    for (const result of results) expect(result).toMatchObject({ status: 'rejected', reason: { name: 'GitHubRateLimitError', retryAfterMs: 120_000 } });
+    expect(count('POST /graphql')).toBe(1);
   });
 });
 
 describe('reads', () => {
+  it('keeps the first failure and final summary when a long Actions log arrives as bytes', async () => {
+    const log = ['Setup', "thread 'slider' panicked at src/slider.rs:17", 'assertion failed: value <= 1', 'test layout ... ok\n'.repeat(1000), '##[error]Process completed with exit code 1.', 'Cleanup'].join('\n');
+    const { github } = setup({ [`GET ${R}/actions/jobs/42/logs`]: { body: log, headers: { 'content-type': 'application/octet-stream' } } });
+    const excerpt = await github.getCheckLog(repo, 'https://github.com/acme/widgets/actions/runs/7/job/42');
+    expect(excerpt).toContain("thread 'slider' panicked at src/slider.rs:17\nassertion failed: value <= 1");
+    expect(excerpt).toMatch(/##\[error\]Process completed with exit code 1\.$/);
+    expect(excerpt!.length).toBeLessThanOrEqual(8000);
+  });
+
   it('reads the end of a failed job’s log, up to its last error and without colour codes or timestamps', async () => {
     const line = (text: string) => `2026-01-01T10:00:00.1234567Z ${text}`;
     const log = [line('x'.repeat(9000)), line('\u001b[1m\u001b[91merror\u001b[0m: clamp-like pattern'), line('##[error]Process completed with exit code 1.'), line('Post job cleanup.')].join('\n');
@@ -396,21 +508,48 @@ describe('reads', () => {
 });
 
 describe('publication', () => {
-  it('marks a draft ready, then squashes exactly the reviewed commit into one commit named and described as the pull request, or named by the title it is given', async () => {
+  it.each([false, true])('preserves the reviewed head in a merge commit for community and CraftOps PRs (personal sign-in: %s)', async (personal) => {
+    const mergeSha = 'c'.repeat(40);
     const { github, calls } = setup({
-      [`GET ${R}/pulls/9`]: { body: { number: 9, draft: true, node_id: 'PR_node', title: 'Fix the rulers (#7)', body: 'Closes #7', head: { ref: 'fix-rulers', repo: { owner: { login: 'ada' } } } } },
+      [`GET ${R}/pulls/9`]: { body: pull(9, null, { node_id: 'PR_node', title: 'Fix the rulers (#7)', body: 'Closes #7', head: { sha: SHA, ref: 'fix-rulers', repo: { owner: { login: 'ada' } } } }) },
       'POST /graphql': { body: { data: { markPullRequestReadyForReview: { clientMutationId: null } } } },
-      [`PUT ${R}/pulls/9/merge`]: { body: { merged: true } },
-    });
-    await github.mergePullRequest(repo, 9, SHA, null);
+      [`PUT ${R}/pulls/9/merge`]: { body: { merged: true, sha: mergeSha } },
+    }, {}, personal);
+    expect(await github.mergePullRequest(repo, 9, SHA, null, 'main')).toBe(mergeSha);
     const changing = calls.filter((call) => call.route === 'POST /graphql' || call.route.startsWith('PUT'));
     expect(changing.map((call) => call.route)).toEqual(['POST /graphql', `PUT ${R}/pulls/9/merge`]);
     expect(changing[0]!.body.variables).toEqual({ id: 'PR_node' });
-    // always squashed, whatever else the repository allows
-    expect(changing[1]!.body).toEqual({ sha: SHA, merge_method: 'squash', commit_title: 'Fix the rulers (#7) (#9)', commit_message: 'Closes #7' });
+    const required = { sha: SHA, merge_method: 'merge', commit_title: 'Merge pull request #9 from ada/fix-rulers' };
+    expect(changing[1]!.body).toEqual({ ...required, commit_message: 'Fix the rulers (#7)\n\nCloses #7' });
 
     await github.mergePullRequest(repo, 9, SHA, 'fix: Ruler labels at high zoom');
-    expect(calls.at(-1)!.body).toMatchObject({ commit_title: 'fix: Ruler labels at high zoom (#9)', commit_message: 'Closes #7' });
+    expect(calls.at(-1)!.body).toEqual({ ...required, commit_message: 'fix: Ruler labels at high zoom\n\nCloses #7' });
+  });
+
+  it.each([
+    ['disabled merge commits', { base: { repo: { allow_merge_commit: false } } }, 405],
+    ['a new head', { head: { sha: 'd'.repeat(40) } }, 409],
+  ] as const)('leaves a draft untouched when it detects %s', async (_, extra, status) => {
+    const { github, calls } = setup({ [`GET ${R}/pulls/9`]: { body: pull(9, null, extra) } }, {}, true);
+    await expect(github.mergePullRequest(repo, 9, SHA, null)).rejects.toMatchObject({ status });
+    expect(calls.map((call) => call.route)).toEqual([`GET ${R}/pulls/9`]);
+  });
+
+  it('rejects a retargeted PR before undrafting or merging, even at the exact reviewed head', async () => {
+    const { github, calls } = setup({ [`GET ${R}/pulls/9`]: { body: pull(9, null) } }, {}, true);
+    await expect(github.mergePullRequest(repo, 9, SHA, null, 'release')).rejects.toMatchObject({ status: 409, message: expect.stringContaining('target branch') });
+    expect(calls.map((call) => call.route)).toEqual([`GET ${R}/pulls/9`]);
+  });
+
+  it.each([405, 200])('never switches methods or declares success when a merge is refused (HTTP %s)', async (status) => {
+    const { github, calls } = setup({
+      [`GET ${R}/pulls/9`]: { body: pull(9, null, { draft: false, title: 'Rulers', body: null }) },
+      [`PUT ${R}/pulls/9/merge`]: { status, body: { merged: false, message: 'Linear history is required' } },
+    });
+    await expect(github.mergePullRequest(repo, 9, SHA, null)).rejects.toMatchObject({ status: 405 });
+    expect(calls.filter((c) => c.route.startsWith('PUT')).map((c) => c.body)).toEqual([
+      { sha: SHA, merge_method: 'merge', commit_title: 'Merge pull request #9', commit_message: 'Rulers' },
+    ]);
   });
 
   it('deletes a branch only while it is at the given commit and no open pull request needs it', async () => {

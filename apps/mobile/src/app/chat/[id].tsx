@@ -1,20 +1,22 @@
 import { accepted } from '@craftops/api-client';
-import { CHAT_IMAGE, CHAT_LIMITS, RUN_ENDED, chatEntries, choiceAnswer, openChoices, runSteps, splitChat, taskRef, toolLabel, type ChatChoice, type ChatEntry, type ChatMessage, type Run, type Task } from '@craftops/contracts';
+import { CHAT_IMAGE, CHAT_LIMITS, RUN_ENDED, canSendFixes, chatEntries, choiceAnswer, openChoices, splitChat, taskRef, type ChatChoice, type ChatEntry, type ChatMessage, type Run, type Task } from '@craftops/contracts';
 import { layout, radius, space } from '@craftops/design-tokens';
 import { Stack, useLocalSearchParams } from 'expo-router';
-import { useMemo, useRef, useState, type ComponentRef } from 'react';
+import { useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { FileChip, FileTray, Picture, useFiles } from '@/components/Files';
 import { Markdown } from '@/components/Markdown';
+import { RunWork, Steps } from '@/components/RunWork';
+import { SendFixes } from '@/components/SendFixes';
 import { StatusStrip } from '@/components/StatusStrip';
 import { Button, IconButton, ListPlaceholder, Note, T } from '@/components/ui';
 import { controlBlock } from '@/lib/actions';
 import { ROLE_LABELS, formatSyncTime } from '@/lib/format';
 import { confirmed } from '@/lib/perform';
-import { repoLabel } from '@/lib/selectors';
-import { errorMessage, getActive, useRealtime, useRunLog } from '@/lib/session';
+import { repoLabel, selectRunningRun } from '@/lib/selectors';
+import { getActive, useRealtime, useRunLog } from '@/lib/session';
 import { useTaskDetail } from '@/lib/task-detail';
 import { type, useColors } from '@/lib/theme';
 
@@ -104,73 +106,6 @@ function Choices({ task, choices, block }: { task: Task; choices: readonly ChatC
 const NO_LINES: readonly string[] = [];
 /** how close to the end of the thread still counts as being at the end, in points */
 const END_SLACK = 80;
-/** how much of a working run a phone shows: its latest steps, or the end of a validation's output */
-const STEPS_SHOWN = 40;
-
-/** What a run logged: what the agent said and every tool it used, the way a coding agent shows its own work. */
-function Steps({ run, lines }: { run: Run; lines: readonly string[] }) {
-  const c = useColors();
-  // a validation run prints what the repository's own commands print: shown as it is
-  const output = run.role === 'validate';
-  const steps = useMemo(() => (output ? [] : runSteps(lines).slice(-STEPS_SHOWN)), [output, lines]);
-  if (output) {
-    return lines.length > 0 ? (
-      <View style={[styles.output, { backgroundColor: c.surfaceRaised }]}>
-        <T variant="mono" selectable>
-          {lines.slice(-STEPS_SHOWN).join('\n')}
-        </T>
-      </View>
-    ) : null;
-  }
-  return steps.map((step, index) =>
-    step.kind === 'tool' ? (
-      <View key={index} accessible accessibilityLabel={`${toolLabel(step.name)} ${step.summary}`} style={styles.tool}>
-        <T variant="secondary" color="textMuted" weight="semibold">
-          {toolLabel(step.name)}
-        </T>
-        <T variant="mono" color="textMuted" numberOfLines={1} style={styles.fill}>
-          {step.summary}
-        </T>
-      </View>
-    ) : (
-      <T key={index} selectable>
-        {step.text}
-      </T>
-    ),
-  );
-}
-
-/** A finished run in the thread: closed until asked for, so a long task stays readable. Its steps are read from the server when it is opened. */
-function RunWork({ run }: { run: Run }) {
-  const c = useColors();
-  const [open, setOpen] = useState(false);
-  const [lines, setLines] = useState<readonly string[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const toggle = () => {
-    setOpen(!open);
-    setError(null);
-    if (open || lines) return;
-    getActive()
-      .client.api.runLog(run.taskId, run.id)
-      .then(setLines, (err: unknown) => setError(errorMessage(err, 'What it did could not be loaded.')));
-  };
-  return (
-    <>
-      <Button label={open ? 'Hide what it did' : 'Show what it did'} pending={open && !lines && !error} onPress={toggle} style={styles.start} />
-      {open && error ? (
-        <Note tone="danger" icon="warning">
-          {error}
-        </Note>
-      ) : null}
-      {open && lines ? (
-        <View style={[styles.steps, { borderLeftColor: c.border }]}>
-          <Steps run={run} lines={lines} />
-        </View>
-      ) : null}
-    </>
-  );
-}
-
 /** The run that is working, as it happens. */
 function Working({ run }: { run: Run }) {
   const c = useColors();
@@ -281,7 +216,7 @@ export default function ChatScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const c = useColors();
   const { live, task, detail, loadError, load } = useTaskDetail(id);
-  const running = useRealtime((s) => s.snapshot?.runs.find((run) => run.taskId === id && run.status === 'running') ?? null);
+  const running = useRealtime((s) => selectRunningRun(s, id) ?? null);
   const repo = useRealtime((s) => s.snapshot?.repos.find((r) => r.id === task?.repoId));
   // where this screen starts below the header: the keyboard padding is measured from the top of the window
   const root = useRef<ComponentRef<typeof View>>(null);
@@ -336,6 +271,7 @@ export default function ChatScreen() {
               <Entry key={entry.key} entry={entry} repo={slug} />
             ))}
             {choices.length > 0 ? <Choices task={task} choices={choices} block={block} /> : null}
+            {!running && canSendFixes(task) ? <SendFixes source={task} messages={detail.messages} disabled={block !== null} /> : null}
             {running ? <Working run={running} /> : null}
           </ScrollView>
         )}
@@ -368,10 +304,6 @@ const styles = StyleSheet.create({
   choice: { gap: space[1], minHeight: layout.touchTarget, justifyContent: 'center', paddingHorizontal: space[5], paddingVertical: space[4], borderWidth: 1, borderRadius: radius.md },
   working: { flexDirection: 'row', alignItems: 'center', gap: space[4] },
   work: { gap: space[4] },
-  steps: { gap: space[4], paddingLeft: space[5], borderLeftWidth: StyleSheet.hairlineWidth },
-  start: { alignSelf: 'flex-start' },
-  tool: { flexDirection: 'row', alignItems: 'baseline', gap: space[3] },
-  output: { paddingHorizontal: space[5], paddingVertical: space[4], borderRadius: radius.md },
   controls: { gap: space[4], paddingHorizontal: space[5], paddingVertical: space[4], borderTopWidth: StyleSheet.hairlineWidth },
   queue: { borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.md, paddingLeft: space[5], paddingRight: space[2], paddingVertical: space[2] },
   queueRow: { flexDirection: 'row', alignItems: 'center', gap: space[4], minHeight: layout.touchTarget },

@@ -10,7 +10,7 @@ import type { DemoSeed, DemoWorkItem } from './types';
  */
 export function tinyDemoSeed(now: number): DemoSeed {
   const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
-  const repo: Repo = { id: 'tinycraft', owner: 'artcraft-demo', name: 'tinycraft', defaultBranch: 'main', enabled: true, mode: 'draft_pr', autoStart: true, priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null };
+  const repo: Repo = { id: 'tinycraft', owner: 'artcraft-demo', name: 'tinycraft', defaultBranch: 'main', enabled: true, mode: 'draft_pr', autoStart: true, parity: null, parityStatus: null, priority: 2, policyOverride: null, health: 'ok', healthDetail: null, lastSyncedAt: null };
   const slug = 'artcraft-demo/tinycraft';
   const base = fakeSha(`${slug}:main`);
   const file = (path: string): ChangedFile => ({ path, status: 'modified', additions: 4, deletions: 1 });

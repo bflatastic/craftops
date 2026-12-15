@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHarness, makeRepo, makeSnapshot, makeTask, type Harness } from '../test/harness';
-import { NAV } from './router';
+import { NAV, relatedTaskPath, taskBackPath, workspacePath, workspaceTaskPath } from './router';
 import { Shell } from './Shell';
 
 let h: Harness;
@@ -166,6 +166,72 @@ describe('offline', () => {
 });
 
 describe('navigation', () => {
+  it('offers the flow diagram from Overview, the sidebar, g f and the command palette', async () => {
+    await h.connect();
+    h.render(<Shell />);
+    expect(screen.getByRole('link', { name: 'Open workspace' }).getAttribute('href')).toBe('#/workspace');
+    fireEvent.keyDown(document.body, { key: 'g' });
+    fireEvent.keyDown(document.body, { key: 'f' });
+    expect(location.hash).toBe('#/workspace');
+    expect(screen.getByRole('link', { name: 'Workspace', current: 'page' })).toBeTruthy();
+    fireEvent.keyDown(document.body, { key: 'k', ctrlKey: true });
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Search commands and tasks' }), { target: { value: 'flow diagram' } });
+    expect(screen.getByRole('option', { name: /Go to Workspace flow diagram/ })).toBeTruthy();
+  });
+
+  it('opens a running agent directly and keeps the selection when creating a task', async () => {
+    await h.connect();
+    h.render(<Shell />, '#/agents');
+    fireEvent.click(await screen.findByRole('link', { name: 'View Slot 1 in workspace' }));
+    expect(location.hash).toBe('#/workspace?task=t2&focus=t2&run=run1');
+    fireEvent.keyDown(document.body, { key: 'n' });
+    expect(location.hash).toBe('#/workspace?task=t2&focus=t2&run=run1&new=1');
+  });
+
+  it.each([
+    ['#/workspace', '#/workspace?task=t3&focus=t3'],
+    ['#/', '#/tasks/t3'],
+  ])('opens a task found in the command palette from %s at %s', async (from, to) => {
+    await h.connect();
+    h.render(<Shell />, from);
+    fireEvent.keyDown(document.body, { key: 'k', ctrlKey: true });
+    const input = await screen.findByRole('combobox', { name: 'Search commands and tasks' });
+    fireEvent.change(input, { target: { value: 'Flaky upload test' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(location.hash).toBe(to));
+  });
+
+  it('shows diagram controls in the shortcut sheet when using the workspace', async () => {
+    await h.connect();
+    h.render(<Shell />, '#/workspace');
+    fireEvent.keyDown(document.body, { key: '?' });
+    const sheet = within(await screen.findByRole('dialog', { name: 'Keyboard shortcuts' }));
+    expect(sheet.getByText('Move between cards')).toBeTruthy();
+    expect(sheet.getByText('Fit the diagram')).toBeTruthy();
+    expect(sheet.queryByText('Select a range')).toBeNull();
+  });
+
+  it('keeps the workspace selection, filters and search intact through full tasks and nested blockers', async () => {
+    const search = 'task=t2&run=run1&repo=r1&q=%23one%20%26%20two&filter=running';
+    const detail = workspaceTaskPath('t2', search);
+    const blocker = relatedTaskPath('t3', 't2', detail.split('?')[1]!);
+    expect(taskBackPath(blocker.split('?')[1]!)).toBe(detail);
+    expect(workspacePath({ task: 'a&b', run: 'r?2', repo: 'repo #1' })).toBe('/workspace?task=a%26b&focus=a%26b&run=r%3F2&repo=repo+%231');
+    await h.connect();
+    h.render(<Shell />, `#${detail}`);
+    expect((await screen.findByRole('link', { name: 'Back to workspace' })).getAttribute('href')).toBe(`#/workspace?${search}`);
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(location.hash).toBe(`#/workspace?${search}`);
+  });
+
+  it('opens the workflow tree from anywhere with g w', async () => {
+    await h.connect();
+    h.render(<Shell />);
+    fireEvent.keyDown(document.body, { key: 'g' });
+    fireEvent.keyDown(document.body, { key: 'w' });
+    expect(await screen.findByRole('tree', { name: 'Workflow tree' })).toBeTruthy();
+    expect(location.hash).toBe('#/tasks?view=tree');
+  });
   it.each(NAV)('renders $label at $path', async (item) => {
     await h.connect();
     h.render(<Shell />, `#${item.path}`);
@@ -183,6 +249,7 @@ describe('navigation', () => {
     await h.connect();
     h.render(<Shell />, '#/tasks/t3?status=g%3Aattention');
     await waitFor(() => expect(screen.getByRole('complementary', { name: 'Task detail' })).toBeTruthy());
+    expect(screen.getByRole('link', { name: 'Show in workspace' }).getAttribute('href')).toBe('#/workspace?task=t3&focus=t3');
     expect(within(screen.getByRole('complementary', { name: 'Task detail' })).getByText('Tests failed three times in a row')).toBeTruthy();
     fireEvent.keyDown(document.body, { key: 'Escape' });
     await waitFor(() => expect(location.hash).toBe('#/tasks?status=g%3Aattention'));

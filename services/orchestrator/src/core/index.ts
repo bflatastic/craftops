@@ -3,8 +3,8 @@ import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { backup as sqliteBackup } from 'node:sqlite';
-import { KIND_LABELS, PARKED_STATES, RuleFile, awaitsApproval, awaitsStart, canFollowUp, canRetry, canRunNow, canTransition, chatFilesProblem, isTerminal, ownWork, repoSlug, resumeTarget, ruleFilesProblem, taskRef } from '@craftops/contracts';
-import type { ActionResult, Actor, Change, Finding, NewTaskBody, Policy, PolicyDocument, PolicyIssue, PolicyUpdate, Repo, SendMessageBody, ServerStatus, SetupItem, Task, TaskAction, TaskState } from '@craftops/contracts';
+import { FIXES_SENT, KIND_LABELS, PARKED_STATES, RuleFile, awaitsApproval, awaitsStart, canFollowUp, canRetry, canRunNow, canTransition, chatFilesProblem, fixTargets, isTerminal, mergedEarly, ownWork, repoSlug, resumeTarget, ruleFilesProblem, taskRef } from '@craftops/contracts';
+import type { ActionResult, Actor, Change, Finding, NewTaskBody, Policy, PolicyDocument, PolicyIssue, PolicyUpdate, Repo, SendFixes, SendMessageBody, ServerStatus, SetupItem, Task, TaskAction, TaskState } from '@craftops/contracts';
 import { DEFAULT_POLICY_YAML, DEFAULT_RULE_FILES, DEFAULT_WORKFLOW_MD, RULE_FILES_VERSION, resolvePolicy, upgradeRuleFiles, upgradeWorkflowMd } from '@craftops/policy';
 import { heldAlone, scopesOverlap } from '@craftops/scheduler';
 import { DEMO_POLICY_YAML, buildDemoSeed } from '@craftops/test-fixtures';
@@ -12,11 +12,13 @@ import type { DemoSeed } from '@craftops/test-fixtures';
 import { migrate, openDb } from '../db';
 import { attachmentDir, attachmentPath } from './chat';
 import { createEngine, errorText } from './engine';
-import { TRIAGE_DECLINED, mergedEarly } from './pipeline';
+import { TRIAGE_DECLINED } from './pipeline';
 import { followUpBrief } from './prompts';
 import type { Ctx } from './engine';
 import { MIGRATIONS } from './migrations';
 import { INELIGIBLE, createReconciler } from './reconcile';
+import { createReferences } from './references';
+import { createRoadmaps } from './roadmap';
 import { FRESH_TASK, SYSTEM, createStore } from './store';
 import type { Core, CoreOptions } from './types';
 import { usageReport, usageSummary } from './usage';
@@ -78,7 +80,7 @@ export function createCore(opts: CoreOptions): Core {
 
   const ctx: Ctx = {
     opts, store, now, policy, policyVersion, paused, attachmentsDir, ports: opts.ports,
-    pause: (reason) => void setPaused(true, reason, SYSTEM),
+    references: createReferences(github, now),
     workflowMd: () => store.policies.latest(null)?.workflowMd ?? DEFAULT_WORKFLOW_MD,
     // a fix a person wrote out is a defect to find and repair: the rules for issues, of which the ones for bug fixes are part
     ruleFiles: (repoId, kind) => [...ownRuleFiles(null), ...ownRuleFiles(repoId)].filter((file) => file.appliesTo === 'all' || file.appliesTo === (kind === 'fix' ? 'issue' : kind)),
@@ -90,6 +92,7 @@ export function createCore(opts: CoreOptions): Core {
     for (const change of changes) if (change.entity === 'task' && isTerminal(change.data.state)) engine.removeWorkspace(change.data.id);
   });
   const reconciler = createReconciler(ctx, engine);
+  const roadmaps = createRoadmaps(ctx, engine);
 
   /** Stops the task's run and parks the task until someone resumes it. */
   const pauseTask = (task: Task, detail: string, input: { actor?: Actor; reason: string }) => {
@@ -197,6 +200,7 @@ export function createCore(opts: CoreOptions): Core {
       const row = store.policies.add({ repoId, yaml, workflowMd: repoId === null ? (input.workflowMd ?? ctx.workflowMd()) : null, ruleFiles, author: actor.id, note: input.note ?? null });
       if (repo) store.saveRepo({ ...repo, policyOverride: yaml.trim() ? yaml : null });
       effective.clear();
+      roadmaps.policyChanged();
       store.event({ type: 'policy.updated', repoId, actor, message: `${repo ? `Policy override for ${repoSlug(repo)}` : 'Global policy'} updated to version ${row.version}`, data: { version: row.version, note: row.note } });
       serverChanged();
       // the budget shown next to the spend is one of the rules
@@ -328,6 +332,45 @@ export function createCore(opts: CoreOptions): Core {
       return { taskId: id, ok: error === null, error };
     } catch (error) {
       return { taskId: id, ok: false, error: errorText(error) };
+    }
+  }
+
+  /** Snapshot the stopped workspace, then change both tasks atomically. No git or network calls inside the write. */
+  async function sendFixes(id: string, input: SendFixes, actor: Actor): Promise<ActionResult> {
+    const fail = (error: string): ActionResult => ({ taskId: id, ok: false, error });
+    const source = store.task(id);
+    const target = store.task(input.targetTaskId);
+    if (!source || !target || !fixTargets(source, [target]).length) return fail('Choose unpublished, stopped work and a reviewed PR awaiting changes in the same repository.');
+    if (source.headSha !== input.sourceHeadSha || target.headSha !== input.targetHeadSha) return fail('A commit changed. Refresh and select the PR again.');
+    if (engine.foreignHead(source)) return fail('Someone else pushed to the source branch.');
+    const busy = () => [id, target.id].some((key) => engine.isBusy(key) || engine.hasWorker(key));
+    if (busy()) return fail('An agent is still working on one of these tasks. Wait for it to finish.');
+    try {
+      const repoPolicy = policy(source.repoId);
+      const reference = await engine.prepareTransfer(source, target);
+      return store.write(() => {
+        if (source.version !== store.task(id)?.version || target.version !== store.task(target.id)?.version || busy() ||
+          policy(source.repoId) !== repoPolicy || !store.repo(source.repoId)?.enabled || store.repo(source.repoId)?.mode !== 'draft_pr') {
+          return fail('The tasks or repository changed. Refresh and select the PR again.');
+        }
+        const reason = `${FIXES_SENT}${target.number}. Original work kept here.`;
+        const data = { sourceId: id, targetId: target.id, sourceSha: source.headSha, targetSha: target.headSha };
+        if (source.state === 'paused') {
+          store.updateTask(id, { stateReason: reason });
+          store.event({ type: 'task.fixes_sent', repoId: source.repoId, taskId: id, actor, message: reason, data });
+        } else store.transition(id, 'paused', { actor, reason, data });
+        store.backoffs.clear('task', target.id);
+        store.note.set('fix_gave_up', target.id, null);
+        store.note.set('fix_up_to_date', target.id, null);
+        store.note.set('fix_transfer', target.id, JSON.stringify(reference));
+        store.transition(target.id, 'revising', {
+          actor, reason: `Adapting fixes and tests from ${taskRef(source)} for PR #${target.number}`, data,
+          patch: { attempts: 0, revision: 1, startedAt: target.startedAt ?? store.iso() },
+        });
+        return { taskId: target.id, ok: true, error: null };
+      });
+    } catch (error) {
+      return fail(errorText(error));
     }
   }
 
@@ -496,8 +539,19 @@ export function createCore(opts: CoreOptions): Core {
 
   /* ───── loop ───── */
   let accountsRead = -Infinity;
+  let previousAccounts = accounts?.list() ?? [];
   accounts?.onChange(() => {
-    if (!stopped) store.batch(() => store.changed({ entity: 'accounts', data: accounts.list() }));
+    if (stopped) return;
+    const current = accounts.list();
+    for (const account of current) {
+      if (account.state !== 'ready' || account.outUntil !== null) continue;
+      const old = previousAccounts.find((a) => a.id === account.id && a.email === account.email);
+      if (old?.outUntil && old.limits.some((l) => l.percent >= 100 && account.limits.some((n) => n.label === l.label && n.percent < 100))) {
+        engine.quotaRestored(account.provider);
+      }
+    }
+    previousAccounts = current;
+    store.batch(() => store.changed({ entity: 'accounts', data: current }));
   });
   let ticking: Promise<void> | null = null;
   let timer: NodeJS.Timeout | null = null;
@@ -505,7 +559,7 @@ export function createCore(opts: CoreOptions): Core {
     stopped
       ? Promise.resolve()
       : (ticking ??= (async () => {
-          if (accounts && now() - accountsRead >= ACCOUNTS_EVERY_MS) {
+          if (accounts && now() - accountsRead >= (engine.waitingForQuota() ? 60_000 : ACCOUNTS_EVERY_MS)) {
             accountsRead = now();
             // not waited for: work never depends on what the limits read
             void accounts.refresh().catch(() => {});
@@ -513,6 +567,7 @@ export function createCore(opts: CoreOptions): Core {
           await reconciler.ifDue();
           takeUpMessages();
           followUpMerged();
+          roadmaps.replenish();
           await engine.watchDisk();
           engine.schedule();
         })().finally(() => {
@@ -547,6 +602,7 @@ export function createCore(opts: CoreOptions): Core {
         accounts: accounts?.list() ?? [],
       };
     },
+    mergedPullRequests: store.mergedPullRequests,
     taskDetail(id) {
       const task = store.task(id);
       if (!task) return null;
@@ -568,7 +624,7 @@ export function createCore(opts: CoreOptions): Core {
     },
     runLog: (id, runId) => store.runLog.of(id, runId),
     createTask,
-    taskAction,
+    taskAction, sendFixes,
     sendMessage, sendQueuedNow, removeMessage,
     attachment(id, messageId, index) {
       const message = store.chat.of(id).find((m) => m.id === messageId);
@@ -598,32 +654,16 @@ export function createCore(opts: CoreOptions): Core {
         if (policyOverride !== undefined && (policyOverride ?? '') !== (repo.policyOverride ?? '')) updatePolicy({ repoId: id, yaml: policyOverride ?? '' }, actor);
         const enabling = !repo.enabled && patch.enabled === true;
         // a newly enabled repository is listed in full: the marker of an earlier time would hide what was deleted or missed since
-        const next = store.saveRepo({ ...store.repo(id)!, ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)), ...(enabling && { lastSyncedAt: null }) });
+        const settings = { ...store.repo(id)!, ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)), ...(enabling && { lastSyncedAt: null }) };
+        const next = store.saveRepo(roadmaps.update(repo, settings));
         if (repo.enabled && !next.enabled) engine.cancelRuns('Repository was disabled', (run) => run.repoId === id);
         // enabling is not starting: what is found is listed, and a task begins when a person starts it, unless the repository is set to start work by itself
         if (next.enabled) reconciler.markDirty(id);
-        store.event({ type: 'repo.updated', repoId: id, actor, message: `${repoSlug(next)} settings changed`, data: { enabled: next.enabled, mode: next.mode, autoStart: next.autoStart, priority: next.priority } });
+        store.event({ type: 'repo.updated', repoId: id, actor, message: `${repoSlug(next)} settings changed`, data: { enabled: next.enabled, mode: next.mode, autoStart: next.autoStart, priority: next.priority, ...(patch.parity !== undefined && { parity: next.parity }) } });
         return next;
       });
     },
-    readRoadmap(repoId, actor) {
-      return store.write((): ActionResult => {
-        const refuse = (error: string): ActionResult => ({ taskId: '', ok: false, error });
-        const repo = store.repo(repoId);
-        if (!repo) return refuse('Repository not found');
-        if (!repo.enabled) return refuse('Enable this repository first.');
-        if (store.tasksIn(repo.id).some((t) => t.kind === 'roadmap' && !isTerminal(t.state))) return refuse('The roadmap of this repository is already being read.');
-        const number = Number(store.meta.get(`roadmap_seq:${repo.id}`) ?? 0) + 1;
-        store.meta.set(`roadmap_seq:${repo.id}`, String(number));
-        const at = store.iso();
-        const task = store.insertTask({
-          // asked for by a person, so it does not wait to be started
-          ...FRESH_TASK, id: randomUUID(), repoId: repo.id, kind: 'roadmap', number, title: 'Find features in the roadmap documents', url: `https://github.com/${repo.owner}/${repo.name}`, author: actor.id, startedAt: at, priority: 1, policyVersion: policyVersion(), createdAt: at,
-        });
-        store.event({ type: 'roadmap.requested', repoId: repo.id, taskId: task.id, actor, message: `${actor.id} asked for the roadmap of ${repoSlug(repo)} to be read` });
-        return { taskId: task.id, ok: true, error: null };
-      });
-    },
+    readRoadmap: roadmaps.readRoadmap,
     async syncRepos(actor) {
       const listed = await github.listRepos();
       store.write(() => {
@@ -632,7 +672,7 @@ export function createCore(opts: CoreOptions): Core {
           const existing = known.find((r) => r.owner === owner && r.name === name);
           if (existing?.defaultBranch === defaultBranch) continue;
           // new repositories start disabled and read-only: activation is always an explicit human step
-          const added: Repo = { id: `${owner}--${name}`.toLowerCase(), owner, name, defaultBranch, enabled: false, mode: 'read_only', autoStart: false, priority: 2, policyOverride: null, health: 'unknown', healthDetail: null, lastSyncedAt: null };
+          const added: Repo = { id: `${owner}--${name}`.toLowerCase(), owner, name, defaultBranch, enabled: false, mode: 'read_only', autoStart: false, parity: null, parityStatus: null, priority: 2, policyOverride: null, health: 'unknown', healthDetail: null, lastSyncedAt: null };
           store.saveRepo(existing ? { ...existing, defaultBranch } : added);
         }
         store.event({ type: 'repos.synced', actor, message: `Repository list synced from GitHub (${listed.length} visible)`, data: { count: listed.length } });

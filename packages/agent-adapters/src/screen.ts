@@ -4,7 +4,7 @@ import { extname, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import type { ScreenAction, ScreenPort } from '@craftops/contracts';
+import type { ScreenPort } from '@craftops/contracts';
 import { escapes } from './tool-policy';
 
 /** Added to the instructions of a run that has the screen tools. */
@@ -39,14 +39,14 @@ export interface ScreenDriverOptions {
 
 /** Looked at, never touched: a browser is signed in to GitHub and everything else as the person, and the rest decides what this service or the computer may do. */
 const LOOK_ONLY = new Set([
-  ...['chrome', 'msedge', 'firefox', 'brave', 'opera', 'vivaldi', 'arc', 'iexplore', 'msedgewebview2', 'chromium', 'zen', 'librewolf', 'waterfox', 'thorium'],
-  ...['craftops-desktop', 'claude', 'codex', 'taskmgr', 'regedit', 'mmc', 'systemsettings', 'consent', 'credentialuibroker', 'lockapp', 'securityhealthui', '1password', 'bitwarden', 'keepass', 'keepassxc'],
+  'chrome', 'msedge', 'firefox', 'brave', 'opera', 'vivaldi', 'arc', 'iexplore', 'msedgewebview2', 'chromium', 'zen', 'librewolf', 'waterfox', 'thorium',
+  'craftops-desktop', 'claude', 'codex', 'taskmgr', 'regedit', 'mmc', 'systemsettings', 'consent', 'credentialuibroker', 'lockapp', 'securityhealthui', '1password', 'bitwarden', 'keepass', 'keepassxc',
 ]);
 /** One left click at a time and the wheel: anything typed here is a command, and a double click in a folder runs a file. */
 const CLICK_ONLY = new Set([
-  ...['windowsterminal', 'wt', 'cmd', 'powershell', 'powershell_ise', 'pwsh', 'conhost', 'openconsole', 'mintty', 'bash', 'wsl', 'alacritty', 'wezterm-gui', 'hyper', 'tabby', 'warp'],
-  ...['code', 'cursor', 'windsurf', 'zed', 'devenv', 'idea64', 'webstorm64', 'pycharm64', 'rider64', 'clion64', 'goland64', 'rustrover64', 'phpstorm64', 'studio64', 'sublime_text', 'notepad++'],
-  ...['explorer', 'searchhost', 'searchapp', 'startmenuexperiencehost', 'shellexperiencehost'],
+  'windowsterminal', 'wt', 'cmd', 'powershell', 'powershell_ise', 'pwsh', 'conhost', 'openconsole', 'mintty', 'bash', 'wsl', 'alacritty', 'wezterm-gui', 'hyper', 'tabby', 'warp',
+  'code', 'cursor', 'windsurf', 'zed', 'devenv', 'idea64', 'webstorm64', 'pycharm64', 'rider64', 'clion64', 'goland64', 'rustrover64', 'phpstorm64', 'studio64', 'sublime_text', 'notepad++',
+  'explorer', 'searchhost', 'searchapp', 'startmenuexperiencehost', 'shellexperiencehost',
 ]);
 type Tier = 'look' | 'click' | 'full';
 /** a window whose program cannot be told (it runs as administrator, or there is none) is not touched */

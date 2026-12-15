@@ -17,9 +17,12 @@ export default function RootLayout() {
       <Stack screenOptions={{ headerShadowVisible: false, headerBackButtonDisplayMode: 'minimal' }}>
         <Stack.Protected guard={paired} redirectTo="/welcome">
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen name="workspace" options={{ title: 'Workspace' }} />
+          <Stack.Screen name="merged" options={{ title: 'Merged PRs' }} />
           <Stack.Screen name="tasks/[id]" options={{ title: 'Task' }} />
           <Stack.Screen name="chat/[id]" options={{ title: 'Chat' }} />
           <Stack.Screen name="new-task" options={{ title: 'New task' }} />
+          <Stack.Screen name="compare" options={{ title: 'Compare reference app' }} />
           <Stack.Screen name="repositories" options={{ title: 'Repositories' }} />
           <Stack.Screen name="rules" options={{ title: 'Rules' }} />
           <Stack.Screen name="accounts" options={{ title: 'Claude accounts' }} />

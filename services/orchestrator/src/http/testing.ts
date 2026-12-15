@@ -87,7 +87,9 @@ export function createStubCore(): StubCore {
     },
 
     snapshot: (): Snapshot => ({ seq: stub.seq, server: { ...server }, repos: [repo], tasks: [task], runs: [], usage: stub.usageSummary, recentEvents: [], accounts: [] }),
+    mergedPullRequests: () => [makeTask({ kind: 'pr_review', state: 'completed', finishedAt: AT })],
     taskDetail: (id) => (id === task.id ? { task, timeline: [], runs: [], checks: [], findings: [], changedFiles: [], diff: null, logTail: [], blockedByTaskIds: [], reviewStale: false, messages: [], chatClosed: null, runLogs: [] } : null),
+    sendFixes: async (_id, input) => ({ taskId: input.targetTaskId, ok: true, error: null }),
     sendMessage: async (id, input, _actor, author) => {
       stub.sent.push({ taskId: id, author, text: input.text, now: input.now, files: input.attachments.map((file) => file.name) });
       return { taskId: id, ok: id === task.id, error: id === task.id ? null : 'Task not found' };

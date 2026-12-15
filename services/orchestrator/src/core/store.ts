@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { SQLInputValue, SQLOutputValue, StatementSync } from 'node:sqlite';
-import { NOTICE_STATES, RuleFiles, ZERO_USAGE, canTransition, isParked, isTerminal, taskRef } from '@craftops/contracts';
+import { NOTICE_STATES, RuleFiles, ZERO_USAGE, canTransition, isMergedPullRequest, isParked, isTerminal, taskRef } from '@craftops/contracts';
 import type { ActivityEvent, Actor, Change, ChangedFile, ChatMessage, Check, EventQuery, Finding, PolicyVersion, Repo, RuleFile, Run, ScopeLock, Task, TaskState } from '@craftops/contracts';
 import { tx } from '../db';
 import type { Db } from '../db';
@@ -26,11 +26,12 @@ function table<T extends object>(name: string, fields: { [K in keyof T]-?: Kind 
   const cols = entries.map(([field]) => `"${snake(field)}"`);
   return {
     name,
+    withNulls: (...keys: (keyof T)[]) => entries.map(([field], i) => keys.includes(field) ? `NULL AS ${cols[i]}` : cols[i]).join(', '),
     upsert: `INSERT INTO ${name} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')}) ON CONFLICT("${key}") DO UPDATE SET ${cols.map((c) => `${c} = excluded.${c}`).join(', ')}`,
     toRow: (obj: T): SQLInputValue[] =>
       entries.map(([field, kind]) => {
         const value = obj[field] as unknown;
-        if (kind === 'json') return JSON.stringify(value);
+        if (kind === 'json') return value == null ? null : JSON.stringify(value);
         if (kind === 'bool') return value ? 1 : 0;
         return (value ?? null) as SQLInputValue;
       }),
@@ -38,7 +39,7 @@ function table<T extends object>(name: string, fields: { [K in keyof T]-?: Kind 
       Object.fromEntries(
         entries.map(([field, kind]) => {
           const value = row[snake(field)];
-          return [field, kind === 'json' ? JSON.parse(value as string) : kind === 'bool' ? value === 1 : value];
+          return [field, kind === 'json' && value !== null ? JSON.parse(value as string) : kind === 'bool' ? value === 1 : value];
         }),
       ) as T,
   };
@@ -46,7 +47,7 @@ function table<T extends object>(name: string, fields: { [K in keyof T]-?: Kind 
 type Table<T extends object> = ReturnType<typeof table<T>>;
 
 const T = {
-  repos: table<Repo>('repos', { id: 'v', owner: 'v', name: 'v', defaultBranch: 'v', enabled: 'bool', mode: 'v', autoStart: 'bool', priority: 'v', policyOverride: 'v', health: 'v', healthDetail: 'v', lastSyncedAt: 'v' }),
+  repos: table<Repo>('repos', { id: 'v', owner: 'v', name: 'v', defaultBranch: 'v', enabled: 'bool', mode: 'v', autoStart: 'bool', priority: 'v', policyOverride: 'v', health: 'v', healthDetail: 'v', lastSyncedAt: 'v', parity: 'json', parityStatus: 'json' }),
   tasks: table<Task>('tasks', {
     id: 'v', repoId: 'v', kind: 'v', number: 'v', title: 'v', brief: 'v', closesIssue: 'v', url: 'v', author: 'v', contributorOwned: 'bool', labels: 'json', state: 'v', stateReason: 'v', pausedFrom: 'v', startedAt: 'v',
     priority: 'v', complexity: 'v', scope: 'json', dependsOn: 'json', plan: 'v', baseRef: 'v', baseSha: 'v', branch: 'v', headSha: 'v', validatedSha: 'v', reviewedSha: 'v',
@@ -108,8 +109,10 @@ export interface TransitionInput {
  * questions: how often that reporter was asked; there is a limit to it.
  * continues: the commit of someone's pull request that this task's own branch starts from; its pull request replaces theirs and credits them.
  * taken_over: when a person asked to have this pull request of someone else fixed here; it stands in for `publishing.fixReviewedPrs` for this task.
+ * parity_auto: this comparison was scheduled with permission to start its findings. Revoked on opt-out.
+ * reviewed_paths: file names from a contributor PR's reviewed diff. Used only for scheduling.
  */
-export type TaskNote = 'item_closed' | 'covered_by' | 'duplicate_of' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact' | 'fix_base' | 'fix_commits' | 'fix_gave_up' | 'fix_up_to_date' | 'conflict' | 'up_to_date_rounds' | 'ci_skipped' | 'ci_failed' | 'question' | 'questions' | 'commit_title' | 'description' | 'run_now' | 'taken_over' | 'continues' | 'follow_up' | 'followed_from';
+export type TaskNote = 'item_closed' | 'covered_by' | 'duplicate_of' | 'foreign_head' | 'marked_ready' | 'merge_refused' | 'chat_taken' | 'first_contact' | 'fix_base' | 'fix_commits' | 'fix_gave_up' | 'fix_up_to_date' | 'fix_transfer' | 'conflict' | 'up_to_date_rounds' | 'ci_skipped' | 'ci_failed' | 'question' | 'questions' | 'commit_title' | 'description' | 'run_now' | 'taken_over' | 'continues' | 'follow_up' | 'followed_from' | 'parity_auto' | 'reviewed_paths' | 'preflight' | 'merge_probe';
 
 export type Store = ReturnType<typeof createStore>;
 
@@ -232,6 +235,22 @@ export function createStore(db: Db, now: () => number) {
   }
 
   /* ───── tasks ───── */
+  /** Read full history on demand without loading long plans and briefs into the list. */
+  const mergeQuery = `SELECT ${T.tasks.withNulls('plan', 'brief')} FROM tasks
+    WHERE state IN ('completed', 'closed') AND (kind = 'pr_review' OR pr_number IS NOT NULL)`;
+  function mergedPullRequests(): Task[] {
+    const latest = (a: Task, b: Task) => (b.finishedAt ?? '').localeCompare(a.finishedAt ?? '') || a.id.localeCompare(b.id);
+    const unique = new Map<string, Task>();
+    for (const row of sql(mergeQuery).iterate()) {
+      const task = T.tasks.fromRow(row);
+      if (!isMergedPullRequest(task)) continue;
+      // A review and its originating task may both track the same PR. Prefer the completed task.
+      const key = `${task.repoId}#${task.prNumber ?? task.number}`;
+      const prior = unique.get(key);
+      if (!prior || (prior.state === task.state ? latest(task, prior) < 0 : task.state === 'completed')) unique.set(key, task);
+    }
+    return [...unique.values()].sort(latest);
+  }
   const task = (id: string) => first(T.tasks, 'WHERE id = ?', id);
   function saveTask(next: Task): Task {
     const stored = { ...next, version: next.version + 1, updatedAt: iso() };
@@ -256,7 +275,9 @@ export function createStore(db: Db, now: () => number) {
       if (!canTransition(current.state, to)) throw new Error(`Illegal transition ${current.state} → ${to} for task ${id}`);
       const reason = input.reason ?? null;
       const next = saveTask({ ...current, ...input.patch, state: to, stateReason: reason, pausedFrom: to === 'paused' ? current.state : null, ...(isTerminal(to) && { finishedAt: iso() }) });
-      if (releasesLocks(to)) sql('DELETE FROM locks WHERE task_id = ?').run(id);
+      if (current.kind === 'pr_review' && (isTerminal(to) || to === 'changes_requested')) note.set('fix_transfer', id, null);
+      if (current.kind === 'pr_review' && (isTerminal(to) || to === 'queued')) note.set('preflight', id, null);
+      if (releasesLocks(to)) unlock(id);
       addEvent({
         type: 'task.transition', level: to === 'failed' ? 'error' : to === 'blocked' ? 'warn' : 'info', repoId: next.repoId, taskId: id, runId: input.runId ?? null, actor: input.actor ?? SYSTEM,
         message: `${taskRef(next)} ${current.state} → ${to}${reason ? `: ${reason}` : ''}`, data: { from: current.state, to, reason, ...input.data },
@@ -334,8 +355,15 @@ export function createStore(db: Db, now: () => number) {
   const lock = (owner: Pick<Task, 'id' | 'repoId'>, paths: string[]) => {
     for (const path of paths) sql('INSERT OR IGNORE INTO locks (task_id, repo_id, path) VALUES (?, ?, ?)').run(owner.id, owner.repoId, path);
   };
+  const unlock = (id: string) => void sql('DELETE FROM locks WHERE task_id = ?').run(id);
 
   /* ───── evidence + artifacts ───── */
+  /** For scheduling only. Avoid loading the entire patch and log for a path comparison. */
+  const changedPaths = (task: Task): string[] => {
+    if (task.kind === 'pr_review') return JSON.parse(note.get('reviewed_paths', task.id) ?? '[]');
+    const row = sql('SELECT changed_files FROM artifacts WHERE task_id = ?').get(task.id);
+    return row ? (JSON.parse(String(row.changed_files)) as ChangedFile[]).map((file) => file.path) : [];
+  };
   const artifact = (taskId: string): Artifact => {
     const row = sql('SELECT diff, changed_files, log_tail FROM artifacts WHERE task_id = ?').get(taskId) as { diff: string | null; changed_files: string; log_tail: string } | undefined;
     return row ? { diff: row.diff, changedFiles: JSON.parse(row.changed_files), logTail: JSON.parse(row.log_tail) } : { diff: null, changedFiles: [], logTail: [] };
@@ -438,8 +466,10 @@ export function createStore(db: Db, now: () => number) {
         changed({ entity: 'task_deleted', data: { id } });
       }),
     tasks: (): Task[] => select(T.tasks, 'ORDER BY created_at, id'),
+    mergedPullRequests,
     recentlyFinishedTasks: (limit: number): Task[] => select(T.tasks, "WHERE state IN ('completed', 'cancelled', 'superseded', 'closed') ORDER BY finished_at DESC LIMIT ?", limit),
-    openTasks: (): Task[] => select(T.tasks, "WHERE state NOT IN ('completed', 'cancelled', 'superseded', 'closed') ORDER BY created_at, id"),
+    openTasks: (filter?: Pick<Task, 'repoId' | 'kind'>): Task[] =>
+      select(T.tasks, `WHERE state NOT IN ('completed', 'cancelled', 'superseded', 'closed') ${filter ? 'AND repo_id = ? AND kind = ?' : ''} ORDER BY created_at, id`, ...(filter ? [filter.repoId, filter.kind] : [])),
     /** One task per issue or PR: the newest row (a reopened item leaves its finished task behind). */
     tasksIn: (repoId: string): Task[] =>
       select(T.tasks, 'AS t WHERE repo_id = ? AND rowid = (SELECT MAX(rowid) FROM tasks WHERE repo_id = t.repo_id AND kind = t.kind AND number = t.number) ORDER BY created_at, id', repoId),
@@ -449,6 +479,7 @@ export function createStore(db: Db, now: () => number) {
 
     repo: (id: string) => first(T.repos, 'WHERE id = ?', id),
     repos: (): Repo[] => select(T.repos, 'ORDER BY owner, name'),
+    parityRepos: (): Repo[] => select(T.repos, 'WHERE enabled = 1 AND parity IS NOT NULL'),
     saveRepo: (repo: Repo): Repo => write(() => {
       put(T.repos, repo);
       changed({ entity: 'repo', data: repo });
@@ -464,10 +495,10 @@ export function createStore(db: Db, now: () => number) {
     recentRuns: (limit: number): Run[] => select(T.runs, "WHERE status != 'running' ORDER BY started_at DESC LIMIT ?", limit),
     heartbeat: (run: Pick<Run, 'id' | 'fencingToken'>) => void sql("UPDATE runs SET heartbeat_at = ? WHERE id = ? AND status = 'running' AND fencing_token = ?").run(iso(), run.id, run.fencingToken),
 
-    locks, lock,
+    locks, lock, unlock,
     checksOf: (taskId: string): Check[] => select(T.checks, 'WHERE task_id = ? ORDER BY rowid', taskId),
     findingsOf: (taskId: string): Finding[] => select(T.findings, 'WHERE task_id = ? ORDER BY rowid', taskId),
-    setChecks, setFindings, closeFindings, artifact, setArtifact, runLog, chat,
+    setChecks, setFindings, closeFindings, artifact, setArtifact, changedPaths, runLog, chat,
     publications, backoffs, policies,
 
     /** false when this delivery was already recorded */

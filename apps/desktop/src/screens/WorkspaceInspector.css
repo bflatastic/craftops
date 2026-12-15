@@ -1,0 +1,23 @@
+/* Share the task detail controls, keeping all six tabs and the chat composer in reach in a narrow rail. */
+.workspace-inspector {
+  overflow-wrap: anywhere;
+
+  & [role='tablist'] {
+    justify-content: space-between;
+  }
+
+  & [role='tabpanel'] {
+    min-width: 0;
+  }
+
+  & textarea {
+    max-height: min(9rem, 18dvh);
+  }
+
+  & [role='alert'] {
+    flex: none;
+    max-height: 25%;
+    overflow: auto;
+    padding-block: 0.75rem;
+  }
+}

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import type { ChatMessage } from '@craftops/contracts';
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { SEND_FIXES_NOTE, type ChatMessage } from '@craftops/contracts';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHarness, makeDetail, makeRun, makeTask, NOW, type Harness } from '../test/harness';
 import { TaskChat } from './TaskChat';
@@ -23,6 +23,85 @@ afterEach(() => {
 });
 
 describe('task chat', () => {
+  describe('sending fixes to an existing pull request', () => {
+    const source = makeTask({ number: 87, state: 'blocked', branch: 'agent/issue-87', baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40) });
+    const target = makeTask({
+      id: 'pr90', kind: 'pr_review', number: 90, title: 'Channel rack menus', url: 'https://github.com/acme/app/pull/90', contributorOwned: true, branch: 'feat/menus',
+      state: 'changes_requested', headSha: 'c'.repeat(40), reviewedSha: 'c'.repeat(40), validatedSha: 'c'.repeat(40), reviewVerdict: 'request_changes',
+    });
+    const detail = { ...makeDetail(source), messages: [message({ text: 'Bring these fixes into #90' })] };
+
+    beforeEach(() => {
+      h.push([source, target, { ...target, id: 'pr91', number: 91, title: 'Mixer levels' }, { ...target, id: 'other', repoId: 'r2', title: 'Different repository' }].map((data) => ({ entity: 'task', data })));
+      h.routes.set('POST /tasks/t1/send-fixes', (body) => (sent.push(body), { taskId: 'pr90', ok: true, error: null }));
+    });
+
+    it('suggests the PR in the chat, confirms both revisions, and opens the PR with a route back', async () => {
+      h.render(<TaskChat task={source} detail={detail} />, '#/tasks/t1?repo=r1');
+      expect(screen.getByRole('combobox', { name: 'Existing PR' }).textContent).toContain('#90 Channel rack menus');
+      fireEvent.click(screen.getByRole('button', { name: 'Send fixes to PR' }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Send fixes from #87 to PR #90?' });
+      expect(within(dialog).getByText(SEND_FIXES_NOTE)).toBeTruthy();
+      expect(within(dialog).getByRole('link', { name: 'View PR #90 on GitHub' }).getAttribute('href')).toBe(target.url);
+      expect(sent).toEqual([]);
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Send to PR #90' }));
+      await waitFor(() => expect(location.hash).toBe('#/tasks/pr90?repo=r1&via=t1'));
+      expect(sent).toEqual([{ targetTaskId: target.id, sourceHeadSha: source.headSha, targetHeadSha: target.headSha }]);
+    });
+
+    it('preserves the workspace when opening the destination and prevents double submission', async () => {
+      let resolve!: () => void;
+      h.routes.set('POST /tasks/t1/send-fixes', async (body) => {
+        sent.push(body);
+        await new Promise<void>((done) => { resolve = done; });
+        return { taskId: 'pr90', ok: true, error: null };
+      });
+      h.render(<TaskChat task={source} detail={detail} />, '#/workspace?task=t1&repo=r1');
+      fireEvent.click(screen.getByRole('button', { name: 'Send fixes to PR' }));
+      const confirm = await screen.findByRole('button', { name: 'Send to PR #90' });
+      fireEvent.click(confirm);
+      expect(confirm.getAttribute('aria-busy')).toBe('true');
+      fireEvent.click(confirm);
+      expect(sent).toHaveLength(1);
+      resolve();
+      await waitFor(() => expect(location.hash).toBe('#/tasks/pr90?workspace=task%3Dt1%26repo%3Dr1'));
+    });
+
+    it('only lists eligible PRs in the same repository and keeps a refusal in the dialog', async () => {
+      h.routes.set('POST /tasks/t1/send-fixes', () => ({ taskId: 'pr91', ok: false, error: 'This branch does not allow edits.' }));
+      h.render(<TaskChat task={source} detail={makeDetail(source)} />);
+      expect(screen.getByRole('button', { name: /Send fixes to PR/ }).getAttribute('aria-disabled')).toBe('true');
+      fireEvent.click(screen.getByRole('combobox', { name: 'Existing PR' }));
+      expect((await screen.findAllByRole('option')).map((option) => option.textContent)).toEqual(['#90 Channel rack menus', '#91 Mixer levels']);
+      fireEvent.click(screen.getByRole('option', { name: '#91 Mixer levels' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Send fixes to PR' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Send to PR #91' }));
+      expect((await screen.findByRole('alert')).textContent).toBe('This branch does not allow edits.');
+      expect(screen.getByRole('alertdialog')).toBeTruthy();
+      expect(location.hash).toBe('#/');
+    });
+
+    it('does not follow a moving PR head while waiting for confirmation', async () => {
+      h.render(<TaskChat task={source} detail={detail} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Send fixes to PR' }));
+      const confirm = await screen.findByRole('button', { name: 'Send to PR #90' });
+      act(() => h.push([{ entity: 'task', data: { ...target, version: 2, headSha: 'd'.repeat(40) } }]));
+      fireEvent.click(confirm);
+      expect((await screen.findByRole('alert')).textContent).toContain('pull request changed');
+      expect(sent).toEqual([]);
+    });
+
+    it.each(['viewer', 'offline'])('keeps the control disabled when %s', (reason) => {
+      if (reason === 'viewer') h.session.role = 'viewer';
+      else h.goOffline();
+      h.render(<TaskChat task={source} detail={detail} />);
+      const button = screen.getByRole('button', { name: /Send fixes to PR.*(operator|Offline)/ });
+      expect(button.getAttribute('aria-disabled')).toBe('true');
+      fireEvent.click(button);
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    });
+  });
+
   it('sends on Enter, keeps Shift+Enter for a new line, and clears the field once the server took the message', async () => {
     h.render(<TaskChat task={makeTask()} detail={makeDetail(makeTask())} />);
     fireEvent.change(field(), { target: { value: 'Also cover pinch zoom' } });

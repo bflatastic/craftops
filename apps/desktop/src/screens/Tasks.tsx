@@ -1,18 +1,18 @@
-import { KIND_LABELS, openedAtOf, PRIORITY_LABELS, TASK_STATES, TaskKind, taskRef, type Task } from '@craftops/contracts';
+import { KIND_LABELS, openedAtOf, PRIORITY_LABELS, roadmapDraft, TASK_STATES, TaskKind, taskRef, type Task } from '@craftops/contracts';
 import { STATE_GROUPS, STATE_META } from '@craftops/design-tokens';
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, Bookmark, ExternalLink as ExternalIcon, PanelRight, Plus, SlidersHorizontal, SquareKanban, Table2, Trash2, X } from 'lucide-react';
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Bookmark, ExternalLink as ExternalIcon, ListTree, PanelRight, Plus, SlidersHorizontal, SquareKanban, Table2, Trash2, Workflow, X } from 'lucide-react';
 import { createContext, memo, use, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { useSearch } from 'wouter';
 import { PREF, readPref, usePref, writePref } from '../app/prefs';
-import { navigate, NEW_TASK_ID, taskPath } from '../app/router';
+import { navigate, NEW_TASK_ID, relatedTaskPath, taskBackPath, taskOrigin, taskPath, useHashSearch, workspacePath } from '../app/router';
 import { SnapshotGate } from '../app/Shell';
-import { useGate, useRepoMap, useRepoNames, useRunningRun, useTasks } from '../app/store';
+import { useGate, useQuery, useRepoMap, useRepoNames, useRunningRun, useRunningRunId, useRunningTasks, useTask, useTasks } from '../app/store';
 import { formatAge, formatDateTime, useNow } from '../lib/format';
-import { DEFAULT_DIR, DEFAULT_VIEW, filterTasks, fullText, groupOf, NEEDS_YOU, NOT_STARTED, parseView, serializeView, sortTasks, toggleSelection, type SortKey, type TaskView } from '../lib/tasks';
+import { DEFAULT_DIR, DEFAULT_VIEW, filterTasks, fullText, groupOf, NEEDS_YOU, NOT_STARTED, parseView, RUNNING, serializeView, sortTasks, toggleSelection, type SortKey, type TaskView } from '../lib/tasks';
 import { Button, Checkbox, cn, EmptyState, IconButton, Money, openLink, Popover, RelativeTime, ROW_SELECTED, RowContextMenu, SearchInput, Select, StateIcon, StatusBadge, TextField, VirtualList, VirtualTable, type Column, type MenuItemDef, type SelectOption } from '../ui';
 import { NewTask } from './NewTask';
 import { ActionOutcomeLine, TaskActionButtons, taskMenuItems, useTaskActions } from './taskActions';
 import { TaskDetail } from './TaskDetail';
+import { WorkflowTree } from './WorkflowTree';
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const NO_SAVED: ReadonlyArray<{ name: string; search: string }> = [];
@@ -98,7 +98,8 @@ const makeColumns = (toggle: (id: string, shift: boolean) => void): ReadonlyArra
 /** the column that shows what each sort key orders by; "updated" has no column */
 const SORT_COLUMN: Partial<Record<SortKey, string>> = { state: 'status', priority: 'priority', age: 'age', finished: 'finished', cost: 'cost' };
 
-const STATUS_OPTIONS: ReadonlyArray<SelectOption> = [{ value: '', label: 'All' }, { value: NEEDS_YOU, label: 'Needs your attention' }, { value: NOT_STARTED, label: 'Not started' }, ...STATE_GROUPS.map((g) => ({ value: `g:${g.id}`, label: `Group: ${g.label}` })), ...TASK_STATES.map((s) => ({ value: s, label: STATE_META[s].label }))];
+const STATUS_OPTIONS: ReadonlyArray<SelectOption> = [{ value: '', label: 'All' }, { value: RUNNING, label: 'Running' }, { value: NEEDS_YOU, label: 'Needs your attention' }, { value: NOT_STARTED, label: 'Not started' }, ...STATE_GROUPS.map((g) => ({ value: `g:${g.id}`, label: `Group: ${g.label}` })), ...TASK_STATES.map((s) => ({ value: s, label: STATE_META[s].label }))];
+const LAYOUTS = [['table', 'Table', Table2], ['board', 'Board', SquareKanban], ['tree', 'Tree', ListTree]] as const;
 const KIND_OPTIONS: ReadonlyArray<SelectOption<TaskView['kind']>> = [{ value: '', label: 'All' }, ...TaskKind.options.map((value) => ({ value, label: KIND_LABELS[value] }))];
 const PRIORITY_OPTIONS: ReadonlyArray<SelectOption> = [{ value: '', label: 'All' }, ...PRIORITY_LABELS.map((label, i) => ({ value: String(i), label }))];
 const SORT_OPTIONS: ReadonlyArray<SelectOption<SortKey>> = [
@@ -169,10 +170,15 @@ const withCount = (label: string, count: number) => (count ? `${label} (${count}
  * The repositories of the listed work, each with how much of it is theirs: the first cut of the list, one click away.
  * Not shown while everything listed is in one repository.
  */
-const RepoStrip = memo(function RepoStrip({ counts, repo, onPick }: { counts: ReadonlyMap<string, number>; repo: string; onPick: (repo: string) => void }) {
+const RepoStrip = memo(function RepoStrip({ counts, repo, onPick, compact }: { counts: ReadonlyMap<string, number>; repo: string; onPick: (repo: string) => void; compact?: boolean }) {
   const names = useRepoNames();
   const repos = useMemo(() => [...counts].map(([id, count]) => ({ id, count, name: names.get(id) ?? id })).sort((a, b) => a.name.localeCompare(b.name)), [counts, names]);
   if (repos.length < 2 && !repo) return null;
+  const total = repos.reduce((sum, r) => sum + r.count, 0);
+  if (compact) {
+    const options = [{ value: '', label: `All (${total})` }, ...repos.map((r) => ({ value: r.id, label: `${r.name} (${r.count})` }))];
+    return <Select inline searchable label="Repo" value={repo} onChange={onPick} options={options} className="mr-1 max-w-64 @max-xl:max-w-32" />;
+  }
   const chip = (id: string, name: string, count: number) => (
     <Button key={id} variant={repo === id ? 'secondary' : 'ghost'} aria-pressed={repo === id} onClick={() => onPick(id)}>
       {name} <span className="font-normal text-muted">{count}</span>
@@ -180,7 +186,7 @@ const RepoStrip = memo(function RepoStrip({ counts, repo, onPick }: { counts: Re
   );
   return (
     <div role="group" aria-label="Repositories" className="flex shrink-0 gap-1 overflow-x-auto border-b border-line px-4 py-1.5">
-      {chip('', 'All repositories', repos.reduce((sum, r) => sum + r.count, 0))}
+      {chip('', 'All repositories', total)}
       {repos.map((r) => chip(r.id, r.name, r.count))}
     </div>
   );
@@ -189,38 +195,44 @@ const RepoStrip = memo(function RepoStrip({ counts, repo, onPick }: { counts: Re
 function Toolbar({ view, search, setView, restore, onNew, shown, total, hidden }: { view: TaskView; search: string; setView: (patch: Partial<TaskView>) => void; restore: (search: string) => void; onNew: () => void; shown: number; total: number; hidden: { done: number; backlog: number } }) {
   const gate = useGate('operator');
   const filtered = serializeView({ ...clearFilters(DEFAULT_VIEW), q: view.q, repo: view.repo, status: view.status, kind: view.kind, priority: view.priority, blocker: view.blocker }) !== '';
-  const fewer = Number(!!view.kind) + Number(!!view.priority) + Number(view.blocker);
+  const tree = view.view === 'tree';
+  const fewer = Number(!!view.kind) + Number(!!view.priority) + Number(view.blocker) + (tree ? Number(view.backlog) + Number(view.done) : 0);
+  const visibility = (
+    <>
+      <Checkbox label={withCount(SHOW_BACKLOG, hidden.backlog)} checked={view.backlog} onChange={(backlog) => setView({ backlog })} />
+      <Checkbox label={withCount(SHOW_SHELVED, hidden.done)} checked={view.done} onChange={(done) => setView({ done })} />
+    </>
+  );
   // the less used filters: inline when the list is wide, behind one button when it is not, so the toolbar stays one row at the default window
   const more = (
     <>
       <Select inline label="Kind" value={view.kind} onChange={(kind) => setView({ kind })} options={KIND_OPTIONS} />
       <Select inline label="Priority" value={view.priority} onChange={(priority) => setView({ priority })} options={PRIORITY_OPTIONS} />
       <Checkbox label="Has blocker" checked={view.blocker} onChange={(blocker) => setView({ blocker })} />
+      {tree && visibility}
     </>
   );
   return (
     <div className="flex shrink-0 flex-wrap items-start gap-2 border-b border-line px-4 py-2">
-      {/* two groups: filters, then view controls. On a narrow list (the minimum window, or beside the detail pane) each takes its own row: two rows, never four */}
+      {/* Beside the inspector the filters and layout controls can each take a row. */}
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 @max-5xl:basis-full">
         <SearchInput label="Search tasks" value={view.q} onChange={(q) => setView({ q })} className="w-48! @max-4xl:w-36!" />
         <Select inline label="Status" value={view.status} onChange={(status) => setView({ status })} options={STATUS_OPTIONS} className="max-w-56" />
-        <div className="contents @max-6xl:hidden">{more}</div>
-        <div className="hidden @max-6xl:block">
+        {!tree && <div className="contents @max-6xl:hidden">{more}</div>}
+        <div className={tree ? 'contents' : 'hidden @max-6xl:block'}>
           <Popover className="flex flex-col items-start gap-3" trigger={<Button icon={<SlidersHorizontal size={14} aria-hidden />}>{fewer ? `Filters (${fewer})` : 'Filters'}</Button>}>
             {more}
           </Popover>
         </div>
-        {/* the count says how much finished work the list leaves out */}
-        <Checkbox label={withCount(SHOW_BACKLOG, hidden.backlog)} checked={view.backlog} onChange={(backlog) => setView({ backlog })} />
-        <Checkbox label={withCount(SHOW_SHELVED, hidden.done)} checked={view.done} onChange={(done) => setView({ done })} />
+        {!tree && visibility}
         {filtered && (
           <Button variant="ghost" icon={<X size={14} aria-hidden />} onClick={() => setView(clearFilters(view))}>
             Clear
           </Button>
         )}
       </div>
-      <div className="ml-auto flex shrink-0 items-center gap-2">
-        <span aria-live="polite" className="whitespace-nowrap text-muted">
+      <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+        <span aria-live="polite" className="whitespace-nowrap text-muted @max-lg:sr-only">
           {shown === total ? `${total} tasks` : `${shown} of ${total} tasks`}
         </span>
         <Select inline label="Sort" value={view.sort} onChange={(sort) => setView({ sort, dir: DEFAULT_DIR[sort] })} options={SORT_OPTIONS} />
@@ -229,12 +241,11 @@ function Toolbar({ view, search, setView, restore, onNew, shown, total, hidden }
         </IconButton>
         <SavedViews current={search} onRestore={restore} />
         <span role="group" aria-label="Layout" className="flex rounded-md border border-line">
-          <IconButton label="Table" aria-pressed={view.view === 'table'} onClick={() => setView({ view: 'table' })} className={cn('h-[26px]! rounded-r-none', view.view === 'table' && 'bg-active text-fg')}>
-            <Table2 size={15} aria-hidden />
-          </IconButton>
-          <IconButton label="Board" aria-pressed={view.view === 'board'} onClick={() => setView({ view: 'board' })} className={cn('h-[26px]! rounded-l-none', view.view === 'board' && 'bg-active text-fg')}>
-            <SquareKanban size={15} aria-hidden />
-          </IconButton>
+          {LAYOUTS.map(([layout, label, Icon]) => (
+            <IconButton key={layout} label={label} aria-pressed={view.view === layout} onClick={() => setView({ view: layout })} className={cn('h-[26px]! not-first:rounded-l-none not-last:rounded-r-none', view.view === layout && 'bg-active text-fg')}>
+              <Icon size={15} aria-hidden />
+            </IconButton>
+          ))}
         </span>
         <Button variant="primary" icon={<Plus size={14} aria-hidden />} disabledReason={gate} onClick={onNew}>
           New task
@@ -300,7 +311,7 @@ function Board({ tasks, openId, onOpen }: { tasks: readonly Task[]; openId: stri
 /* ───────────── screen ───────────── */
 
 export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) {
-  const urlSearch = useSearch();
+  const urlSearch = useHashSearch();
   const tasks = useTasks();
   const repoNames = useRepoNames();
   const repos = useRepoMap();
@@ -311,6 +322,20 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
   // the URL is the source of truth; a bare #/tasks restores the last used view
   const search = urlSearch || (taskId ? '' : readPref(PREF.taskView, ''));
   const view = useMemo(() => parseView(search), [search]);
+  const params = useMemo(() => new URLSearchParams(search), [search]);
+  const report = useTask(creating ? params.get('report') : null);
+  const draft = useMemo(() => report && repos.get(report.repoId)?.enabled ? roadmapDraft(report) : null, [report, repos]);
+  const focused = !!taskId && !creating && (params.has('via') || !!taskOrigin(params));
+  const tree = focused || view.view === 'tree';
+  const running = useRunningTasks(tree || view.status === RUNNING);
+  const inspected = useTask(taskId);
+  const runningId = useRunningRunId(taskId);
+  // One request for both the workflow and the inspector. A handoff can occur without a state change.
+  const query = useQuery((api) => api.task(taskId!), [inspected?.version, runningId], creating ? null : taskId);
+  const [pickedRun, setPickedRun] = useState<{ taskId: string; id: string } | null>(null);
+  const runId = pickedRun?.taskId === taskId ? pickedRun.id : null;
+  if (pickedRun && !runId) setPickedRun(null);
+  const close = () => navigate(taskBackPath(search));
   useEffect(() => {
     if (!urlSearch && search) navigate(`/tasks?${search}`, { replace: true });
   }, [urlSearch, search]);
@@ -323,8 +348,11 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
   const setView = (patch: Partial<TaskView>) => restore(serializeView({ ...view, ...patch }));
 
   // every filter but the repository: what the repository strip counts, and the rows once it is cut to one
-  const scoped = useMemo(() => filterTasks(tasks, { ...view, repo: '' }, repoNames, repos), [tasks, view, repoNames, repos]);
+  const runningFilter = view.status === RUNNING ? running : undefined;
+  const scoped = useMemo(() => filterTasks(tasks, { ...view, repo: '' }, repoNames, repos, runningFilter), [tasks, view, repoNames, repos, runningFilter]);
   const rows = useMemo(() => sortTasks(view.repo ? scoped.filter((t) => t.repoId === view.repo) : scoped, view.sort, view.dir), [scoped, view.repo, view.sort, view.dir]);
+  const target = inspected ?? query.data?.task;
+  const visible = useMemo(() => focused ? (target ? [target] : []) : rows, [focused, target, rows]);
   const repoCounts = useMemo(() => {
     // every enabled repository, and the one the list is cut to, stays in the strip when nothing of it is listed
     const counts = new Map<string, number>(view.repo ? [[view.repo, 0]] : []);
@@ -368,6 +396,8 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
   const menuItems: MenuItemDef[] = menuTask
     ? [
         { id: 'open', label: `Open ${taskRef(menuTask)}`, icon: <PanelRight size={14} aria-hidden />, onSelect: () => open(menuTask) },
+        { id: 'workspace', label: 'Show in workspace', icon: <Workflow size={14} aria-hidden />, onSelect: () => navigate(workspacePath({ task: menuTask.id })) },
+        { id: 'tree', label: 'Show in workflow tree', icon: <ListTree size={14} aria-hidden />, onSelect: () => go(menuTask.id, serializeView({ ...view, view: 'tree' })) },
         { id: 'github', label: 'Open on GitHub', icon: <ExternalIcon size={14} aria-hidden />, onSelect: () => openLink(menuTask.prUrl ?? menuTask.url) },
         'separator',
         ...taskMenuItems(menuTask, actions, gate),
@@ -376,15 +406,39 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
 
   const [expanded, setExpanded] = useState(false);
   const showList = !taskId || !expanded || creating;
+  const splitTree = tree && !creating;
+  const repoPicker = <RepoStrip counts={repoCounts} repo={view.repo} compact={tree} onPick={(repo) => setView({ repo })} />;
 
   return (
     <div className="flex min-h-0 flex-1">
       {showList && (
-        <div className={cn('@container flex min-w-0 flex-1 flex-col', taskId && 'max-[1279px]:hidden')}>
-          <Toolbar view={view} search={search} setView={setView} restore={restore} onNew={() => go(NEW_TASK_ID, search)} shown={rows.length} total={tasks.length} hidden={hidden} />
-          <RepoStrip counts={repoCounts} repo={view.repo} onPick={(repo) => setView({ repo })} />
+        <div className={cn('@container flex min-w-0 flex-1 flex-col', taskId && (splitTree ? 'max-[1023px]:hidden' : 'max-[1279px]:hidden'))}>
+          {!focused && (
+            <>
+              <Toolbar view={view} search={search} setView={setView} restore={restore} onNew={() => go(NEW_TASK_ID, search)} shown={rows.length} total={tasks.length} hidden={hidden} />
+              {!tree && repoPicker}
+            </>
+          )}
           <SnapshotGate>
-            {rows.length === 0 ? (
+            {tree && running ? (
+              <WorkflowTree
+                tasks={visible}
+                running={running}
+                openId={taskId}
+                detail={query.data}
+                error={query.error}
+                runId={runId}
+                status={view.status}
+                repoPicker={repoPicker}
+                focused={focused}
+                onStatus={(status) => setView({ status })}
+                onOpen={open}
+                onClose={close}
+                onRun={({ id, taskId }) => setPickedRun({ id, taskId })}
+                onRelated={(id) => taskId && navigate(relatedTaskPath(id, taskId, search))}
+              />
+            ) : null}
+            {focused ? null : rows.length === 0 ? (
               tasks.length === 0 ? (
                 <EmptyState title="No tasks yet. Tasks appear when an enabled repository has eligible issues or pull requests." action={<Button onClick={() => navigate('/repositories')}>Go to Repositories</Button>} />
               ) : (
@@ -399,7 +453,7 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
                   action={hidden.backlog ? <Button onClick={() => setView({ backlog: true })}>{SHOW_BACKLOG}</Button> : hidden.done ? <Button onClick={() => setView({ done: true })}>{SHOW_SHELVED}</Button> : <Button onClick={() => setView(clearFilters(view))}>Clear filters</Button>}
                 />
               )
-            ) : (
+            ) : tree ? null : (
               <RowContextMenu items={menuItems} onTarget={setMenuTaskId}>
                 {view.view === 'table' ? (
                   <SelectAllContext value={selectAll}>
@@ -412,7 +466,7 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
             )}
           </SnapshotGate>
           {/* docked below the list: appearing above it would move the rows under the pointer mid-selection */}
-          {selectedTasks.length > 0 && (
+          {!focused && selectedTasks.length > 0 && (
             <div role="toolbar" aria-label="Bulk actions" className="mt-auto flex shrink-0 flex-wrap items-center gap-2 border-t border-line bg-accent-subtle px-4 py-1.5">
               <span className="font-medium">{selectedTasks.length} selected</span>
               <TaskActionButtons tasks={selectedTasks} actions={actions} />
@@ -434,12 +488,18 @@ export const Tasks = memo(function Tasks({ taskId }: { taskId: string | null }) 
         </div>
       )}
       {taskId && (
-        <aside aria-label={creating ? 'New task' : 'Task detail'} className={cn('flex min-h-0 min-w-0 animate-in flex-col border-line', showList ? 'w-(--co-layout-detail-pane-width) shrink-0 border-l max-[1279px]:w-auto max-[1279px]:flex-1 max-[1279px]:border-l-0' : 'flex-1')}>
+        <aside aria-label={creating ? 'New task' : 'Task detail'} className={cn('flex min-h-0 min-w-0 animate-in flex-col border-line', showList ? 'w-(--co-layout-detail-pane-width) shrink-0 border-l' : 'flex-1', splitTree ? 'max-[1023px]:w-auto max-[1023px]:flex-1 max-[1023px]:border-l-0' : 'max-[1279px]:w-auto max-[1279px]:flex-1 max-[1279px]:border-l-0')}>
           {/* keyed by id: a different task starts from a clean pane, never from the previous task's data */}
           {creating ? (
-            <NewTask repoId={view.repo} onClose={() => go(null, search)} onCreated={(id) => go(id, search, true)} />
+            <NewTask
+              key={draft ? report?.id : 'new'}
+              repoId={draft && report ? report.repoId : view.repo}
+              draft={draft}
+              onClose={close}
+              onCreated={(id) => go(id, serializeView(draft ? { ...DEFAULT_VIEW, view: 'tree' } : view), true)}
+            />
           ) : (
-            <TaskDetail key={taskId} id={taskId} expanded={expanded} onToggleExpand={() => setExpanded(!expanded)} onClose={() => go(null, search)} />
+            <TaskDetail key={taskId} id={taskId} query={query} runningId={runningId} runId={runId} onClearRun={() => setPickedRun(null)} expanded={expanded} onToggleExpand={() => setExpanded(!expanded)} onClose={close} />
           )}
         </aside>
       )}

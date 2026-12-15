@@ -139,7 +139,7 @@ export function createKit(now: number) {
     void seed.events.push({ id: '', ts: iso(at), type, level: 'info', repoId: null, taskId: null, runId: null, actor: SYSTEM, data: {}, correlationId: null, ...extra, message });
 
   function repo(name: string, patch: Partial<Repo> = {}): Repo {
-    const row: Repo = { id: `repo_${name}`, owner: ORG, name, defaultBranch: 'main', enabled: false, mode: 'read_only', autoStart: false, priority: 2, policyOverride: null, health: 'unknown', healthDetail: null, lastSyncedAt: null, ...patch };
+    const row: Repo = { id: `repo_${name}`, owner: ORG, name, defaultBranch: 'main', enabled: false, mode: 'read_only', autoStart: false, parity: null, parityStatus: null, priority: 2, policyOverride: null, health: 'unknown', healthDetail: null, lastSyncedAt: null, ...patch };
     seed.repos.push(row);
     return row;
   }

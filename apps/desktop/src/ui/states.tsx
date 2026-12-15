@@ -115,11 +115,11 @@ export const Elapsed = memo(function Elapsed({ since, until }: { since: string; 
 });
 
 /** Thin budget bar with a text value; warning past 80%, danger at the limit. */
-export function Meter({ label, value, max, text }: { label: string; value: number; max: number; text?: string }) {
+export function Meter({ label, value, max, text, budget = true }: { label: string; value: number; max: number; text?: string; budget?: boolean }) {
   const fraction = max > 0 ? Math.min(1, value / max) : 0;
   return (
     <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={max} aria-valuenow={Math.min(value, max)} aria-valuetext={text ?? `${formatMoney(value)} of ${formatMoney(max)}`} className="h-1 w-full overflow-hidden rounded-full bg-raised">
-      <div className={cn('h-full rounded-full transition-[width,background-color] duration-(--co-motion-slow)', fraction >= 1 ? 'bg-danger' : fraction >= 0.8 ? 'bg-warning' : 'bg-accent')} style={{ width: `${fraction * 100}%` }} />
+      <div className={cn('h-full rounded-full transition-[width,background-color] duration-(--co-motion-slow)', budget && fraction >= 1 ? 'bg-danger' : budget && fraction >= 0.8 ? 'bg-warning' : 'bg-accent')} style={{ width: `${fraction * 100}%` }} />
     </div>
   );
 }

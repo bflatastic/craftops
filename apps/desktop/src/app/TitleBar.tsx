@@ -2,6 +2,7 @@ import { Copy, Minus, Square, X, type LucideIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { platform } from '../platform';
 import { cn } from '../ui';
+import { CraftOpsIcon } from '../ui/CraftOpsIcon';
 
 /** Fixed layers that span the window height start below the title bar, which stays usable above every overlay. */
 export const BELOW_TITLE_BAR = platform.nativeTitleBar ? 'top-0' : 'top-8';
@@ -37,9 +38,7 @@ export function TitleBar() {
     // above every portal (menus, dialogs and their backdrops): a modal must not take the window buttons away
     <div data-tauri-drag-region className="lit relative z-60 flex h-8 shrink-0 select-none items-center border-b border-line bg-surface">
       <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-2 px-3 text-sm font-semibold">
-        <span aria-hidden className="gloss pointer-events-none flex size-4.5 items-center justify-center rounded-sm bg-accent text-xs text-on-accent">
-          C
-        </span>
+        <CraftOpsIcon size={18} />
         CraftOps
       </div>
       {platform.isTauri && <WindowControls />}

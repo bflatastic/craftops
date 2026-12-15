@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { router } from 'expo-router';
 import { ScrollView, StyleSheet, View, useColorScheme } from 'react-native';
 
+import { CraftOpsIcon } from '@/components/CraftOpsIcon';
 import { Icon } from '@/components/Icon';
 import { StatusStrip } from '@/components/StatusStrip';
 import { Button, Field, NavRow, Note, Row, SectionHeader, SwitchRow, T } from '@/components/ui';
@@ -156,9 +157,13 @@ export default function SettingsScreen() {
       <SectionHeader title="Appearance" />
       <Field label="Theme" value={`Follows the system (${scheme})`} />
       <SectionHeader title="About" />
-      <Field label="App version" value={Constants.expoConfig?.version ?? 'Unknown'} />
+      <Row accessible>
+        <CraftOpsIcon size={32} />
+        <T weight="semibold">CraftOps</T>
+        <T color="textMuted" style={styles.value}>Version {Constants.expoConfig?.version ?? 'Unknown'}</T>
+      </Row>
       <View style={styles.block}>
-        <Note>CraftOps opens draft pull requests. A person merges them on GitHub, unless the server’s rules let CraftOps merge its own. Nothing in this app can merge.</Note>
+        <Note>In Rules, you can enable automatic merges separately for CraftOps and community pull requests. Every CraftOps merge preserves the original commits.</Note>
       </View>
     </ScrollView>
   );

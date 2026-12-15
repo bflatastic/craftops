@@ -396,24 +396,34 @@ describe('evidence describes the commit, not the directory', () => {
 });
 
 describe('waiting and limits (L1, L2, L7, L8)', () => {
-  it('L1: bounds a provider retry hint by the configured maximum, keeps the original on record, and pauses everything while the provider is out for longer', async () => {
+  it('L1: caps task and provider waits independently without interrupting other providers', async () => {
     const h = harness();
     await h.enable();
+    const held = gate();
+    h.codex.script.review = { until: held.promise };
+    const pr = h.pr('Unrelated review');
+    await h.pump();
+    const review = h.detail(pr.number, 'pr_review').runs[0]!;
+    expect(review).toMatchObject({ provider: 'codex', status: 'running' });
     h.claude.script.implement = [{ fail: { failureClass: 'rate_limit', detail: "You've hit your weekly limit", retryAfterMs: 9999 * 3_600_000 } }, {}];
     const number = h.issue('Implement me');
+    await h.pump();
+    expect(h.detail(pr.number, 'pr_review').runs[0]).toMatchObject({ id: review.id, status: 'running' });
+    held.open();
     await h.settle();
 
-    // 12:00 + the default maximum of 30 minutes
-    expect(h.task(number)).toMatchObject({ state: 'rate_limited', stateReason: 'Claude is rate limited; retrying after 12:30 UTC' });
-    expect(warnings(h, 'rate_limit.backoff')[0]!.data).toMatchObject({ who: 'Claude', retryAfterMs: 9999 * 3_600_000 });
-    // nobody to take over, and a retry after 30 minutes would only be refused again: nothing is tried until a person resumes
-    expect(h.core.snapshot().server).toMatchObject({ paused: true, pausedReason: "Claude cannot take more work for now (You've hit your weekly limit). Resume once it can." });
-    h.clock.advance(1_801_000);
+    expect(h.task(pr.number, 'pr_review').state).toBe('ready_for_merge');
+    expect(h.core.snapshot().server.paused).toBe(false);
+    expect(h.eventTypes()).not.toContain('server.paused');
+    // The task timer is capped at 30 minutes. Claude's refusal lasts at most an hour.
+    expect(warnings(h, 'rate_limit.backoff')[0]!.data).toMatchObject({ who: 'Claude', retryAfterMs: 9999 * 3_600_000, until: h.clock.now() + 1_800_000 });
+    expect(h.task(number)).toMatchObject({ state: 'rate_limited', stateReason: 'Claude is rate limited; retrying after 13:00 UTC' });
+    h.clock.advance(3_599_999);
     await h.settle();
-    expect(h.claude.calls.filter((c) => c.role === 'implement')).toHaveLength(1);
-    h.core.setPaused(false, null, USER);
+    expect(implementCalls(h)).toHaveLength(1);
+    h.clock.advance(1);
     await h.settle();
-    expect(h.task(number).state).toBe('waiting_ci');
+    expect(h.task(number)).toMatchObject({ state: 'waiting_ci', attempts: 0 });
     await h.core.stop();
   });
 
@@ -477,6 +487,7 @@ describe('waiting and limits (L1, L2, L7, L8)', () => {
     h.clock.advance(1000);
     await h.settle();
     expect(h.task(1)).toMatchObject({ state: 'closed', stateReason: `Pull request #${h.task(1).prNumber} was merged before CraftOps had marked it ready` });
+    expect(h.core.mergedPullRequests()).toMatchObject([{ id: h.task(1).id, state: 'closed', prNumber: h.task(1).prNumber }]);
     expect(h.task(2).state).toBe('waiting_ci');
     await h.core.stop();
   });

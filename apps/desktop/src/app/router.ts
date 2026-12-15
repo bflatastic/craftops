@@ -1,4 +1,4 @@
-import { Activity, Bot, ChartColumn, FolderGit2, GitPullRequest, Inbox, LayoutDashboard, ListTodo, type LucideIcon, ScrollText, Settings } from 'lucide-react';
+import { Activity, Bot, ChartColumn, FolderGit2, GitPullRequest, Inbox, LayoutDashboard, ListTodo, type LucideIcon, ScrollText, Settings, Workflow } from 'lucide-react';
 import { useSyncExternalStore } from 'react';
 
 /**
@@ -37,8 +37,10 @@ export interface NavItem {
   key: string;
 }
 
+export const WORKSPACE_PATH = '/workspace';
 export const NAV: readonly NavItem[] = [
   { id: 'overview', path: '/', label: 'Overview', icon: LayoutDashboard, key: 'o' },
+  { id: 'workspace', path: WORKSPACE_PATH, label: 'Workspace', icon: Workflow, key: 'f' },
   { id: 'inbox', path: '/inbox', label: 'Inbox', icon: Inbox, key: 'i' },
   { id: 'tasks', path: '/tasks', label: 'Tasks', icon: ListTodo, key: 't' },
   { id: 'pull-requests', path: '/pull-requests', label: 'Pull Requests', icon: GitPullRequest, key: 'p' },
@@ -55,4 +57,63 @@ export const navForPath = (path: string) => NAV.find((n) => (n.path === '/' ? pa
 
 /** In place of a task's id: the pane where a new task is written. */
 export const NEW_TASK_ID = 'new';
+export const TREE_PATH = '/tasks?view=tree';
+export const RUNNING_TREE_PATH = `${TREE_PATH}&status=running`;
+export const COMPARE_PATH = '/repositories/compare';
+export const PR_REVIEW_PATH = '/pull-requests?segment=attention';
 export const taskPath = (id: string, search = '') => `/tasks/${encodeURIComponent(id)}${search ? `?${search}` : ''}`;
+export const prTaskPath = (id: string, search: string) => taskPath(id, new URLSearchParams({ prQueue: search }).toString());
+export const workspaceTaskPath = (id: string, search: string) => taskPath(id, new URLSearchParams({ workspace: search }).toString());
+
+export function workspacePath({ task, run, repo }: { task?: string; run?: string | null; repo?: string } = {}) {
+  const params = new URLSearchParams();
+  // Open both the task's branch and its inspector, even when the current overview would filter it out.
+  if (task) {
+    params.set('task', task);
+    params.set('focus', task);
+  }
+  if (run) params.set('run', run);
+  if (repo) params.set('repo', repo);
+  return params.size ? `${WORKSPACE_PATH}?${params}` : WORKSPACE_PATH;
+}
+
+/** Both the keyboard shortcut and command palette keep the current workspace or task filters. */
+export function openNewTask() {
+  const { path, search } = hashParts();
+  if (path === WORKSPACE_PATH) {
+    const params = new URLSearchParams(search);
+    params.set('new', '1');
+    navigate(`${WORKSPACE_PATH}?${params}`);
+  } else navigate(taskPath(NEW_TASK_ID, path.startsWith('/tasks') ? search : ''));
+}
+
+/** A task opened from another screen keeps a link to the exact view it came from. */
+export function taskOrigin(params: URLSearchParams) {
+  const workspace = params.get('workspace');
+  if (workspace !== null) return { label: 'workspace', path: workspace ? `${WORKSPACE_PATH}?${workspace}` : WORKSPACE_PATH };
+  const queue = params.get('prQueue');
+  if (queue !== null) return { label: 'pull requests', path: queue ? `/pull-requests?${queue}` : '/pull-requests' };
+  return null;
+}
+
+/** A temporary inspection keeps the original filters, even when the blocker is outside them. */
+export function relatedTaskPath(id: string, from: string, search: string) {
+  const params = new URLSearchParams(search);
+  params.append('via', from);
+  return taskPath(id, params.toString());
+}
+
+export function taskBackPath(search: string) {
+  const params = new URLSearchParams(search);
+  const report = params.get('report');
+  if (report) {
+    params.delete('report');
+    return taskPath(report, params.toString());
+  }
+  const trail = params.getAll('via');
+  const previous = trail.pop();
+  if (!previous) return taskOrigin(params)?.path ?? `/tasks${search ? `?${search}` : ''}`;
+  params.delete('via');
+  for (const id of trail) params.append('via', id);
+  return taskPath(previous, params.toString());
+}

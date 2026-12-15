@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { AI_ROLES, ATTENTION_STATES, PARKED_STATES, ROLE_OUTPUT, ZERO_USAGE, addUsage, awaitsStart, canTransition, taskRef, toolLogLine } from '@craftops/contracts';
+import { AI_ROLES, ATTENTION_STATES, HARD_RULES, MAX_RETRY_AFTER_MS, PARKED_STATES, ROLE_OUTPUT, ZERO_USAGE, addUsage, awaitsStart, canTransition, mergedEarly, taskRef, toolLogLine } from '@craftops/contracts';
 import type { AgentRole, AgentRunRequest, AgentRunResult, FailureClass, Policy, RuleFile, Run, SchedulerDecision, SchedulerInput, Task, TaskKind, TaskState, Usage } from '@craftops/contracts';
 import { backoffMs, diskIsLow, planDispatch, scopesOverlap } from '@craftops/scheduler';
 import { redactSecrets } from '@craftops/worker';
-import { createPipeline, mergedEarly } from './pipeline';
+import { createPipeline } from './pipeline';
+import { pendingMerges } from './overlap';
 import { outputSchema } from './prompts';
 import type { AgentInput, RoleOutput } from './pipeline';
+import type { createReferences } from './references';
 import type { Store, TransitionInput } from './store';
 import type { CoreOptions, Ports } from './types';
 
@@ -14,6 +16,7 @@ export interface Ctx {
   opts: CoreOptions;
   store: Store;
   ports: Ports;
+  references: ReturnType<typeof createReferences>;
   now: () => number;
   /** effective policy of a repository; null = the global policy */
   policy: (repoId: string | null) => Policy;
@@ -22,8 +25,6 @@ export interface Ctx {
   /** what an admin wrote in their own words for this kind of task: the global rule files, then this repository's */
   ruleFiles: (repoId: string, kind: TaskKind) => RuleFile[];
   paused: () => boolean;
-  /** Pauses automation as a person would, with the reason shown to them, when going on could only fail. */
-  pause: (reason: string) => void;
   spend: () => { todayUsd: number; monthUsd: number };
   /** where files attached to chat messages are kept */
   attachmentsDir: string;
@@ -82,7 +83,7 @@ export const errorText = (error: unknown) => redactSecrets(error instanceof Erro
 /** set by `services/worker` when something that ran in a worktree changed its `.git` entry */
 const isTampered = (error: unknown) => error instanceof Error && error.name === 'WorktreeTamperedError';
 /** GitHub's "slow down": the wait it asks for travels on the error */
-const retryHint = (error: unknown): number | null => {
+export const retryHint = (error: unknown): number | null => {
   const hint = (error as { retryAfterMs?: unknown } | null)?.retryAfterMs;
   return typeof hint === 'number' && hint >= 0 ? hint : null;
 };
@@ -171,20 +172,78 @@ export function createEngine(ctx: Ctx) {
     store.transition(task.id, canTransition(task.state, 'revising') ? 'revising' : 'queued', { ...input, reason, patch: { ...input.patch, revision: task.revision + (exhausted === null ? 0 : 1) } });
   }
 
-  /** Waits out a rate limit without spending an attempt. The hint is the limiter's own; policy bounds it. */
-  function slowDown(task: Task, who: string, hintMs: number, run: Run | null, kind: 'quota is used up' | 'is rate limited' = 'is rate limited'): number {
+  // Persist subscription refusals separately. A confirmed reset must not lift a concurrent rate limit.
+  const QUOTA = 'quota:';
+  let quotaUntil = 0;
+
+  /** A provider can use its first available account. list() reads the adapter's in-memory snapshot. */
+  function providerBackoffs(waits = store.backoffs.all('provider')) {
+    const now = ctx.now();
+    const earliest = new Map<string, number>();
+    for (const { provider, state, outUntil } of ports.accounts?.list() ?? []) {
+      if (state !== 'ready') continue;
+      const reset = outUntil ? Date.parse(outUntil) : 0;
+      earliest.set(provider, Math.min(earliest.get(provider) ?? Infinity, reset > now ? reset : 0));
+    }
+    // An observed provider refusal has its own deadline, even if the cached account data is optimistic.
+    for (const [key, until] of Object.entries(waits)) {
+      if (!key.startsWith(QUOTA)) continue;
+      const provider = key.slice(QUOTA.length);
+      earliest.set(provider, Math.max(earliest.get(provider) ?? 0, until));
+      delete waits[key];
+    }
+    quotaUntil = 0;
+    for (const [provider, until] of earliest) {
+      quotaUntil = Math.max(quotaUntil, until);
+      waits[provider] = Math.max(waits[provider] ?? 0, until);
+    }
+    return waits;
+  }
+
+  function quotaRestored(provider: string): void {
+    const waits = store.backoffs.all('provider');
+    if (!waits[QUOTA + provider]) return;
+    store.write(() => {
+      store.backoffs.clear('provider', QUOTA + provider);
+      if (!waits[provider]) store.meta.delete(`strikes:${capital(provider)}`);
+      for (const id of Object.keys(store.backoffs.all('task'))) {
+        const last = store.runsOf(id)[0];
+        if (last?.provider === provider && last.failureClass === 'quota') store.backoffs.clear('task', id);
+      }
+      store.event({ type: 'provider.quota_restored', message: `${capital(provider)} reported available quota. Subscription waits were cleared.` });
+    });
+  }
+
+  /** Task retries obey policy. Only an agent's own refusal can also hold its provider. */
+  function slowDown(task: Task, who: string, hintMs: number, run: Run | null, refusal?: 'quota' | 'rate_limit'): void {
     const { backoffBaseSeconds, backoffMaxSeconds } = ctx.policy(task.repoId).retries;
     // consecutive limits back off further each time; a success resets the count
     const strikes = Number(store.meta.get(`strikes:${who}`) ?? 0) + 1;
     store.meta.set(`strikes:${who}`, String(strikes));
-    const until = ctx.now() + Math.min(Math.max(hintMs, backoffMs(strikes, backoffBaseSeconds, backoffMaxSeconds)), backoffMaxSeconds * 1000);
-    store.backoffs.set('task', task.id, until);
-    const reason = `${who} ${kind}; retrying after ${clock(until)}`;
+    const now = ctx.now();
+    const hint = refusal ? Math.min(hintMs, MAX_RETRY_AFTER_MS) : hintMs;
+    const until = now + Math.min(Math.max(hint, backoffMs(strikes, backoffBaseSeconds, backoffMaxSeconds)), backoffMaxSeconds * 1000);
+    let resumeAt = until;
+    let fallback: string | null = null;
+    if (run && refusal) {
+      const waits = store.backoffs.all('provider');
+      const key = refusal === 'quota' ? QUOTA + run.provider : run.provider;
+      // Parallel refusals cannot shorten an existing wait. Keep long hints past the task retry cap.
+      waits[key] = Math.max(waits[key] ?? 0, until, now + hint);
+      store.backoffs.set('provider', key, waits[key]);
+      const deadlines = providerBackoffs(waits);
+      resumeAt = deadlines[run.provider]!;
+      const { secondary } = ctx.policy(task.repoId).models;
+      if (secondary.provider !== 'none' && secondary.provider !== run.provider && (deadlines[secondary.provider] ?? 0) <= now) fallback = secondary.provider;
+    }
+    if (fallback) store.backoffs.clear('task', task.id);
+    else store.backoffs.set('task', task.id, until);
+    const action = fallback ? `continuing on ${capital(fallback)}` : `retrying after ${clock(resumeAt)}`;
+    const reason = `${who} ${refusal === 'quota' ? 'quota is used up' : 'is rate limited'}; ${action}`;
     store.event({ type: 'rate_limit.backoff', level: 'warn', repoId: task.repoId, taskId: task.id, runId: run?.id ?? null, message: `${taskRef(task)}: ${reason}`, data: { who, retryAfterMs: hintMs, until } });
     // only work with nothing to lose goes back through the queue; a later stage waits in place
     if (run?.stage === 'planning' && canTransition(task.state, 'rate_limited')) store.transition(task.id, 'rate_limited', { reason, runId: run.id });
     else store.updateTask(task.id, { stateReason: reason });
-    return until;
   }
 
   /** Nothing from a worktree whose `.git` entry was changed by the code that ran in it is trusted. */
@@ -277,19 +336,7 @@ export function createEngine(ctx: Ctx) {
       if (failureClass === 'policy') quarantine(task, run.id);
       else if (failureClass === 'rate_limit' || failureClass === 'quota') {
         const hint = limiter?.retryAfterMs ?? result?.retryAfterMs ?? 0;
-        const until = slowDown(task, limiter?.who ?? capital(run.provider), hint, run, failureClass === 'quota' ? 'quota is used up' : 'is rate limited');
-        if (!limiter) {
-          store.backoffs.set('provider', run.provider, until);
-          const { secondary } = ctx.policy(task.repoId).models;
-          // with a secondary that is not out itself, the task goes on there at once instead of waiting for this provider
-          if (secondary.provider !== 'none' && secondary.provider !== run.provider && (store.backoffs.all('provider')[secondary.provider] ?? 0) <= ctx.now()) {
-            store.backoffs.clear('task', task.id);
-            store.updateTask(task.id, { stateReason: `${capital(run.provider)} ${failureClass === 'quota' ? 'quota is used up' : 'is rate limited'}; continuing on ${capital(secondary.provider)}` });
-          }
-          // Out for longer than the rules let a task wait, on every account it has, with nobody to take over: each retry would
-          // only be refused again, task after task. Everything stops instead, until a person resumes it.
-          else if (hint > ctx.policy(task.repoId).retries.backoffMaxSeconds * 1000) ctx.pause(`${capital(run.provider)} cannot take more work for now (${detail}). Resume once it can.`);
-        }
+        slowDown(task, limiter?.who ?? capital(run.provider), hint, run, limiter ? undefined : failureClass);
       } else if (failureClass === 'auth' || failureClass === 'budget') {
         // retrying cannot help: a human has to fix the credentials or look at a run that hit its turn or cost limit
         const reason = failureClass === 'auth' ? `${capital(run.provider)} credentials rejected — check provider settings` : `The ${run.role} run stopped at its limit (${detail}) — needs human review`;
@@ -375,9 +422,10 @@ export function createEngine(ctx: Ctx) {
       if (holding.some((r) => r.taskId === task.id)) return null;
       const { concurrency } = ctx.policy(null);
       const used = holding.filter((r) => isAi(r.role) === isAi(d.role)).length;
-      // a task someone asked to run now does not wait for an agent slot
+      // Recheck the hard ceiling inside the claim even for Run now.
       const ahead = isAi(d.role) && store.note.get('run_now', task.id) !== null;
-      if (!ahead && used >= (isAi(d.role) ? concurrency.global : concurrency.validation)) return null;
+      const limit = ahead ? HARD_RULES.maxConcurrentAgents : isAi(d.role) ? concurrency.global : concurrency.validation;
+      if (used >= limit) return null;
       if (d.lockPaths.length && store.locks().some((l) => l.taskId !== task.id && l.repoId === task.repoId && scopesOverlap(d.lockPaths, l.paths))) return null;
 
       const at = store.iso();
@@ -426,22 +474,38 @@ export function createEngine(ctx: Ctx) {
     );
   }
 
+  /** Only Claude exposes a blocking pre-command hook. Other writers can all
+   * compile at once. Size each compiler for the batch without changing the queue. */
+  function buildLimits(): NonNullable<AgentRunRequest['builds']> {
+    const { builds: slots, buildCommands: commands } = ctx.policy(null).concurrency;
+    let gated = 0;
+    let ungated = 0;
+    for (const { run } of live.values()) {
+      if (run.role !== 'implement') continue;
+      if (run.provider === 'claude') gated++;
+      else ungated++;
+    }
+    const concurrentBuilds = Math.min(slots, gated) + ungated;
+    return { slots, commands, ...(concurrentBuilds > slots && { concurrentBuilds }) };
+  }
+
   /** Calls the provider adapter for a run and returns its schema-checked, scrubbed answer. */
   async function agent<R extends AiRole>(
     { run, signal, log: emit }: StageContext,
     role: R,
     { baseSha, ...input }: AgentInput,
-  ): Promise<{ output: RoleOutput[R]; result: AgentRunResult }> {
+  ): Promise<{ output: RoleOutput[R]; result: AgentRunResult; searches: number }> {
     const adapter = ports.adapters[run.provider];
     if (!adapter) throw new RunFailure('auth', `No ${run.provider} adapter is configured`);
     const entry = live.get(run.id);
     const task = store.mustTask(run.taskId);
     const { budgets, screen, web } = ctx.policy(task.repoId);
-    const { builds, buildCommands } = ctx.policy(null).concurrency;
+    const research = role === 'plan' && !!task.brief;
+    const searches = new Set<string>();
     const timeoutMs = budgets.perRunMinutes * 60_000;
     // The checkout's own agent setup is loaded only while it is exactly the base branch's: a pull request, or what an earlier
     // run was talked into writing, cannot hand this run instructions, hooks or servers. Not known = not loaded.
-    const changed = input.cwd !== null && baseSha && run.provider === 'claude' ? await ports.workspace.setupChanges(input.cwd, baseSha).catch(() => null) : undefined;
+    const changed = !research && input.cwd !== null && baseSha && run.provider === 'claude' ? await ports.workspace.setupChanges(input.cwd, baseSha).catch(() => null) : undefined;
     if (changed === null) emit('The repository’s own Claude Code setup is not loaded for this run: it could not be compared with the base branch.');
     else if (changed?.length) emit(`The repository’s own Claude Code setup is not loaded for this run, because the work changes it: ${changed.slice(0, 5).join(', ')}${changed.length > 5 ? ` and ${changed.length - 5} more` : ''}.`);
 
@@ -463,11 +527,11 @@ export function createEngine(ctx: Ctx) {
       result = await adapter.run(
         {
           runId: run.id, role, model: run.model ?? '', ...(entry?.reasoningEffort && { reasoningEffort: entry.reasoningEffort }), ...input,
-          ...(input.cwd !== null && screen.control && { screen: true }),
+          ...(research && { research: true }),
+          ...(!research && input.cwd !== null && screen.control && { screen: true }),
           ...(input.cwd !== null && web.access && { web: true }),
           ...(changed?.length === 0 && { projectSetup: true }),
-          // one queue for the whole computer, so the count is the global rule
-          ...(input.cwd !== null && !input.readOnly && { builds: { slots: builds, commands: buildCommands } }),
+          ...(input.cwd !== null && !input.readOnly && { builds: buildLimits() }),
           outputSchema: outputSchema(role),
           limits: { maxTurns: budgets.perRunTurns, timeoutMs, maxCostUsd: Math.max(0, budgets.perTaskUsd - task.usage.costUsd) },
         },
@@ -481,6 +545,7 @@ export function createEngine(ctx: Ctx) {
               if (entry) entry.usage = event.usage;
               touch({ usage: event.usage });
             } else {
+              if (research && (event.name === 'WebSearch' || event.name === 'web_search') && event.summary.trim()) searches.add(event.summary.trim().toLowerCase());
               emit(toolLogLine(event.name, event.summary));
               touch({ lastActivity: redactSecrets(`${event.name}: ${event.summary}`, secrets).slice(0, 200) });
             }
@@ -500,7 +565,7 @@ export function createEngine(ctx: Ctx) {
       const issue = parsed.error.issues[0];
       throw new RunFailure('invalid_output', `The agent's answer did not match the expected format${issue ? ` (${issue.path.join('.') || 'answer'}: ${issue.message})` : ''}`, result);
     }
-    return { output: scrub(parsed.data as RoleOutput[R]), result };
+    return { output: scrub(parsed.data as RoleOutput[R]), result, searches: searches.size };
   }
 
   const pipeline = createPipeline(ctx, { agent, complete, step, revise, stepFailed, foreignHead, busy, redact: (text) => redactSecrets(text, secrets) });
@@ -513,10 +578,19 @@ export function createEngine(ctx: Ctx) {
     // finished tasks matter only as dependencies: a cancelled one must block, not vanish. One whose pull request was merged is done.
     const dependencies = [...new Set(tasks.flatMap((t) => t.dependsOn))].filter((id) => !known.has(id)).flatMap((id) => store.task(id) ?? []).filter((t) => !mergedEarly(t));
     const repos = store.repos();
+    // Shared-file reservations cover writes, including workers still exiting. A restart,
+    // validation, slow CI or a provider cooldown must not pin a lock until merge.
+    const activeRuns = occupied();
+    const writers = new Set(activeRuns.filter((run) => run.role === 'implement').map((run) => run.taskId));
+    const locks = store.locks().filter((lock) => {
+      if (writers.has(lock.taskId) || !ctx.policy(lock.repoId).concurrency.shareFiles) return true;
+      store.unlock(lock.taskId);
+      return false;
+    });
     return {
-      now: ctx.now(), paused: ctx.paused(), tasks: [...tasks, ...dependencies], repos, activeRuns: occupied(), locks: store.locks(),
+      now: ctx.now(), paused: ctx.paused(), tasks: [...tasks, ...dependencies], repos, activeRuns, locks,
       policies: Object.fromEntries(repos.map((r) => [r.id, ctx.policy(r.id)])), globalPolicy: ctx.policy(null), spend: ctx.spend(),
-      providerBackoffUntil: store.backoffs.all('provider'), taskNotBefore: store.backoffs.all('task'), freeDiskBytes: freeDisk, runNow: store.note.tasks('run_now'),
+      providerBackoffUntil: providerBackoffs(), taskNotBefore: store.backoffs.all('task'), freeDiskBytes: freeDisk, runNow: store.note.tasks('run_now'),
     };
   }
 
@@ -573,6 +647,11 @@ export function createEngine(ctx: Ctx) {
       recover(false);
       store.backoffs.prune();
       const input = schedulerInput();
+      for (const [id, reason] of pendingMerges(store, input)) {
+        input.taskNotBefore[id] = Infinity;
+        if (store.mustTask(id).stateReason !== reason) store.updateTask(id, { stateReason: reason });
+        explained.add(id);
+      }
       const inRun = new Set(input.activeRuns.map((r) => r.taskId));
       // a commit that already has its review needs no agent, so neither a free slot nor budget: publish it (or read its CI) right away
       const concluding = input.paused
@@ -604,7 +683,8 @@ export function createEngine(ctx: Ctx) {
   }
 
   return {
-    schedule, watchDisk, idle, recover, cancelRuns, occupied,
+    schedule, watchDisk, idle, recover, cancelRuns, occupied, quotaRestored,
+    waitingForQuota: () => quotaUntil > ctx.now(),
     foreignHead,
     /** inside a control-plane step that has no run row (publishing, merging) */
     isBusy: (taskId: string) => busy.has(taskId),
@@ -613,9 +693,11 @@ export function createEngine(ctx: Ctx) {
     settleCi: pipeline.settleCi,
     skipCi: pipeline.skipCi,
     takeOverRefusal: pipeline.takeOverRefusal,
+    prepareTransfer: pipeline.prepareTransfer,
     markReady: pipeline.markReady,
     autoMerge: pipeline.autoMerge,
     checkConflict: pipeline.checkConflict,
+    mayFix: pipeline.mayFix,
     resolveFailedCi: pipeline.resolveFailedCi,
     deleteMergedBranch: pipeline.deleteMergedBranch,
     askReporter: pipeline.askReporter,

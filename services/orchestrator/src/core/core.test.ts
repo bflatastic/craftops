@@ -119,9 +119,11 @@ describe('policy', () => {
         return error;
       }
     };
-    const outOfRange = attempt('concurrency:\n  global: 99\n');
+    const outOfRange = attempt('concurrency:\n  global: 51\n');
     expect(outOfRange).toBeInstanceOf(PolicyError);
-    expect((outOfRange as PolicyError).issues).toEqual([{ path: 'concurrency.global', message: 'Must be at most 16.' }]);
+    expect((outOfRange as PolicyError).issues).toEqual([{ path: 'concurrency.global', message: 'Must be at most 50.' }]);
+    expect(h.core.validatePolicy(null, 'concurrency: { global: 50, perRepo: 50 }')).toMatchObject({ ok: true });
+    expect(h.core.validatePolicy(null, 'concurrency: { perRepo: 51 }')).toMatchObject({ ok: false, issues: [{ path: 'concurrency.perRepo' }] });
     expect((attempt('concurency:\n  global: 3\n') as PolicyError).issues[0]).toMatchObject({ path: 'concurency' });
     expect((attempt('review: { maxRevisions: 99 }') as PolicyError).issues[0]).toMatchObject({ path: 'review.maxRevisions' });
     expect(attempt('just: [unclosed')).toBeInstanceOf(PolicyError);
@@ -239,7 +241,7 @@ describe('policy', () => {
       }
       for (const [key, child] of Object.entries(schema)) strict(child, `${path}.${key}`);
     };
-    for (const role of ['triage', 'implement', 'review'] as const) {
+    for (const role of ['triage', 'implement', 'review', 'plan'] as const) {
       const schema = outputSchema(role);
       expect(schema.type).toBe('object');
       strict(schema, role);

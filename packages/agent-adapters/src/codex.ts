@@ -1,3 +1,5 @@
+import type { ChildProcess, SpawnOptions } from 'node:child_process';
+import { tracingChannel } from 'node:diagnostics_channel';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +10,7 @@ import { runOnAccounts } from './accounts';
 import type { Accounts } from './accounts';
 import { buildEnv } from './build-gate';
 import { codexEnv } from './codex-accounts';
-import { classifyFailure, cliLogin, modelOf, runAgent, untilAborted, webPrompt } from './shared';
+import { classifyFailure, cliLogin, modelOf, restrictResearch, runAgent, untilAborted, webPrompt } from './shared';
 import type { AgentAuth } from './shared';
 
 /** The part of the Codex SDK the adapter uses; injectable so tests need no network or credentials. */
@@ -27,10 +29,11 @@ export interface ModelPrice {
 }
 
 /**
- * OpenAI's list prices in USD per million tokens (developers.openai.com/api/docs/pricing, read 2026-12-06), so a Codex login needs no price table.
+ * OpenAI's standard list prices in USD per million tokens (developers.openai.com/api/docs/pricing, checked 2026-12-15).
  * shortcut: the higher rates for a request over 272k input tokens are not applied (a turn reports one sum over all its requests), set CRAFTOPS_CODEX_PRICES if that matters.
  */
 export const CODEX_PRICES: Record<string, ModelPrice> = {
+  'gpt-6.3-astra': { inputPerMTok: 8, cachedInputPerMTok: 0.4, outputPerMTok: 40 },
   'gpt-6.2-astra': { inputPerMTok: 8, cachedInputPerMTok: 0.4, outputPerMTok: 40 },
   'gpt-6.2-sol': { inputPerMTok: 2, cachedInputPerMTok: 0.1, outputPerMTok: 10 },
   'gpt-6.1-sol': { inputPerMTok: 2, cachedInputPerMTok: 0.1, outputPerMTok: 10 },
@@ -77,6 +80,16 @@ export function parseCodexPrices(raw: string | undefined): Record<string, ModelP
 }
 
 const codexHome = () => process.env.CODEX_HOME || join(homedir(), '.codex');
+
+// The SDK writes the prompt without a stdin error listener or a spawn hook. An early CLI exit can
+// therefore crash the server with write EOF/EPIPE. Match only our own CLI by its per-turn signal,
+// even when a cancelled turn is still preparing its schema file and hasn't spawned the CLI yet.
+const promptErrors = new WeakMap<AbortSignal, (error: Error) => void>();
+tracingChannel('child_process.spawn').start.subscribe((message) => {
+  const { process: child, options } = message as { process?: ChildProcess; options?: SpawnOptions };
+  const handle = options?.signal && promptErrors.get(options.signal);
+  if (handle) child?.once('spawn', () => child.stdin?.on('error', handle));
+});
 
 /** The model `default` stands for: the top-level `model` of Codex's own config file. Null when it names none; which model Codex then picks is not known here. */
 function configuredModel(): string | null {
@@ -134,13 +147,16 @@ export function createCodexAdapter(opts: CodexAdapterOptions = {}): AgentAdapter
 
       const codex = await (opts.codexFactory ?? (async (o) => new (await import('@openai/codex-sdk')).Codex(o)))(codexOptions);
       const thread = req.resumeSession ? codex.resumeThread(req.resumeSession, threadOptions) : codex.startThread(threadOptions);
+      let streamError: string | null = null;
+      promptErrors.set(run.controller.signal, (error) => {
+        streamError ??= `Could not send the prompt to Codex: ${error.message}`;
+      });
       const { events } = await thread.runStreamed(req.prompt, { outputSchema: req.outputSchema, signal: run.controller.signal });
 
       let answer: string | null = null;
       let completed = false;
-      let streamError: string | null = null;
       for await (const event of untilAborted(events, run.controller.signal)) {
-        if (event.type === 'thread.started') run.state.sessionRef = event.thread_id;
+        if (event.type === 'thread.started' && !req.research) run.state.sessionRef = event.thread_id;
         else if (event.type === 'turn.completed') {
           completed = true;
           const model = modelOf(req) ?? configuredModel();
@@ -162,8 +178,10 @@ export function createCodexAdapter(opts: CodexAdapterOptions = {}): AgentAdapter
           } else if (item.type === 'command_execution') run.tool('shell', item.command);
           else if (item.type === 'file_change') run.tool('apply_patch', item.changes.map((c) => `${c.kind} ${c.path}`).join(', '));
           else if (item.type === 'mcp_tool_call') run.tool(`${item.server}.${item.tool}`, '');
-          else if (item.type === 'web_search') run.tool('web_search', item.query);
-          else if (item.type === 'error') run.log(item.message);
+          else if (item.type === 'web_search') {
+            const query = req.research ? item.query.trim() : item.query;
+            if (!req.research || (threadOptions.webSearchMode === 'live' && query)) run.tool('web_search', query);
+          } else if (item.type === 'error') run.log(item.message);
         }
       }
 
@@ -185,6 +203,6 @@ export function createCodexAdapter(opts: CodexAdapterOptions = {}): AgentAdapter
     },
 
     // a thread kept under another login, or by another provider (the role was moved here from Claude): the work goes on without it
-    run: (req, ctx) => runOnAccounts(accounts, /no rollout found/i, req, ctx, (request, dir) => once(request, ctx, dir)),
+    run: (req, ctx) => runOnAccounts(accounts, /no rollout found/i, restrictResearch(req), ctx, (request, dir) => once(request, ctx, dir)),
   };
 }

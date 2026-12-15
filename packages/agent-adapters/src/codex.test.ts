@@ -117,6 +117,24 @@ describe('codex adapter', () => {
     expect(h.events[0]).toEqual({ type: 'tool', name: 'apply_patch', summary: 'update src/a.ts, add src/b.ts' });
   });
 
+  it('starts comparisons read-only and reports only completed provider searches with a query', async () => {
+    const h = harness(async function* () {
+      yield started;
+      const item = { id: 'search', type: 'web_search', query: 'product docs' } as const;
+      yield { type: 'item.started', item };
+      yield { type: 'item.completed', item };
+      yield { type: 'item.completed', item: { ...item, id: 'empty', query: '  ' } };
+      yield { type: 'item.started', item: { ...item, id: 'unfinished', query: 'release notes' } };
+      yield answer('{}');
+      yield completed;
+    });
+    const res = await h.run(request({ role: 'plan', research: true, web: true, readOnly: false, resumeSession: 'old-thread' }));
+    expect(res).toMatchObject({ status: 'succeeded', sessionRef: null });
+    expect(h.seen.resumed).toBeUndefined();
+    expect(h.seen.thread).toMatchObject({ sandboxMode: 'read-only', webSearchMode: 'live', networkAccessEnabled: false, approvalPolicy: 'never' });
+    expect(h.events.filter((e) => e.type === 'tool')).toEqual([{ type: 'tool', name: 'web_search', summary: 'product docs' }]);
+  });
+
   it('starts a new thread when the one to resume is not Codex’s own, as after a role moved here from Claude', async () => {
     let calls = 0;
     const h = harness(async function* () {
@@ -168,6 +186,10 @@ describe('codex adapter', () => {
     const named = harness(script);
     expect(await named.run(request({ model: 'gpt-6-sol' }))).toMatchObject({ status: 'succeeded', usage: { costUsd: 2.28, estimated: true } });
     expect(named.events.filter((e) => e.type === 'log' && e.line.includes('fallback price'))).toEqual([]);
+
+    const astra = harness(script);
+    expect(await astra.run(request({ model: 'gpt-6.3-astra' }))).toMatchObject({ status: 'succeeded', usage: { costUsd: 8.96, estimated: true } });
+    expect(astra.seen.thread?.model).toBe('gpt-6.3-astra');
 
     const home = mkdtempSync(join(tmpdir(), 'craftops-codex-'));
     try {
@@ -263,6 +285,29 @@ describe('codex adapter', () => {
       throw new Error('Codex Exec exited with code 101: thread panicked');
     });
     expect(await crashed.run(request())).toMatchObject({ status: 'failed', failureClass: 'provider_error' });
+  });
+
+  it.each([0, 42])('contains a prompt write error when the Codex CLI exits early with code %i', async (code) => {
+    // Use the actual SDK with a Node stand-in that exits without reading the oversized prompt.
+    const { Codex } = await import('@openai/codex-sdk');
+    const dir = mkdtempSync(join(tmpdir(), 'craftops-early-exit-'));
+    try {
+      const cli = join(dir, 'exit.cjs');
+      writeFileSync(cli, `process.exit(${code})`);
+      const adapter = createCodexAdapter({
+        apiKey: KEY,
+        codexFactory: (options) => new Codex({
+          ...options,
+          codexPathOverride: process.execPath,
+          env: { ...options.env, NODE_OPTIONS: `--require="${cli.replaceAll('\\', '/')}"` },
+        }),
+      });
+      const res = await adapter.run(request({ prompt: 'x'.repeat(4 * 1024 * 1024) }), { signal: new AbortController().signal, onEvent: () => {} });
+      expect(res).toMatchObject({ status: 'failed', failureClass: 'provider_error' });
+      expect(res.failureDetail).toContain(code ? 'Codex Exec exited with code 42' : 'Could not send the prompt to Codex');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('recovers from a transient stream error when the turn still completes', async () => {
