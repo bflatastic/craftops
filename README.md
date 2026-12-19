@@ -14,7 +14,8 @@
   <a href="#features">Features</a> ·
   <a href="#mobile">Mobile</a> ·
   <a href="#going-live">Going live</a> ·
-  <a href="#documentation">Docs</a>
+  <a href="#documentation">Docs</a> ·
+  <a href="#license">License</a>
 </p>
 
 ![Overview](docs/screenshots/desktop-overview-dark.jpg)
@@ -396,3 +397,12 @@ docs/                   architecture, security, deployment, GitHub App, provider
 | Mobile (iOS) | [docs/mobile-ios.md](docs/mobile-ios.md) |
 | Development | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) |
 | Status and known limits | [docs/REPORT.md](docs/REPORT.md) |
+
+## License
+
+CraftOps is free and open source under the [GNU Affero General Public License v3.0](LICENSE).
+
+- You can use, study, change and share it, including for commercial use.
+- If you share a changed version, or run one as a service for other people, you must release your source code under the same license.
+
+Copyright © 2026 bflatastic
