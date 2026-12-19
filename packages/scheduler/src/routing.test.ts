@@ -44,6 +44,20 @@ describe('role assignments', () => {
 });
 
 describe('subscription pressure', () => {
+  it('finds another eligible writer even if both default writing assignments are exhausted', () => {
+    const policy = Policy.parse({ models: { revise: models.implement } });
+    expect(routeModel(load(100, 5), policy, revision, 'implement')).toMatchObject(models.trial);
+    expect(routeModel(load(100, 85), policy, revision, 'implement').wait).toBeTruthy();
+  });
+
+  it('uses lighter assignments only for routine work with spare quota', () => {
+    const fix: Task = { ...work, complexity: 'small', kind: 'fix' };
+    expect(routeModel(load(5, 5), DEFAULT_POLICY, fix, 'implement')).toMatchObject(models.revise);
+    expect(routeModel(load(5, 75), DEFAULT_POLICY, fix, 'implement')).toEqual(models.implement);
+    expect(routeModel(load(5, 5), DEFAULT_POLICY, fix, 'review').reasoningEffort).toBe('low');
+    expect(routeModel(load(5, 5), DEFAULT_POLICY, { ...fix, revision: 1 }, 'review')).toEqual(models.review);
+  });
+
   it('responds to the active login and the tightest applicable window, then returns after reset', () => {
     const input = load(10, 25);
     const other = account('claude', 100, { id: 'other', active: false });

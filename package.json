@@ -9,6 +9,7 @@
     "dev:server": "pnpm --filter @craftops/orchestrator dev",
     "dev:desktop": "pnpm --filter @craftops/desktop dev",
     "dev:mobile": "pnpm --filter @craftops/mobile start",
+    "throughput": "tsx services/orchestrator/src/throughput.ts",
     "test": "vitest run",
     "typecheck": "pnpm -r --parallel typecheck",
     "lint": "oxlint .",

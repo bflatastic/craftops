@@ -64,18 +64,11 @@ const ASK_FORMAT =
   'It is the comment that asks them, as it will be posted on the issue: one or two plain, friendly sentences, then the specific questions as a numbered list, at most five, each answerable without reading the code. ' +
   'Do not address them by name (the comment is addressed to them when it is posted), and do not ask what the issue or its comments already answer.';
 
-/**
- * People ask for the one case they ran into. Built as asked, it becomes a special case that the real feature later has to
- * replace, so the agent puts the choice to the operator first: `needsHuman` parks the task with the question in its chat, and their answer starts it again.
- */
 const SCOPE_RULE =
-  'Before you change anything, work out what the request is a case of. People ask for the one thing they ran into: "let me put duplicate-by-dragging on the right mouse button" is one case of "shortcuts can be customised". ' +
-  'Look in the code for the whole capability, and in the README, roadmap and parity documents for the product this one sets out to match. ' +
-  'When the product lacks the whole capability, and building only the one case would leave a special case that the whole feature later has to replace, do not build the narrow case quietly: ' +
-  'stop before changing code and set `needsHuman` to the question for the operator, in a few plain sentences: what was asked for, what the whole feature would be (what the product it matches offers, where the documents name one), ' +
-  'roughly how large each of the two is and how you would cut the whole one into pull requests, and which you recommend. Their answer arrives as an operator message, and you go on from it. ' +
-  'Do not ask when an operator message already settles the scope, when the request reports a defect or is a bug fix, when it is a feature taken from planning documents or a reference comparison (its brief is the scope), ' +
-  'when the whole capability exists and the request only adds to it, or when the request already is the whole feature. Then build it without asking. Ask once: when you asked before and no operator message answers, build what was asked for.';
+  'Choose the smallest complete, reversible solution consistent with the brief, project rules, existing behavior and tests. ' +
+  'If this is one part of a larger capability, implement the requested part so it can be extended. Leave broader work for a follow-up. ' +
+  'Decide routine scope, UX and implementation details yourself. Explain the assumption and how you tested it in the summary. ' +
+  'When a finding appears to conflict with the brief, check the actual behavior and cover it with a regression test. Never weaken a check to make it pass.';
 
 /** A question that is a choice is answered with a tap: the chat lists the courses under the question, and the one picked comes back as an operator message. */
 const CHOICES_RULE =
@@ -137,18 +130,16 @@ export const SYSTEM_PROMPT = {
         : '`description` is the description of the pull request, and you write it anew in full on every run: what the whole change on this branch does as it now stands, against the base branch. ' +
           'Its reader sees only the pull request and none of the rounds before it. Start with what a user gets, or what was wrong and is now right, then how it is built where that helps a reviewer, how you checked it, and what a person should still look at. ' +
           'It is never the story of a round: no "fixed the review findings", "this revision" or "last time". In a revision, bring the earlier description up to date with the change as it now is; `summary` is where you say what this run did.',
-      'Run the most relevant tests first, then the remaining required checks. Run builds and tests in the foreground, one at a time. CraftOps queues expensive commands and shares a compiler cache. Avoid duplicate builds, detached shells, sleep loops and changes to cache settings. Never stop another task’s processes.',
+      'Run the most relevant tests first, then the remaining required checks. Run builds and tests in the foreground, one at a time. A cold Rust build can take several minutes. Check for new dependency artifacts before declaring a stall. Avoid duplicate builds, detached shells, sleep loops and changes to cache settings. Never stop another task’s processes.',
       'For Rust, run the targeted cargo test directly. Avoid a separate --no-run warmup or a redundant cargo check before the same test. Keep incremental output. Use the tool timeout instead of wrapping commands in short shell timeouts. Always run required checks and report any that could not finish.',
       'Stay inside the listed scope unless the change cannot work otherwise. Do not touch CI configuration, secrets or release tooling. Keep the line endings and the encoding each file already has.',
       DOCUMENTATION_RULE,
       'Preserve branch history. Never rebase, reset, force-push or start another merge. The control plane handles commits and publication. Do not commit, push, open pull requests or contact any service.',
-      (theirs ? 'Work' : 'Apart from that one question of scope, work') +
-        ' on your own judgment: nobody is available to answer questions. Where the request leaves a choice open, take the most reasonable reading, follow the surrounding code, and state the assumption in your summary.',
+      'Use your own judgment for reversible choices. Follow the surrounding code and state your assumptions in the summary.',
       'The request may carry messages from the operator, the person who runs this service. Read files they attached with the Read tool, at the paths given. ' +
         'When there are new messages, `reply` is your answer to them, in plain language and a few sentences: what you did, or the answer to their question. A message that only asks something is answered without changing code. Without new messages `reply` is null.',
-      'Set `needsHuman` only when you cannot responsibly continue: the request has no sensible reading at all, or doing it would need credentials, a deployment, deleting data or weakening a security control' +
-        (theirs ? '' : ', or to put the question of scope above to the operator') +
-        '. Otherwise leave it null and finish the work.',
+      'Set `needsHuman` only for a concrete blocker you cannot safely resolve, such as missing essential facts, conflicting requirements with no safe default, a mandatory approval, credentials, deployment, data loss or a security decision. ' +
+        'Lead with the exact missing decision or failed operation and what you tried. Otherwise leave it null and finish the work.',
       CHOICES_RULE,
       'When you stop on an issue because it lacks something only its reporter can supply (you could not reproduce the problem after really trying, or cannot tell which of several behaviours they mean), also set `askReporter`, after saying in `needsHuman` what you tried. ' +
         ASK_FORMAT +
@@ -333,8 +324,11 @@ export const withoutIssue = (template: string): string =>
  */
 export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task; interrupted?: boolean; findings: Finding[]; failedChecks: Check[]; operator?: OperatorMessage[]; merged?: { base: string; conflicts: string[]; resolved?: string[]; resumed?: boolean } | null; offLimits?: string[]; comments?: DiscussionEntry[]; reference?: { sourceRef: string; patch: string } | null }): string {
   const { item, repo, task, findings, failedChecks, operator = [], merged = null, offLimits = [], comments = [] } = input;
-  const parts = [describe(item, repo), ...commentsSection(comments), 'Scope reserved for this task:', untrusted('SCOPE', task.scope.join('\n') || '(not set)')];
-  if (task.plan) parts.push('Triage notes:', untrusted('TRIAGE', task.plan));
+  const focused = Boolean(task.headSha && (findings.length || failedChecks.length || merged) && !operator.some(m => m.fresh));
+  const parts = [describe(focused ? { ...item, body: excerpt(item.body ?? '', 6000) } : item, repo),
+    ...commentsSection(comments), 'Scope reserved for this task:', untrusted('SCOPE', task.scope.join('\n') || '(not set)')];
+  if (task.plan) parts.push('Triage notes:', untrusted('TRIAGE', focused ? excerpt(task.plan, 1800) : task.plan));
+  if (focused) parts.push('Start with the affected files and current diagnostics. Run focused checks first. Avoid repeating a build for identical inputs. Report any missing context needed for a safe fix.');
   parts.push(...operatorSection(operator));
   const also = operator.some((m) => m.fresh) ? ', do what the new operator messages ask,' : '';
   if (item.kind === 'pull_request') {
@@ -347,6 +341,8 @@ export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task;
   }
   else if (findings.length || failedChecks.length || merged) parts.push(`This is a revision. Your earlier change is in the workspace. Fix the problems below${also} and nothing else.`);
   if (input.interrupted) parts.push('The last run was interrupted. Inspect git status and the staged and unstaged diff before editing. Preserve completed work. Reuse verified results only for identical inputs. Finish outstanding fixes and rerun any interrupted or stale checks.');
+  if (merged) parts.push('Edit the working files only. CraftOps checks for conflict markers, stages the files and commits the merge after you return. Never run git add or write the Git index. ' +
+    'Git can still list resolved files as unmerged until CraftOps stages them. Verify the file contents directly, finish required generation and checks, and leave resolved files unstaged. An index lock alone does not require human help.');
   if (merged?.resumed) parts.push('This merge was interrupted. Keep the existing progress. Some files listed as unmerged may already have been edited. Verify the edits and finish only outstanding work.');
   if (merged?.resolved?.length) parts.push('Verify these staged resolutions. Preserve independent entries from both branches and avoid rewriting unrelated rows.', untrusted('RESOLVED FILES', merged.resolved.join('\n')));
   if (merged?.conflicts.length) {
@@ -362,7 +358,14 @@ export function implementPrompt(input: { item: WorkItem; repo: Repo; task: Task;
   if (merged && failedChecks.some((check) => check.source === 'ci')) parts.push('These CI failures predate the merge. Check whether the updated base already fixes them. If so, verify with the relevant tests and describe the result. The merge itself is a change, so no unrelated edits are needed.');
   if (findings.length) parts.push('Open review findings:', untrusted('FINDINGS', findingLines(findings)));
   if (failedChecks.length) {
-    parts.push('Failed checks:', untrusted('CHECK OUTPUT', failedChecks.map((c) => `- ${c.name}${c.command ? ` (${c.command})` : ''}${c.url ? ` ${c.url}` : ''}\n${c.outputTail ?? ''}`).join('\n')));
+    const seen = new Set<string>();
+    const limit = Math.max(600, Math.min(8000, Math.floor(24000 / failedChecks.length)));
+    parts.push('Failed checks:', untrusted('CHECK OUTPUT', failedChecks.map(c => {
+      const log = c.outputTail?.trim() ?? '';
+      const text = seen.has(log) ? '[same output as above]' : excerpt(log, limit);
+      if (log) seen.add(log);
+      return `- ${c.name}${c.command ? ` (${c.command})` : ''}${c.url ? ` ${c.url}` : ''}\n${text}`;
+    }).join('\n')));
   }
   return parts.join('\n\n');
 }

@@ -1,5 +1,5 @@
-import { ACTIVE_STATES, AI_ROLES, HARD_RULES, HELD_REASON, awaitsStart, canTransition, isActive, ownWork, taskRef } from '@craftops/contracts';
-import type { AgentRole, PlanDispatch, Policy, SchedulerDecision, ScopeLock, Task, TaskState } from '@craftops/contracts';
+import { ACTIVE_STATES, AI_ROLES, BUILD_WAIT, HARD_RULES, HELD_REASON, awaitsStart, canTransition, isActive, ownWork, taskRef } from '@craftops/contracts';
+import type { AgentRole, Policy, SchedulerDecision, SchedulerInput, ScopeLock, Task, TaskState } from '@craftops/contracts';
 import { dispatchFairly } from './writers';
 import { routeModel } from './routing';
 export { routeModel } from './routing';
@@ -44,7 +44,8 @@ const usd = (n: number) => `$${n.toFixed(2)}`;
 const label = (t: Task) => `${taskRef(t)} "${t.title}"`;
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-export const planDispatch: PlanDispatch = (input) => {
+/** Live conflict history is optional so offline scheduling stays deterministic. */
+export const planDispatch = (input: SchedulerInput, conflictPaths?: ReadonlyMap<string, ReadonlySet<string>>): SchedulerDecision[] => {
   if (input.paused) return [];
   const { now, tasks, globalPolicy, spend } = input;
   const { budgets, concurrency } = globalPolicy;
@@ -60,7 +61,7 @@ export const planDispatch: PlanDispatch = (input) => {
     if (!isAi(role)) return ['validation'];
     const keys = ['ai', `repo:${repoId}`, `provider:${provider}`];
     if (role !== 'review') keys.push('background', `background:${repoId}`);
-    if (role === 'implement') keys.push('writers');
+    if (role === 'implement') keys.push('writers', `writers:${repoId}`, `writersByProvider:${provider}`);
     return keys;
   };
   const take = (keys: string[]) => keys.forEach((key) => used.set(key, count(key) + 1));
@@ -69,9 +70,25 @@ export const planDispatch: PlanDispatch = (input) => {
   // Large live pools need room to finish work even when every writer wants a build.
   // Allow one extra writer per two builds for reading, editing and preparing tests.
   const capacity = input.buildCapacity;
+  const queuedBuilds = new Map<string, number>();
+  for (const run of input.activeRuns) {
+    if (run.role === 'implement' && run.lastActivity === BUILD_WAIT)
+      queuedBuilds.set(run.repoId, (queuedBuilds.get(run.repoId) ?? 0) + 1);
+  }
   function pressure(t: Task, role: AgentRole, provider: string) {
-    if (role === 'review' || capacity === undefined || concurrency.global < 8) return null;
+    if (role === 'review' || capacity === undefined) return null;
+    // Codex has no pre-command build queue. Reserve a build slot at dispatch.
+    if (role === 'implement' && provider === 'codex') {
+      const wait = full('Codex writer within build capacity', 'writersByProvider:codex', capacity);
+      if (wait) return wait;
+    }
+    if (concurrency.global < 8) return null;
     const perRepo = policyOf(t).concurrency.perRepo;
+    // Drain a congested build queue before admitting more fresh changes.
+    if (role === 'implement' && t.state === 'queued' && !t.headSha && (queuedBuilds.get(t.repoId) ?? 0) >= 2) {
+      const wait = full('writer while builds drain', `writers:${t.repoId}`, Math.max(1, capacity));
+      if (wait) return wait;
+    }
     return full('agent slot outside the two review slots', 'background', concurrency.global - 2)
       ?? (perRepo >= 4 ? full('agent slot outside the repository review slot', `background:${t.repoId}`, perRepo - 1) : null)
       ?? (role === 'implement' ? full('writing agent within build capacity', 'writers', Math.ceil(capacity * 1.5) + (provider === 'claude' ? input.extraWriters ?? 0 : 0)) : null);
@@ -138,6 +155,11 @@ export const planDispatch: PlanDispatch = (input) => {
             pressure(t, role, provider)));
     }
     if (blocked) return explain(t, blocked);
+    if (role === 'implement' && policy.concurrency.shareFiles && !input.runNow?.includes(t.id)) {
+      const hot = conflictPaths?.get(t.repoId);
+      const overlap = hot && t.scope.map(normalise).find(p => hot.has(p) && assigned.has(`${t.repoId}:${p}`));
+      if (overlap) return explain(t, `Waiting for a free writer on a frequently conflicting file: ${overlap}`);
+    }
     if (provider === 'codex' && role !== 'review') codexBackground++;
     take(slotKeys(role, t.repoId, provider));
     reserve(t, lockPaths);
@@ -247,7 +269,7 @@ export const planDispatch: PlanDispatch = (input) => {
   // A tie-break only: keep the oldest task first, finish existing work and fill every
   // remaining slot in this same pass. Guessed directory scopes are too broad to use.
   const assigned = new Set<string>();
-  const files = (t: Task) => t.scope.filter((p) => /\.[\w-]+$/.test(p)).map((p) => `${t.repoId}:${normalise(p)}`);
+  const files = (t: Task) => t.scope.map(normalise).filter(p => /\.[\w-]+$/.test(p) || conflictPaths?.get(t.repoId)?.has(p)).map(p => `${t.repoId}:${p}`);
   for (const run of input.activeRuns) {
     const task = byId.get(run.taskId);
     if (!task || run.role !== 'implement') continue;

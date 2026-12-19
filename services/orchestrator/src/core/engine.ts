@@ -604,6 +604,25 @@ export function createEngine(ctx: Ctx) {
     return history.rows;
   }
 
+  let collisions: { until: number; paths: Map<string, Set<string>> } | undefined;
+  function frequentConflicts(now: number) {
+    if (collisions && collisions.until > now) return collisions.paths;
+    const paths = new Map<string, Set<string>>();
+    const rows = store.sql(`
+      SELECT e.repo_id AS repo, j.value AS path
+      FROM events e, json_each(e.data, '$.paths') j
+      WHERE e.type = 'git.conflict' AND e.ts >= ? AND j.type = 'text'
+      GROUP BY e.repo_id, j.value HAVING COUNT(DISTINCT e.id) >= 2
+    `).all(new Date(now - 86_400_000).toISOString());
+    for (const row of rows) {
+      const repo = String(row.repo);
+      if (!paths.has(repo)) paths.set(repo, new Set());
+      paths.get(repo)!.add(String(row.path));
+    }
+    collisions = { until: now + 300_000, paths };
+    return paths;
+  }
+
   function schedulerInput(): SchedulerInput {
     const tasks = store.openTasks();
     const known = new Set(tasks.map((t) => t.id));
@@ -728,7 +747,7 @@ export function createEngine(ctx: Ctx) {
       }
       const concluded = new Set(concluding.map((t) => t.id));
 
-      for (const d of planDispatch(input)) {
+      for (const d of planDispatch(input, input.paused ? undefined : frequentConflicts(input.now))) {
         const task = store.task(d.taskId);
         if (!task || concluded.has(task.id)) continue;
         if (d.type === 'move') {

@@ -140,6 +140,16 @@ describe('describePolicy', () => {
 describe('upgradeRuleFiles', () => {
   const features = DEFAULT_RULE_FILES.find((file) => file.name === 'Features')!;
 
+  it('updates only the original scope paragraph and preserves local instructions', () => {
+    const old = '8. When the document, or the operator\'s description, leaves open something you cannot settle from the code, do not guess: set "needsHuman" and say what is open.';
+    const custom = { ...features, text: `Local requirements\r\n${old}\r\nKeep this too.` };
+    const updated = upgradeRuleFiles([custom], 15);
+    expect(updated[0]!.text).toMatch(/^Local requirements\r\n8\. Decide routine details[^\r\n]+\r\nKeep this too\.$/);
+    expect(upgradeRuleFiles(updated, 16)).toBe(updated);
+    const edited = [{ ...custom, text: old + ' Ask me first.' }];
+    expect(upgradeRuleFiles(edited, 15)).toBe(edited);
+  });
+
   it('rewords a shipped file nobody edited, adds the one that is new, and leaves what an admin wrote', () => {
     const old = { name: 'Issues', appliesTo: 'issue' as const, text: 'The wording of an earlier version.' };
     const edited = { name: 'Bug fixes', appliesTo: 'issue' as const, text: 'My own way of fixing bugs.' };

@@ -120,6 +120,7 @@ describe('buildEnv', () => {
 // last: once a compiler cache is found, every later build is told about it
 describe('startCompilerCache', () => {
   it('is not used when it is not installed', () => {
+    vi.stubEnv('CRAFTOPS_SCCACHE', '1');
     vi.stubEnv('PATH', tmpdir());
     expect(startCompilerCache()).toBeNull();
     expect(buildEnv({ slots: 2, commands: [] })).not.toHaveProperty('RUSTC_WRAPPER');
@@ -131,16 +132,25 @@ describe('startCompilerCache', () => {
       // not a program: starting it fails, and builds are still told where it is
       const program = join(dir, process.platform === 'win32' ? 'sccache.exe' : 'sccache');
       writeFileSync(program, '');
+      vi.stubEnv('CRAFTOPS_SCCACHE', '1');
       vi.stubEnv('PATH', [tmpdir(), dir].join(delimiter));
       vi.stubEnv('SCCACHE_DIR', undefined);
       vi.stubEnv('SCCACHE_SERVER_PORT', undefined);
       expect(startCompilerCache(dir)).toBe(program);
       expect(buildEnv({ slots: 2, commands: [] })).toMatchObject({ SCCACHE_DIR: join(dir, 'compiler-cache'), SCCACHE_SERVER_PORT: '43326' });
+      expect(buildEnv({ slots: 2, commands: [] }, 'direct')).toEqual({
+        RUSTC_WRAPPER: '', CARGO_BUILD_JOBS: String(Math.max(1, Math.floor(availableParallelism() / 2))),
+      });
       vi.stubEnv('SCCACHE_DIR', dir);
       vi.stubEnv('SCCACHE_SERVER_PORT', '54321');
       expect(startCompilerCache(dir)).toBe(program);
       expect(buildEnv({ slots: 2, commands: [] })).toMatchObject({ RUSTC_WRAPPER: program, SCCACHE_DIR: dir, SCCACHE_SERVER_PORT: '54321', SCCACHE_IDLE_TIMEOUT: '0', SCCACHE_IGNORE_SERVER_IO_ERROR: '1', CARGO_BUILD_JOBS: expect.any(String) });
       expect(buildEnv(undefined)).toEqual({});
+      vi.stubEnv('CRAFTOPS_SCCACHE', '0');
+      expect(startCompilerCache(dir)).toBeNull();
+      expect(buildEnv({ slots: 2, commands: [] })).toEqual({
+        RUSTC_WRAPPER: '', CARGO_BUILD_JOBS: String(Math.max(1, Math.floor(availableParallelism() / 2))),
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

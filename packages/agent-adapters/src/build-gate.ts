@@ -143,6 +143,10 @@ let cache: Record<string, string> = {};
  * ending a run's processes never ends it. Returns where the cache program is, or null without one.
  */
 export function startCompilerCache(dataDir?: string): string | null {
+  // A responsive Windows daemon can still stall actual compiler requests.
+  const enabled = process.env.CRAFTOPS_SCCACHE ?? (process.platform === 'win32' ? '0' : '1');
+  cache = enabled === '1' ? {} : { RUSTC_WRAPPER: '' };
+  if (enabled !== '1') return null;
   const program = (process.env.PATH ?? '')
     .split(delimiter)
     .flatMap((dir) => ['sccache.exe', 'sccache'].map((name) => join(dir, name)))
@@ -174,8 +178,11 @@ export function startCompilerCache(dataDir?: string): string | null {
  * the same time fit the computer together, and Rust builds use the compiler cache. A tool that does not know a variable
  * ignores it.
  */
-export function buildEnv(builds: AgentRunRequest['builds']): Record<string, string> {
+export function buildEnv(builds: AgentRunRequest['builds'], compiler: 'direct' | 'cached' = 'cached'): Record<string, string> {
   if (!builds) return {};
   const concurrent = Math.max(1, builds.slots, builds.concurrentBuilds ?? 0);
-  return { ...cache, CARGO_BUILD_JOBS: String(Math.max(1, Math.floor(availableParallelism() / concurrent))) };
+  // sccache uses a loopback socket. Network-isolated workers can hang before
+  // compiling their first dependency. Empty RUSTC_WRAPPER also resets Cargo's config.
+  const wrapper = compiler === 'direct' ? { RUSTC_WRAPPER: '' } : cache;
+  return { ...wrapper, CARGO_BUILD_JOBS: String(Math.max(1, Math.floor(availableParallelism() / concurrent))) };
 }

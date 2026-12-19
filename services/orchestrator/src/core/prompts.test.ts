@@ -12,6 +12,18 @@ const check = (over: Partial<Check>) => ({ name: 'test', source: 'ci', required:
 const trusted = (prompt: string) => prompt.replace(/<<<UNTRUSTED ([^>]+)>>>[\s\S]*?<<<END UNTRUSTED \1>>>/g, '');
 const blocks = (prompt: string) => [...prompt.matchAll(/<<<UNTRUSTED ([A-Z ]+) ([0-9a-f]{16})>>>/g)].map((m) => ({ label: m[1]!, nonce: m[2]! }));
 
+it('bounds revision context and keeps check names, the log tail and untrusted boundaries', () => {
+  const log = 'start' + 'x'.repeat(30000) + INJECTION;
+  const prompt = implementPrompt({ item: item({ body: 'y'.repeat(50000) }), repo,
+    task: { scope: ['a.ts'], headSha: 'abc' } as Task, findings: [],
+    failedChecks: ['unit','build'].map(name => check({ name, status: 'failed', outputTail: log })) });
+  expect(prompt.length).toBeLessThan(16000);
+  expect(prompt).toContain('unit');
+  expect(prompt).toContain('build');
+  expect(prompt.split(INJECTION)).toHaveLength(2);
+  expect(trusted(prompt)).not.toContain(INJECTION);
+});
+
 it('shows later files in a large diff and identifies the previous reviewed commit without trusting file content', () => {
   const large = 'diff --git a/generated.md b/generated.md\n' + '+abc\n'.repeat(20_000);
   const last = 'diff --git a/src/last.ts b/src/last.ts\n+' + INJECTION;
@@ -246,6 +258,8 @@ describe('untrusted text in prompts (M2)', () => {
     const prompt = implementPrompt({ item: item({ kind: 'pull_request' }), repo, task, findings: [], failedChecks: [], merged: { base: `main ${INJECTION}`, conflicts: ['src/a.ts', INJECTION] } });
     expect(trusted(prompt)).toContain("a checkout of this pull request's branch, with its author's commits");
     expect(trusted(prompt)).toContain('left with conflict markers');
+    expect(trusted(prompt)).toContain('Never run git add');
+    expect(trusted(prompt)).toContain('leave resolved files unstaged');
     expect(trusted(prompt)).toContain('never accept an entire side blindly');
     expect(trusted(prompt)).toContain('regenerate affected outputs from the combined sources');
     for (const theirs of [true, false]) expect(SYSTEM_PROMPT.implement('', [], theirs)).toContain('Never rebase, reset, force-push');
@@ -268,15 +282,15 @@ describe('untrusted text in prompts (M2)', () => {
     expect(describeFailure(false, 'ci')).not.toContain('predate the merge');
   });
 
-  it('has its own work ask the operator before building one case of a missing feature, and describe the whole change', () => {
+  it('decides reversible scope choices within the brief and keeps approval boundaries', () => {
     const own = SYSTEM_PROMPT.implement('', []);
-    expect(own).toContain('work out what the request is a case of');
-    expect(own).toContain('reference comparison (its brief is the scope)');
-    expect(own).toContain('or to put the question of scope above to the operator');
+    expect(own).toContain('Decide routine scope, UX and implementation details yourself');
+    expect(own).toContain('Leave broader work for a follow-up');
+    expect(own).toContain('a mandatory approval');
     expect(own).toContain('you write it anew in full on every run');
     // someone else's pull request is fixed as it is: no question of scope, and its description stays theirs
     const theirs = SYSTEM_PROMPT.implement('', [], true);
-    expect(theirs).not.toMatch(/a case of|question of scope/);
+    expect(theirs).not.toContain('Decide routine scope');
     expect(theirs).toContain('`description` is empty');
     expect(SYSTEM_PROMPT.plan([])).toContain('`milestone` is the short name');
     expect(SYSTEM_PROMPT.review([])).toContain('say nothing of earlier findings');

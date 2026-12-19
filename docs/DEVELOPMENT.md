@@ -51,3 +51,26 @@ pnpm demo                               # orchestrator in demo mode on 127.0.0.1
 - Comments explain a non-obvious *why*, in one line. No narration.
 - Do not `git commit`, `git push`, switch branches or create GitHub Actions workflows. The lead integrates and commits.
 - Report honestly: what you ran, what passed, what failed, what you did not verify.
+
+## Measuring live throughput
+
+Run `pnpm throughput` from the repository root with Node 24. It opens the live
+database read-only, respecting `CRAFTOPS_DATA_DIR`. The report uses a rolling
+24-hour window, including pauses. The goal is 100 distinct tasks with a
+`publication.merged` event. Compare equally long windows and check the mix
+of new features, fixes and external PRs before attributing a change to routing.
+
+Token ratios divide usage from all runs ending in the window by merges in
+the same window. They include unfinished work. Fresh usage counts input,
+output and cache writes. Cache reads are separate. A missing ratio means
+there were no merges. The planning stage includes the initial implementation.
+Wait totals add overlapping task intervals, so they can exceed 24 hours.
+Build wait comes from finished and failed run events.
+
+The scheduler serializes active writers on a shared file after two conflicts
+within 24 hours. It refreshes the list every five minutes. Run Now can bypass
+this extra delay. Existing exclusive locks still apply. Two writers waiting
+for builds limit fresh starts in that repository to its build capacity in
+large pools. Revisions retain their normal slots. Adaptive routing can use
+the configured revision model for small fixes and low effort on small first
+reviews. Fixed assignments remain available with `models.adaptive: false`.

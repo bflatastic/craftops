@@ -48,6 +48,8 @@ const OLD_REVIEW_MARKERS = ['craftops-review'];
 const short = (sha: string) => sha.slice(0, 7);
 const VERDICT_WORDS = { approve: 'Approved.', request_changes: 'Changes requested.', needs_human: 'This needs a person.' } as const;
 const firstLine = (text: string) => (text.split(/\r?\n/, 1)[0] ?? '').trim().slice(0, 72);
+const STAGING_RETRY = 'The writer stopped at Git staging. Recheck the working files in a fresh session and leave staging to CraftOps.';
+const stagingProblem = /\b(?:(?:git|worktree|shared) index|index\.lock|index (?:write|lock)|write (?:to )?the index|git add|please stage|stage the resol(?:ved|utions)|staged as resolved)\b/i;
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** shortcut: only "#12" in the same repository is followed, read "owner/name#12" too once work spans repositories */
 const NUMBER_REFERENCE = /(?<![\w/])#(\d{1,7})\b/g;
@@ -755,16 +757,27 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
         // A session belongs to one provider. Switching to a standby starts from the
         // current checkout and evidence without first trying a foreign session ID.
         const history = store.runsOf(task.id).filter((r) => r.role === 'implement' && r.id !== run.id);
-        const previous = history.find((r) => r.sessionRef);
-        const interrupted = history[0]?.status === 'timeout' || history[0]?.status === 'cancelled';
+        const stagingFailure = history.find(r => r.sha === task.headSha && r.failureDetail === STAGING_RETRY);
+        const retryStaging = !!stagingFailure && stagingFailure === history[0];
+        const interrupted = retryStaging || history[0]?.status === 'timeout' || history[0]?.status === 'cancelled';
+        // A long conversation can replay millions of cached tokens on every
+        // correction. Restart from the committed work and current evidence.
+        const previous = history.find(r => r.sessionRef);
+        const fresh = !interrupted && !asked && hasWork && run.stage === 'revising' &&
+          (previous?.usage.cacheReadTokens ?? 0) >= 2_000_000;
         ({ output, result } = await rt.agent(stage, 'implement', {
           cwd: ws.path, baseSha, readOnly: false, system: SYSTEM_PROMPT.implement(ctx.workflowMd(), ctx.ruleFiles(repo.id, task.kind), fixing),
           prompt: implementPrompt({ item, repo, task, interrupted, findings, reference: transfer, failedChecks: withLogs, offLimits: policy.paths.restricted, operator: operatorMessages(task.id, run.id),
             merged: merged && { base: baseRefOf(task, repo), conflicts: merged.conflicts, resolved: fixed, resumed: merged.resumed }, comments: await commentsOf(task, repo) }),
-          resumeSession: previous?.provider === run.provider && previous.model === run.model ? previous.sessionRef : null, readDirs: readDirs(task.id),
+          resumeSession: !retryStaging && !fresh && previous?.provider === run.provider && previous.model === run.model ? previous.sessionRef : null, readDirs: readDirs(task.id),
         }));
         const { needsHuman: question, choices } = output;
         if (question) {
+          // A fresh writer must verify the edits. Never turn a request for help into a commit.
+          if (merged && hasWork && !fixing && !asked && !output.askReporter && !choices.length &&
+              run.stage === 'revising' && !stagingFailure && task.attempts + 1 < policy.retries.maxAttempts && stagingProblem.test(question)) {
+            throw new RunFailure('provider_error', STAGING_RETRY, result);
+          }
           // a pull request that cannot be brought up to date here is merged by a person, like any other we do not merge
           const reason = outdated ? `Not merged by CraftOps: pull request #${task.prNumber} conflicts with ${baseRefOf(task, repo)} and could not be brought up to date (${firstLine(question)}). Merge it yourself.` : `The agent stopped and asks for a human: ${firstLine(question)}`;
           // what only the reporter of the issue can supply is asked of them; a pull request that exists already is yours to decide on
@@ -989,7 +1002,8 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
     const checks = store.checksOf(task.id).filter((c) => c.sha === head);
     // what the last review asked for, when this is another commit: the reviewer judges the fix instead of starting over.
     // What a review of our own work let through was not sent back to be fixed, so it is not asked for again
-    const earlier = isPr || task.reviewVerdict === 'request_changes' ? store.findingsOf(task.id).filter((f) => f.status === 'open' && f.sha !== head) : [];
+    const history = isPr || task.reviewVerdict === 'request_changes' ? store.findingsOf(task.id) : [];
+    const earlier = history.filter((f) => f.status === 'open' && f.sha !== head);
     // our own work past its rounds at the full bar: only a blocking finding sends it back, and what is left is followed up once it is merged
     const late = !isPr && task.revision >= policy.review.strictRounds;
     const { output, result } = await rt.agent(stage, 'review', { cwd: ws.path, baseSha: ws.baseSha, readOnly: true, system: SYSTEM_PROMPT.review(ctx.ruleFiles(repo.id, task.kind)), prompt: reviewPrompt({ item, repo, sha: head, baseSha: ws.baseSha, previousSha: task.reviewedSha, diff, revisionDiff, checks, operator: operatorMessages(task.id), pr, earlier, late }), resumeSession: null, readDirs: readDirs(task.id) });
@@ -1029,7 +1043,14 @@ export function createPipeline(ctx: Ctx, rt: Runtime) {
       // nor does one that is continued in a pull request of ours: that one refers to theirs
       if (isPr && policy.publishing.postReviewComments && !fix && !carryOn && onto === null) store.publications.begin(task.id, 'comment', head);
       if (verdict === 'needs_human') store.transition(task.id, 'blocked', { ...input, reason: `The reviewer asks for a human: ${firstLine(output.summary)}` });
-      else if (fix) {
+      else if (verdict === 'request_changes' && (!isPr || fix) && fresh.revision >= 2 &&
+        findings.some(f => {
+          if (!mustFix(f) || !f.file) return false;
+          const matches = history.filter(p => p.file === f.file && p.title.trim().toLowerCase() === f.title.trim().toLowerCase() && mustFix(p) && p.sha !== head);
+          return matches.some(p => p.status === 'open') && new Set(matches.map(p => p.sha)).size >= 2;
+        })) {
+        store.transition(task.id, 'blocked', { ...input, reason: 'The same required review finding recurred on three commits. Inspect the fixes before retrying.' });
+      } else if (fix) {
         store.note.set('fix_up_to_date', task.id, verdict === 'approve' ? '1' : null);
         if (verdict === 'approve') countUpToDate(task.id);
         if (pr?.conflictsWith) input.data = { ...input.data, conflictsWith: pr.conflictsWith };

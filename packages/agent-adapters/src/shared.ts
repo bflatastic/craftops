@@ -145,6 +145,24 @@ export async function runAgent(
   else ctx.signal.addEventListener('abort', onCancel, { once: true });
   const clock = ctx.clock ?? new RunClock(req.limits.timeoutMs);
   const clearDeadline = clock.after(req.limits.timeoutMs, () => stop('timeout'));
+  // Detect a writer that never starts or goes silent between turns. Shell
+  // tools can build for a long time without streaming any output.
+  const idleMs = 15 * 60_000;
+  let idle = false;
+  let lastProgress = clock.now();
+  let inCommand = false;
+  let clearIdle: (() => void) | undefined;
+  const watch = () => {
+    if (controller.signal.aborted) return;
+    const remaining = lastProgress + idleMs - clock.now();
+    if (remaining > 0 || inCommand) {
+      clearIdle = clock.after(inCommand ? idleMs : remaining, watch);
+    } else {
+      idle = true;
+      stop('timeout');
+    }
+  };
+  if (req.role === 'implement' && req.limits.timeoutMs > idleMs) watch();
 
   const fail: AgentRun['fail'] = (failureClass, detail, retryAfterMs) => {
     const hint = failureClass === 'rate_limit' || failureClass === 'quota' ? (retryAfterMs ?? state.retryAfterMs) : null;
@@ -160,7 +178,9 @@ export async function runAgent(
     };
   };
   const stopped = (reason: StopReason) =>
-    fail(reason, reason === 'cancelled' ? 'The run was cancelled.' : reason === 'timeout' ? `No result within ${req.limits.timeoutMs} ms.` : `The cost limit of $${req.limits.maxCostUsd} was reached.`);
+    fail(reason, reason === 'cancelled' ? 'The run was cancelled.' : reason === 'timeout'
+      ? idle ? 'No writer activity for 15 active minutes.' : `No result within ${req.limits.timeoutMs} ms.`
+      : `The cost limit of $${req.limits.maxCostUsd} was reached.`);
 
   const cwd = req.cwd ?? (await mkdtemp(join(tmpdir(), 'craftops-agent-')));
   try {
@@ -171,10 +191,16 @@ export async function runAgent(
       stop,
       fail,
       log: (text) => {
+        if (text.trim()) lastProgress = clock.now();
         for (const line of text.split('\n')) if (line.trim()) ctx.onEvent({ type: 'log', line: clean(line, 500) });
       },
-      tool: (name, summary) => ctx.onEvent({ type: 'tool', name, summary: clean(summary.split('\n')[0] ?? '', 160) }),
+      tool: (name, summary) => {
+        lastProgress = clock.now();
+        inCommand = /bash|shell|command|exec|terminal/i.test(name);
+        ctx.onEvent({ type: 'tool', name, summary: clean(summary.split('\n')[0] ?? '', 160) });
+      },
       usage: (usage) => {
+        lastProgress = clock.now();
         state.usage = usage;
         ctx.onEvent({ type: 'usage', usage });
       },
@@ -193,6 +219,7 @@ export async function runAgent(
     return fail(failureClass, detail, retryAfterMs);
   } finally {
     clearDeadline();
+    clearIdle?.();
     ctx.signal.removeEventListener('abort', onCancel);
     // whatever the outcome, no provider process outlives the run
     controller.abort();
