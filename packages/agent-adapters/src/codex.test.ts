@@ -106,7 +106,9 @@ describe('codex adapter', () => {
       yield answer('{"verdict":"ok"}');
       yield completed;
     });
-    const res = await h.run(request({ role: 'implement', readOnly: false, model: 'gpt-test-model', reasoningEffort: undefined, resumeSession: 'thread-0', web: true }));
+    const res = await h.run(request({ role: 'implement', readOnly: false, model: 'gpt-test-model', reasoningEffort: undefined, resumeSession: 'thread-0', web: true, builds: { slots: 2, commands: [] } }));
+    expect(h.seen.codex?.env).toMatchObject({ RUSTC_WRAPPER: '', CARGO_BUILD_JOBS: expect.any(String) });
+    expect(h.seen.codex?.env).not.toHaveProperty('SCCACHE_SERVER_PORT');
 
     expect(res).toMatchObject({ status: 'succeeded', sessionRef: 'thread-0', usage: { inputTokens: 600_000, cacheReadTokens: 400_000, estimated: true } });
     expect(h.seen.resumed).toBe('thread-0');

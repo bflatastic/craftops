@@ -22,6 +22,29 @@ const changes = (title: string): ReviewOutput => ({
 });
 
 describe('issue → draft PR pipeline', () => {
+  it('starts a clean revision after heavy cache replay and supplies the current finding', async () => {
+    const h = harness();
+    await h.enable();
+    h.codex.script.review = (_req, call) => ({ output: changes(`Concern ${call + 1}`) });
+    h.codex.script.implement = () => ({ usage: { cacheReadTokens: 2_000_000 } });
+    h.issue('Handle empty selections');
+    await h.settle();
+    expect(revisions(h)[1]).toMatchObject({ resumeSession: null, prompt: expect.stringContaining('Concern 2') });
+    await h.core.stop();
+  });
+
+  it('parks repeated major findings on three different commits without publishing', async () => {
+    const h = harness();
+    await h.enable();
+    h.policy('review:\n  maxRevisions: 5\n  strictRounds: 5\n');
+    h.codex.script.review = () => ({ output: changes('Same missing check') });
+    const issue = h.issue('Handle empty selections');
+    await h.settle();
+    expect(h.task(issue)).toMatchObject({ state: 'blocked', revision: 2, prNumber: null });
+    expect(h.task(issue).stateReason).toContain('three commits');
+    await h.core.stop();
+  });
+
   it('preserves a revision that discovers a locked file and resumes without another agent correction', async () => {
     const h = harness();
     await h.enable();
@@ -1909,6 +1932,32 @@ describe('a waiting pull request that starts to conflict with its base branch', 
     expect(h.workspace.pushes.at(-1)).not.toHaveProperty('onto');
     expect(pr().headSha).toBe(task.headSha);
     expect(h.eventTypes()).toContain('publication.updated');
+    await h.core.stop();
+  });
+
+  it.each([true, false])('rechecks an unstaged resolution once before publication (recovered: %s)', async recovered => {
+    const h = harness();
+    const { issue, task, pr } = await published(h);
+    pr().mergeable = false;
+    h.workspace.conflicts = ['src/tooltip.ts'];
+    const stopped = { output: { summary: 'Resolved in working tree', plan: '', commitTitle: '', description: '', commitType: 'fix', choices: [], testsChanged: false, askReporter: null, needsHuman: 'Git denied the index write.', reply: null } };
+    h.codex.script.implement = recovered ? [{ fail: { failureClass: 'timeout' } }, stopped, {}] : [stopped, stopped];
+    if (recovered) {
+      h.clock.advance(AFTER_A_WHILE);
+      await h.settle();
+      expect(h.task(issue).attempts).toBe(1);
+    }
+    h.clock.advance(AFTER_A_WHILE);
+    await h.settle();
+    expect(h.task(issue)).toMatchObject({ state: 'revising', attempts: recovered ? 2 : 1 });
+    expect(pr().headSha).toBe(task.headSha);
+    h.clock.advance(AFTER_A_WHILE);
+    await h.settle();
+    expect(revisions(h)).toHaveLength(recovered ? 3 : 2);
+    expect(revisions(h).at(-1)).toMatchObject({ resumeSession: null, prompt: expect.stringContaining('leave resolved files unstaged') });
+    expect(h.task(issue).state).toBe(recovered ? 'waiting_ci' : 'blocked');
+    if (recovered) expect(pr().headSha).not.toBe(task.headSha);
+    else expect(pr().headSha).toBe(task.headSha);
     await h.core.stop();
   });
 

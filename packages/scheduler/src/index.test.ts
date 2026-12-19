@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_POLICY, Policy, ZERO_USAGE, canRunNow, canTransition } from '@craftops/contracts';
+import { BUILD_WAIT, DEFAULT_POLICY, Policy, ZERO_USAGE, canRunNow, canTransition } from '@craftops/contracts';
 import type { Repo, Run, SchedulerDecision, SchedulerInput, Task } from '@craftops/contracts';
 import { backoffMs, planDispatch, scopesOverlap } from './index';
 
@@ -30,14 +30,58 @@ const policy = (over: unknown = {}) => Policy.parse(over);
 const roomy = policy({ concurrency: { global: 8, perRepo: 8, validation: 4 } });
 /** tasks wait for each other's files, as they did before they could work side by side */
 const turns = policy({ concurrency: { global: 8, perRepo: 8, validation: 4, shareFiles: false } });
-const plan = (over: Partial<SchedulerInput>) =>
+const plan = ({ conflictPaths, ...over }: Partial<SchedulerInput> & { conflictPaths?: Parameters<typeof planDispatch>[1] }) =>
   planDispatch({
     now: NOW, paused: false, tasks: [], repos: [repo()], activeRuns: [], locks: [], policies: {}, globalPolicy: DEFAULT_POLICY,
     spend: { todayUsd: 0, monthUsd: 0 }, providerBackoffUntil: {}, taskNotBefore: {},
     ...over,
-  });
+  }, conflictPaths);
 const of = (decisions: SchedulerDecision[], t: Task) => decisions.find((d) => d.taskId === t.id);
 const starts = (decisions: SchedulerDecision[]) => decisions.filter((d) => d.type === 'start');
+
+describe('writer throughput', () => {
+  it('reserves a build slot for each Codex writer while keeping reviews independent', () => {
+    const fixes = Array.from({ length: 4 }, () => task({ state: 'revising' }));
+    const review = task({ state: 'reviewing' });
+    const input = { globalPolicy: roomy, tasks: [...fixes, review], buildCapacity: 2 };
+    const decisions = plan(input);
+    expect(starts(decisions).map(d => d.taskId)).toEqual([review.id, fixes[0]!.id, fixes[1]!.id]);
+    expect(of(decisions, fixes[2]!)).toMatchObject({ type: 'explain', reason: expect.stringContaining('build capacity') });
+    expect(starts(plan({ ...input, activeRuns: [run({ provider: 'codex' })] }))).toHaveLength(2);
+  });
+
+  it('serializes only repeat-conflict paths and releases them after the write', () => {
+    const conflictPaths = new Map([['r1', new Set(['src/main.rs'])]]);
+    const a = task({ scope: ['src/main.rs'] });
+    const b = task({ scope: ['./src/main.rs'] });
+    const c = task({ scope: ['src/independent.rs'] });
+    const input = { tasks: [a,b,c], globalPolicy: roomy, conflictPaths };
+    const decisions = plan(input);
+    expect(starts(decisions).map(d => d.taskId)).toEqual([a.id,c.id]);
+    expect(of(decisions,b)).toMatchObject({ type: 'explain', reason: expect.stringContaining('src/main.rs') });
+    const activeRuns = [run({ taskId: a.id })];
+    expect(of(plan({ ...input, activeRuns }),b)?.type).toBe('explain');
+    expect(of(plan({ ...input, activeRuns: [run({ taskId: a.id, role: 'review' })] }),b)?.type).toBe('start');
+  });
+
+  it('gives approved repairs a bounded lead over unpublished revisions', () => {
+    const a = task({ state: 'revising' });
+    const b = task({ state: 'revising', prNumber: 7, headSha: 'a', reviewedSha: 'a', reviewVerdict: 'approve' });
+    const input = { tasks: [a,b], globalPolicy: roomy };
+    expect(starts(plan(input))[0]?.taskId).toBe(b.id);
+    expect(starts(plan({ ...input, waitingSince: new Map([[a.id, NOW - 46 * MIN]]) }))[0]?.taskId).toBe(a.id);
+  });
+
+  it('drains builds per repository without preventing a revision from starting', () => {
+    const fresh = task();
+    const fix = task({ state: 'revising' });
+    const activeRuns = [run(), run()].map(r => ({ ...r, lastActivity: BUILD_WAIT }));
+    const input = { tasks: [fresh,fix], globalPolicy: roomy, activeRuns, buildCapacity: 2 };
+    expect(of(plan(input), fix)?.type).toBe('start');
+    expect(of(plan({ ...input, tasks: [fresh] }), fresh)).toMatchObject({ type: 'explain', reason: expect.stringContaining('drain') });
+    expect(of(plan({ ...input, activeRuns: [] }), fresh)?.type).toBe('start');
+  });
+});
 
 describe('scopesOverlap', () => {
   it('uses path-prefix semantics in both directions', () => {
@@ -437,7 +481,7 @@ describe('writer fairness', () => {
     const tasks = [...fixes, ...fresh];
     const ids = granted({ tasks });
     expect(fresh.filter(t => ids.includes(t.id))).toHaveLength(3);
-    expect(granted({ tasks: fixes })).toHaveLength(9);
+    expect(granted({ tasks: fixes })).toHaveLength(pool.buildCapacity);
     const activeRuns = Array.from({ length: 8 }, () => run({ stage: 'revising' }));
     expect(granted({ tasks, activeRuns })).toEqual([fresh[0]!.id]);
     const writerHistory = new Map([['r1', { lastStart: NOW, streak: 2 }]]);
@@ -458,7 +502,7 @@ describe('writer fairness', () => {
     const tasks = batch('r1');
     expect(granted({ tasks, extraWriters: 2 })).toHaveLength(11);
     const globalPolicy = policy({ concurrency: { global: 16, perRepo: 12 }, models: { implement: { provider: 'codex', model: 'default' } } });
-    expect(granted({ tasks, globalPolicy, extraWriters: 2 })).toHaveLength(9);
+    expect(granted({ tasks, globalPolicy, extraWriters: 2 })).toHaveLength(pool.buildCapacity);
     expect(granted({ tasks, extraWriters: 2, globalPolicy: policy({ concurrency: { global: 16, perRepo: 12, perProvider: { claude: 4 } } }) })).toHaveLength(4);
   });
 });

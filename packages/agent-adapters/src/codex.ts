@@ -127,7 +127,7 @@ export function createCodexAdapter(opts: CodexAdapterOptions = {}): AgentAdapter
       const codexOptions: CodexOptions = {
         // no key at all under `cli`: the CLI then signs in with its own saved login
         ...(key && { apiKey: key }),
-        env: codexEnv(dir, buildEnv(req.builds)),
+        env: codexEnv(dir, buildEnv(req.builds, 'direct')),
         // the trusted instructions go in as developer instructions; AGENTS.md from the untrusted checkout is not loaded
         config: { developer_instructions: req.cwd === null ? req.system : `${req.system}\n\n${webPrompt(req.web)}`, project_doc_max_bytes: 0 },
       };

@@ -64,7 +64,10 @@ export function dispatchFairly(
     // but an old ready task can eventually overtake even an urgent resumption.
     const since = input.waitingSince?.get(t.id) ?? input.now;
     const age = Math.floor(Math.max(0, input.now - since) / 900_000);
-    rank.set(t, t.priority - age - (isActive(t.state) ? 4 : 0));
+    // A published change gets one aging interval, an approved repair two.
+    const published = t.headSha && (t.prNumber !== null || t.kind === 'pr_review');
+    const finish = published ? (t.reviewVerdict === 'approve' && t.reviewedSha === t.headSha ? 2 : 1) : 0;
+    rank.set(t, t.priority - age - (isActive(t.state) ? 4 : 0) - finish);
     (t.state === 'revising' ? pool.fixes : pool.changes).push(t);
   }
   for (const r of input.activeRuns) {

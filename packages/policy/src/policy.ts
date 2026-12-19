@@ -147,7 +147,7 @@ export const DEFAULT_RULE_FILES: RuleFile[] = [
     appliesTo: 'issue',
     text: `1. Take on only what fits. An issue is not one to work on when an open pull request or another tracked issue already covers it, when it only asks a question, or when doing it needs code or a dependency whose license does not fit the repository's license. Work that the repository's rules leave to a person to decide on first (for example a new feature outside the scope the product sets for itself) is one to take on only once that person approved it: triage says so in "needsApproval", and the issue waits.
 2. Before changing anything, read the project's own guidance (README, AGENTS.md, CLAUDE.md, CONTRIBUTING, docs) and a few recent changes, and follow what they ask of a contribution.
-3. Ask what the issue is a case of before you build it. When it asks for one case of something the product lacks as a whole (one shortcut made changeable where no shortcut can be changed), and the product sets out to match another that has the whole thing, do not build the special case quietly: set "needsHuman" and ask whether to build the whole feature or only what was asked, with what each would take and which you recommend. List the courses in "choices" too, the one you recommend first, so the answer is one tap in the task's chat. Ask once, and never for a defect.
+3. For an eligible issue inside the approved scope, build the smallest complete solution that can be extended later. Make reversible choices using repository conventions and tests. Explain assumptions in the summary. Leave broader features for separate work. Respect every required approval.
 4. One issue, one focused change. No drive-by refactors, and no reformatting of code you did not touch.
 5. Match the structure, naming and style of the surrounding code, and reuse existing helpers and components.
 6. Add tests for new logic. Handle edge cases and invalid input without crashing.
@@ -208,14 +208,14 @@ When building a feature
 5. Keep it secure: validate untrusted input, add no secrets, and add no dependency the feature does not need.
 6. Check it the way a user would: run it. When it can be seen and you have the screen tools, open what you built and compare it with what the document asks for.
 7. Write the user documentation the feature needs. Leave the planning document and a shared changelog as they are: features are built side by side, and each of them editing the same file makes them wait for one another. Name the entry that is now done in your summary instead.
-8. When the document, or the operator's description, leaves open something you cannot settle from the code, do not guess: set "needsHuman" and say what is open. When it comes down to a choice between a few courses, list them in "choices" too, the one you recommend first, so the answer is one tap in the task's chat.
+8. Decide routine details within the brief using existing behavior and tests. Prefer a reversible default and record it in the summary. Set "needsHuman" when essential facts are missing, no safe default exists or approval is required. State the exact decision needed.
 9. When the base branch was merged into your branch and left conflicts, resolve them so that both changes keep working. Never drop what landed on the base branch to make yours fit, and run the checks again afterwards. When the two cannot both stand, or the branch is so far behind that bringing it up to date would mean redoing the change, do not guess: set "needsHuman" and say why. A person then merges it.
 10. In your summary say what was built, how you checked it, and what a person should still look at. In "description" describe the whole feature as its pull request should present it, never one round of it.`,
   },
 ];
 
 /** Counts up whenever the shipped rule files or WORKFLOW.md change, so a server takes each change once (`upgradeRuleFiles`, `upgradeWorkflowMd`). */
-export const RULE_FILES_VERSION = 15;
+export const RULE_FILES_VERSION = 16;
 /** The version that added a shipped file (1 when not named): a server from before it gets the file, unless it has one of that name. One it deleted later stays deleted. */
 const ADDED_IN: Record<string, number> = { Features: 2 };
 /** Wordings of earlier versions that a later one replaced, by fingerprint: "Issues" and "Bug fixes" of version 1, "Features" of version 2, "Issues" and "Features" of version 3, "Bug fixes" of version 8, "Issues" of version 9, "Issues" and "Features" of version 10, "Bug fixes" and "Features" of version 11, "Issues" and "Features" of version 12. */
@@ -237,16 +237,33 @@ const REWORDED_RULE_FILES: ReadonlySet<string> = new Set([
 const fingerprint = (text: string): string => createHash('sha256').update(text).digest('hex');
 export const ruleFileFingerprint = (file: RuleFile): string => fingerprint(JSON.stringify([file.name, file.appliesTo, file.text]));
 
+// Only replace unchanged shipped paragraphs. Keep local additions and line endings intact.
+function upgradeScope(text: string, name: string, shipped: string): string {
+  const previous = name === 'Issues' ? ['f0fd711986cbe66a1494da4e1e48ff20ec189dd059878e6412bf08a6d8b0e8e8']
+    : name === 'Features' ? ['579d2a9d928c31d50cd137d017f2349c0c4f7cd485ef40f8d93a4ea146ed40fd', '807bc06788f1db9a812b8e425918112c910bc662670cdeea3aaf7da4c519971d']
+    : name === 'WORKFLOW.md' ? ['575efc7ea57b58608c307c4bf259e1b3e4cf2c81613a3a75624d28a8b934dd45'] : [];
+  return text.replace(/^[348]\. [^\r\n]+/gm, line => previous.includes(fingerprint(line))
+    ? shipped.split('\n').find(next => next.startsWith(line.slice(0, 3))) ?? line : line);
+}
+
 /**
  * The global rule files of a server from version `from`, brought up to this one: a shipped file nobody edited gets the
- * current wording, and a shipped file that is new is added. Whatever an admin wrote, edited or deleted stays as it is.
+ * current wording, and a shipped file that is new is added. Version 16 matches individual scope paragraphs
+ * so custom changes elsewhere in the document survive. Edited paragraphs and deleted files stay as they are.
  * Returns the same array when there is nothing to do.
  */
 export function upgradeRuleFiles(files: RuleFile[], from: number, reworded: ReadonlySet<string> = REWORDED_RULE_FILES): RuleFile[] {
   const shipped = new Map(DEFAULT_RULE_FILES.map((file) => [file.name, file]));
   const names = new Set(files.map((file) => file.name));
   const added = DEFAULT_RULE_FILES.filter((file) => (ADDED_IN[file.name] ?? 1) > from && !names.has(file.name));
-  const current = files.map((file) => (reworded.has(ruleFileFingerprint(file)) ? (shipped.get(file.name) ?? file) : file));
+  const current = files.map(file => {
+    const source = shipped.get(file.name);
+    if (!source) return file;
+    if (reworded.has(ruleFileFingerprint(file))) return source;
+    if (from >= 16 || file.appliesTo !== source.appliesTo) return file;
+    const text = upgradeScope(file.text, file.name, source.text);
+    return text === file.text ? file : { ...file, text };
+  });
   return added.length || current.some((file, i) => file !== files[i]) ? [...current, ...added] : files;
 }
 
@@ -261,7 +278,7 @@ what CraftOps may do is decided by the rules (the policy) and by hard limits bui
 1. A maintainer adds a trusted label (by default \`agent\`) to an open issue.
 2. CraftOps triages it: how large it is, which files it is likely to touch, and what it depends on. An issue that is no work for an agent as it stands (a discussion, a wish with no concrete change in it, a problem that lies somewhere else) is set aside: it asks for nobody's attention, and a retry has an agent try anyway. An issue that an agent could do, but that the rules leave to a person to decide on first (for example a new feature outside the scope the product sets for itself), is blocked with what needs deciding: you approve it and the work starts, or you cancel it.
 3. The task waits its turn. Work that depends on unfinished work waits and says why. Tasks that touch the same files work at the same time (concurrency.shareFiles); only shared files such as lockfiles (paths.coarseLock) are changed by one task at a time.
-4. An agent plans and implements the change in an isolated workspace, on a branch that CraftOps owns (\`agent/issue-<number>-<title>\`). When the issue asks for one case of a larger feature the product lacks as a whole, the agent first asks you in the task's chat whether to build the whole feature or only what was asked, and goes on from your answer.
+4. An agent plans and implements the change in an isolated workspace, on a branch that CraftOps owns (\`agent/issue-<number>-<title>\`). The agent handles routine decisions within the approved scope, explains assumptions and leaves larger features for separate work.
 5. The repository's build and tests run before any review.
 6. A second, independent agent reviews the exact commit. Findings go back to the implementer for a limited number of revisions. The first rounds hold the change to everything that should be fixed (review.strictRounds). After them only a blocking finding sends it back, and what is left is fixed in a follow-up task of its own once the pull request is merged.
 7. When validation and review both pass on the same commit, CraftOps opens a pull request whose description says what the whole change does, marks it ready for review, and waits for CI.
@@ -323,5 +340,6 @@ const WORKFLOW_MD_BEFORE: ReadonlySet<string> = new Set([
   '2cebe8b74afde99a32c1901fe2b83bf2d6f3abdf3f60ac0d66c2c0c4d064320c', 'd0e39f02b2f6bf1aa81c45d51387a9fea410254247483612f17e806cd984c0cf',
     'b4aa0ba179eaf5810fcacd566705a7da6bb7554eee7413b4caabe76a23bc62a0',
 ]);
-/** The current WORKFLOW.md for a server that never edited the one it started with; its own text otherwise. */
-export const upgradeWorkflowMd = (text: string, before: ReadonlySet<string> = WORKFLOW_MD_BEFORE): string => (before.has(fingerprint(text)) ? DEFAULT_WORKFLOW_MD : text);
+/** Replace older defaults and update an unchanged scope paragraph in customized workflows. */
+export const upgradeWorkflowMd = (text: string, before: ReadonlySet<string> = WORKFLOW_MD_BEFORE): string =>
+  before.has(fingerprint(text)) ? DEFAULT_WORKFLOW_MD : upgradeScope(text, 'WORKFLOW.md', DEFAULT_WORKFLOW_MD);

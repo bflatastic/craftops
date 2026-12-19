@@ -75,7 +75,7 @@ export function createLivePorts(config: Config): { ports: Ports; secrets: string
     notes: [
       `GitHub     ${config.github ? 'GitHub App' : `your gh sign-in: CraftOps acts as you${author ? '' : ' (commits are by "Automation": your GitHub profile could not be read)'}, and checks GitHub on a timer (no webhooks)`}`,
       `Agents     ${cli ? 'the Claude Code and Codex logins on this computer (costs shown are estimates)' : 'API keys from the environment'}`,
-      `Builds     ${compilerCache ? `tasks share the Rust libraries they compile (${compilerCache})` : 'every task compiles its Rust libraries itself (install sccache to share them)'}`,
+      `Builds     ${compilerCache ? `Claude uses sccache (${compilerCache}). Codex runs rustc directly.` : 'Rust builds run directly without sccache.'}`,
     ],
   };
 }

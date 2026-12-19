@@ -1,5 +1,33 @@
-import { describe, expect, it } from 'vitest';
-import { classifyFailure, extractJson } from './shared';
+import { describe, expect, it, vi } from 'vitest';
+import { RunClock, type AgentRunRequest } from '@craftops/contracts';
+import { classifyFailure, extractJson, runAgent } from './shared';
+
+it('times out silent writers using active time and exempts foreground builds', async () => {
+  vi.useFakeTimers();
+  try {
+    const minute = 60_000;
+    const timeoutMs = 90 * minute;
+    const clock = new RunClock(timeoutMs);
+    const req = { cwd: '.', role: 'implement', limits: { timeoutMs } } as AgentRunRequest;
+    const result = runAgent(req, { signal: new AbortController().signal, clock, onEvent: () => {} }, '', async run => {
+      clock.enterQueue();
+      await vi.advanceTimersByTimeAsync(20 * minute);
+      clock.leaveQueue();
+      expect(run.controller.signal.aborted).toBe(false);
+      run.tool('Bash', 'cargo test');
+      await vi.advanceTimersByTimeAsync(25 * minute);
+      expect(run.controller.signal.aborted).toBe(false);
+      run.tool('Read', 'src/main.rs');
+      await vi.advanceTimersByTimeAsync(15 * minute);
+      expect(run.controller.signal.aborted).toBe(true);
+      return run.fail('cancelled', 'stopped');
+    });
+    expect(await result).toMatchObject({ status: 'timeout', failureDetail: expect.stringContaining('activity') });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 describe('extractJson', () => {
   it.each([
