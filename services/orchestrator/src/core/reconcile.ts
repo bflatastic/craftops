@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { ZERO_USAGE, canTransition, isActive, isTerminal, mergedEarlyReason, ownWork, taskRef } from '@craftops/contracts';
-import type { Repo, Task, WorkItem } from '@craftops/contracts';
+import { ZERO_USAGE, canTransition, isActive, isTerminal, mergedEarlyReason, ownWork, repoSlug, taskRef } from '@craftops/contracts';
+import type { Actor, Repo, Task, WorkItem } from '@craftops/contracts';
 import { branchNameFor, checkEligibility, isBotBranch, priorityFor } from '@craftops/policy';
 import { errorText, retryHint } from './engine';
 import type { Ctx, Engine } from './engine';
@@ -61,11 +61,17 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
     store.event({ type: 'admission.skipped', repoId: repo.id, actor: GITHUB, message: `#${item.number} was not picked up: ${reason}`, data: { kind: item.kind, number: item.number, reason } });
   }
 
-  /** `previous` is the finished task of a reopened item: it stays as history and the new task's id is derived from it. */
-  function admit(repo: Repo, item: WorkItem, previous?: Task): void {
+  /**
+   * `previous` is the finished task of a reopened item: it stays as history and the new task's id is derived from it.
+   * `asked`: the person who named the item. The new task, or why the rules refuse the item.
+   */
+  function admit(repo: Repo, item: WorkItem, previous?: Task, asked?: Actor): Task | string {
     const policy = ctx.policy(repo.id);
     const verdict = eligibility(repo, item);
-    if (!verdict.eligible) return refuse(repo, item, verdict.reason);
+    if (!verdict.eligible) {
+      refuse(repo, item, verdict.reason);
+      return verdict.reason;
+    }
     refused.delete(`${repo.id}:${item.kind}:${item.number}`);
     const kind = item.pr ? 'pr_review' : 'issue';
     const round = previous ? `-r${store.tasksOfItem(repo.id, kind, item.number) + 1}` : '';
@@ -79,7 +85,9 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
       revision: 0, attempts: 0, usage: ZERO_USAGE, policyVersion: ctx.policyVersion(), createdAt: new Date((lastAdmitted = Math.max(ctx.now(), lastAdmitted + 1))).toISOString(), openedAt: item.createdAt, finishedAt: null,
     });
     const what = `${item.pr ? 'pull request' : 'issue'} #${item.number}`;
-    store.event({ type: 'task.admitted', repoId: repo.id, taskId: task.id, actor: GITHUB, message: previous ? `Picked up ${what} again: it is open again. ${verdict.reason}` : `Picked up ${what}: ${verdict.reason}`, data: { number: item.number, kind, ...(previous && { previousTaskId: previous.id }) } });
+    const message = asked ? `Picked up ${what}${previous ? ' again' : ''}, as ${asked.id} asked: ${verdict.reason}` : previous ? `Picked up ${what} again: it is open again. ${verdict.reason}` : `Picked up ${what}: ${verdict.reason}`;
+    store.event({ type: 'task.admitted', repoId: repo.id, taskId: task.id, actor: asked ?? GITHUB, message, data: { number: item.number, kind, ...(previous && { previousTaskId: previous.id }) } });
+    return task;
   }
 
   const leave = (task: Task, to: 'closed' | 'superseded' | 'blocked' | 'completed', reason: string) => {
@@ -462,6 +470,30 @@ export function createReconciler(ctx: Ctx, engine: Pick<Engine, 'cancelRuns' | '
   }
 
   return {
+    /**
+     * An issue or pull request a person named by its number, with no open task: read from GitHub and taken in by the
+     * same rules, also when its last task was cancelled or finished. `admitted` is false when an open task turned up meanwhile.
+     */
+    async takeIn(repo: Repo, number: number, asked: Actor): Promise<{ task: Task; admitted: boolean } | { error: string }> {
+      let item: WorkItem | null;
+      try {
+        bot ??= await github.botLogin();
+        item = await github.getWorkItem(repo, number);
+      } catch (error) {
+        return { error: `GitHub could not be reached: ${errorText(error)}` };
+      }
+      if (!item) return { error: `${repoSlug(repo)} has no issue or pull request #${number}.` };
+      const what = `${item.pr ? 'Pull request' : 'Issue'} #${number}`;
+      if (item.state !== 'open') return { error: `${what} is ${item.merged ? 'merged' : 'closed'} on GitHub. Reopen it there first.` };
+      const found = item;
+      return store.write(() => {
+        const kind = found.pr ? 'pr_review' : 'issue';
+        const previous = store.tasksIn(repo.id).find((t) => t.kind === kind && t.number === number);
+        if (previous && !isTerminal(previous.state)) return { task: previous, admitted: false };
+        const task = admit(repo, found, previous, asked);
+        return typeof task === 'string' ? { error: `${what} is not taken on by the rules of ${repoSlug(repo)}: ${task}` } : { task, admitted: true };
+      });
+    },
     /** a webhook arrived for this repository: reconcile it on the next tick instead of waiting for the interval */
     markDirty: (repoId: string) => void dirty.add(repoId),
     /** Enabled repositories only: a disabled one is never listed. */

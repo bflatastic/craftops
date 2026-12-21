@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_POLICY, NewTask } from '@craftops/contracts';
-import { USER, harness } from './testing';
+import { REPO, USER, harness } from './testing';
 
 /** A new task as the HTTP layer hands it over: parsed, defaults filled in. */
 const asked = (input: NewTask) => NewTask.parse(input);
@@ -65,6 +65,63 @@ describe('tasks a person writes themselves', () => {
     expect(await h.core.createTask(asked({ repoId: repo.id, type: 'issue', issue: 1 }), USER, 'Laptop')).toMatchObject({ ok: false, error: expect.stringMatching(/^Issue #1 is already waiting ci\./) });
   });
 
+  it('takes a cancelled issue in again by its number, as started, so triage does not wait for an approval a second time', async () => {
+    const h = harness();
+    const repo = await h.enable();
+    h.claude.script.triage = { output: { eligible: true, ineligibleReason: null, askReporter: null, needsApproval: 'Three UI changes beyond the defaults.', classification: 'feature', complexity: 'small', scope: ['src/'], duplicateOf: null, dependsOn: [], summary: 'Sidebars.' } };
+    const number = h.issue('Collapse each sidebar on its own');
+    await h.settle();
+    const first = h.task(number);
+    expect(first.state).toBe('blocked');
+    expect(h.core.taskAction(first.id, { action: 'cancel' }, USER).ok).toBe(true);
+    await h.settle();
+    // a cancelled task stays cancelled while its issue is open: only a person brings it back
+    expect(h.task(number).state).toBe('cancelled');
+
+    const sent = await h.core.createTask(asked({ repoId: repo.id, type: 'issue', issue: number, text: 'Keep the bottom toolbar.' }), USER, 'Phone');
+    const again = h.task(number);
+    expect(sent).toEqual({ taskId: again.id, ok: true, error: null });
+    expect(again).toMatchObject({ id: `${first.id}-r2`, startedAt: expect.any(String) });
+    expect(h.core.events({ limit: 50 }).find((e) => e.type === 'task.admitted' && e.taskId === again.id)?.message).toMatch(/^Picked up issue #\d+ again, as tester asked: /);
+    await h.settle();
+    expect(h.task(number).state).toBe('waiting_ci');
+    expect(h.claude.calls.find((c) => c.role === 'implement')!.prompt).toContain('[new] Keep the bottom toolbar.');
+    // asking again while it is at work makes nothing new
+    expect(await h.core.createTask(asked({ repoId: repo.id, type: 'issue', issue: number }), USER, 'Phone')).toMatchObject({ ok: false, error: expect.stringMatching(/^Issue #\d+ is already waiting ci\./) });
+    await h.core.stop();
+  });
+
+  it('takes a cancelled pull request in again for review by its number', async () => {
+    const h = harness();
+    const repo = await h.enable();
+    const { number } = h.pr('Speed up export');
+    await h.settle();
+    const first = h.task(number, 'pr_review');
+    expect(h.core.taskAction(first.id, { action: 'cancel' }, USER).ok).toBe(true);
+    await h.settle();
+
+    expect(await h.core.createTask(asked({ repoId: repo.id, type: 'issue', issue: number }), USER, 'Laptop')).toEqual({ taskId: `${first.id}-r2`, ok: true, error: null });
+    const reviews = () => [...h.claude.calls, ...h.codex.calls].filter((c) => c.role === 'review').length;
+    const before = reviews();
+    await h.settle();
+    expect(reviews()).toBe(before + 1);
+    expect(h.task(number, 'pr_review').state).toBe('ready_for_merge');
+    await h.core.stop();
+  });
+
+  it('refuses an item that is closed on GitHub, or that the rules do not take on, and says why', async () => {
+    const h = harness();
+    const repo = await h.enable();
+    const closed = h.issue('Already done');
+    h.github.close(REPO, closed);
+    const unlabelled = h.github.addIssue(REPO, { title: 'No trusted label', labels: [], author: 'maintainer' }).number;
+    await h.settle();
+    expect(await h.core.createTask(asked({ repoId: repo.id, type: 'issue', issue: closed }), USER, 'Laptop')).toMatchObject({ ok: false, error: `Issue #${closed} is closed on GitHub. Reopen it there first.` });
+    expect(await h.core.createTask(asked({ repoId: repo.id, type: 'issue', issue: unlabelled }), USER, 'Laptop')).toMatchObject({ ok: false, error: expect.stringMatching(new RegExp(`^Issue #${unlabelled} is not taken on by the rules of acme/app: .+`)) });
+    expect(h.tasks().filter((t) => t.number === unlabelled)).toEqual([]);
+    await h.core.stop();
+  });
+
   it('refuses what it cannot start, and makes nothing', async () => {
     const h = harness();
     // known, and not enabled yet
@@ -73,7 +130,7 @@ describe('tasks a person writes themselves', () => {
     expect(await h.core.createTask(asked(feature), USER, 'Laptop')).toEqual({ taskId: '', ok: false, error: 'Enable this repository first.' });
     await h.enable('draft_pr', false);
     expect(await h.core.createTask(asked({ ...feature, repoId: 'nowhere' }), USER, 'Laptop')).toMatchObject({ ok: false, error: 'Repository not found' });
-    expect(await h.core.createTask(asked({ repoId: repo.id, type: 'issue', issue: 9 }), USER, 'Laptop')).toMatchObject({ ok: false, error: expect.stringMatching(/^No open task tracks issue #9 of acme\/app\./) });
+    expect(await h.core.createTask(asked({ repoId: repo.id, type: 'issue', issue: 9 }), USER, 'Laptop')).toMatchObject({ ok: false, error: 'acme/app has no issue or pull request #9.' });
     const tooMany = Array.from({ length: 11 }, (_, i) => ({ name: `${i}.txt`, mime: 'text/plain', data: '' }));
     expect(NewTask.safeParse({ ...feature, attachments: tooMany }).success).toBe(false);
     expect(NewTask.safeParse({ ...feature, title: '  ' }).success).toBe(false);
