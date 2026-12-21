@@ -421,6 +421,33 @@ export function createCore(opts: CoreOptions): Core {
   }
 
   /**
+   * The task of an issue or pull request a person names by its number, sent to work the way its state allows. One with
+   * no open task, cancelled or never picked up, is taken in from GitHub again: as started by them, so triage does not wait for their approval again.
+   */
+  async function itemTask(repo: Repo, number: number, said: boolean, actor: Actor): Promise<{ task: Task } | { error: string }> {
+    const open = store.tasksIn(repo.id).find((t) => (t.kind === 'issue' || t.kind === 'pr_review') && t.number === number && !isTerminal(t.state));
+    const taken = open ? { task: open, admitted: false } : await reconciler.takeIn(repo, number, actor);
+    if ('error' in taken) return taken;
+    return store.write(() => {
+      const task = store.mustTask(taken.task.id);
+      if (taken.admitted) {
+        store.updateTask(task.id, { startedAt: store.iso() });
+        store.event({ type: 'task.started', repoId: task.repoId, taskId: task.id, actor, message: `${taskRef(task)} was started by ${actor.id}` });
+        return { task };
+      }
+      const closed = chatClosed(task);
+      if (closed && said) return { error: closed };
+      // sent to work the way its state allows. One that rests is woken by the message; with nothing said it is retried, or approved where it waits for that
+      const error = awaitsStart(task, repo) ? act(task, { action: 'start' }, actor)
+        : task.state === 'paused' ? act(task, { action: 'resume' }, actor)
+        : said ? null
+        : canRetry(task) ? act(task, { action: awaitsApproval(task) ? 'approve' : 'retry' }, actor)
+        : `${task.kind === 'pr_review' ? 'Pull request' : 'Issue'} #${task.number} is already ${words(task.state)}. Write what you want changed, and it goes to the agent working on it.`;
+      return error ? { error } : { task };
+    });
+  }
+
+  /**
    * Work a person asks for themselves. A feature or a fix becomes a task of that kind, made from their words. An issue is
    * the open task of that issue, sent to work. What they wrote is the first message in the task's chat, except for a plan, which produces tasks awaiting manual start.
    */
@@ -438,20 +465,7 @@ export function createCore(opts: CoreOptions): Core {
     if (problem) return chatResult('', problem);
     const text = input.text.trim();
     const said = text !== '' || files.length > 0;
-    const outcome = store.write((): { task: Task } | { error: string } => {
-      if (type === 'issue') {
-        const task = store.tasksIn(repo.id).find((t) => t.kind === 'issue' && t.number === input.issue && !isTerminal(t.state));
-        if (!task) return { error: `No open task tracks issue #${input.issue} of ${repoSlug(repo)}. An open issue is listed here once the rules of the repository pick it up.` };
-        const closed = chatClosed(task);
-        if (closed && said) return { error: closed };
-        // sent to work the way its state allows. One that rests is woken by the message; with nothing said it is retried, or approved where it waits for that
-        const error = awaitsStart(task, repo) ? act(task, { action: 'start' }, actor)
-          : task.state === 'paused' ? act(task, { action: 'resume' }, actor)
-          : said ? null
-          : canRetry(task) ? act(task, { action: awaitsApproval(task) ? 'approve' : 'retry' }, actor)
-          : `Issue #${task.number} is already ${words(task.state)}. Write what you want changed, and it goes to the agent working on it.`;
-        return error ? { error } : { task };
-      }
+    const outcome = type === 'issue' ? await itemTask(repo, input.issue!, said, actor) : store.write(() => {
       const task = insertMadeHere(repo, type, { title: input.title.replace(/\s+/g, ' '), brief: text || null, author, priority: 1 });
       store.event({ type: 'task.created', repoId: repo.id, taskId: task.id, actor, message: `${author} asked for ${KIND_LABELS[task.kind].toLowerCase()} ${task.number} in ${repoSlug(repo)}: ${task.title}` });
       return { task };

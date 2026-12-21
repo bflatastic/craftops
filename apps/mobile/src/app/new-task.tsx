@@ -1,8 +1,8 @@
 import { accepted } from '@craftops/api-client';
-import { CHAT_LIMITS, NEW_TASK_HELP, NEW_TASK_LABELS, NEW_TASK_TYPES, PLAN_HELP, PLAN_INPUT, PLAN_PLACEHOLDER, isTerminal, roadmapDraft, type NewTaskType } from '@craftops/contracts';
+import { CHAT_LIMITS, ITEM_INPUT, ITEM_PLACEHOLDER, NEW_TASK_HELP, NEW_TASK_LABELS, NEW_TASK_TYPES, PLAN_HELP, PLAN_INPUT, PLAN_PLACEHOLDER, itemRefStatus, roadmapDraft, type NewTaskType } from '@craftops/contracts';
 import { space } from '@craftops/design-tokens';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 
 import { FileTray, useFiles } from '@/components/Files';
@@ -28,14 +28,15 @@ function Choice({ label, value, onPress }: { label: string; value: string; onPre
 }
 
 /**
- * Work the user asks for in their own words. A feature or a bug fix becomes a task that starts at once; an open issue
- * is sent to work. What is written here is the first message of the task's chat, which opens once the server took it.
+ * Work the user asks for in their own words. A feature or a bug fix becomes a task that starts at once; an issue or pull
+ * request named by its number or link is sent to work. What is written here is the first message of the task's chat, which opens once the server took it.
  */
 export default function NewTaskScreen() {
   // the repository the task list was filtered to
   const params = useLocalSearchParams<{ repo?: string; report?: string; type?: string }>();
   const files = useFiles();
-  const enabled = useRealtime(selectRepos).filter((r) => r.enabled);
+  const repos = useRealtime(selectRepos);
+  const enabled = repos.filter((r) => r.enabled);
   const tasks = useRealtime(selectTasks);
   const block = controlBlock(getActive().session.device.role, useRealtime(selectLive));
 
@@ -47,21 +48,17 @@ export default function NewTaskScreen() {
   const [title, setTitle] = useState(draft?.title ?? '');
   const [issue, setIssue] = useState('');
   const [text, setText] = useState(draft?.text ?? '');
-  const [picking, setPicking] = useState<'repo' | 'issue' | null>(null);
+  const [picking, setPicking] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const repo = enabled.find((r) => r.id === picked) ?? (enabled.length === 1 ? enabled[0]! : null);
+  const slugs = useMemo(() => new Map(repos.filter((r) => r.enabled).map((r) => [`${r.owner}/${r.name}`.toLowerCase(), r.id])), [repos]);
+  const picks = enabled.find((r) => r.id === picked) ?? (enabled.length === 1 ? enabled[0]! : null);
+  // a link to another enabled repository picks that repository
+  const item = type === 'issue' ? itemRefStatus(issue, picks?.id ?? '', tasks, slugs) : null;
+  const repo = item ? (enabled.find((r) => r.id === item.repoId) ?? null) : picks;
   const repoOptions = enabled.map((r) => ({ id: r.id, label: repoLabel(r) }));
-  const issueOptions =
-    type === 'issue' && repo
-      ? tasks
-          .filter((t) => t.repoId === repo.id && t.kind === 'issue' && !isTerminal(t.state))
-          .sort((a, b) => b.number - a.number)
-          .map((t) => ({ id: String(t.number), label: `#${t.number} ${t.title}` }))
-      : [];
-  const chosen = issueOptions.find((o) => o.id === issue) ?? null;
-  const missing = !enabled.length ? 'No repository is enabled yet. Enable one under Settings, Repositories.' : !repo ? 'Choose a repository.' : plan ? (goal.trim() ? null : 'Describe your goal.') : type !== 'issue' ? (title.trim() ? null : 'Give the task a title.') : chosen ? null : issueOptions.length ? 'Choose an issue.' : 'This repository has no open issue in the task list.';
+  const missing = !enabled.length ? 'No repository is enabled yet. Enable one under Settings, Repositories.' : item ? (item.problem && `${item.problem}.`) : !repo ? 'Choose a repository.' : plan ? (goal.trim() ? null : 'Describe your goal.') : title.trim() ? null : 'Give the task a title.';
 
   const create = async () => {
     if (!repo || missing || pending || block) return;
@@ -69,7 +66,7 @@ export default function NewTaskScreen() {
     setError(null);
     let taskId = '';
     const failure = await confirmed(async () => {
-      taskId = accepted(await getActive().client.api.createTask(plan ? { repoId: repo.id, type: 'plan', text: goal.trim() } : { repoId: repo.id, type, title, issue: chosen ? Number(chosen.id) : null, text: text.trim(), attachments: await files.encoded() })).taskId;
+      taskId = accepted(await getActive().client.api.createTask(plan ? { repoId: repo.id, type: 'plan', text: goal.trim() } : { repoId: repo.id, type, title, issue: item?.number ?? null, text: text.trim(), attachments: await files.encoded() })).taskId;
     }, `${NEW_TASK_LABELS[type]} accepted by the server.`);
     if (failure) {
       setPending(false);
@@ -89,15 +86,17 @@ export default function NewTaskScreen() {
         </T>
       </View>
       <View>
-        <Choice label="Repository" value={repo ? repoLabel(repo) : NOT_PICKED} onPress={() => setPicking('repo')} />
-        {type === 'issue' ? <Choice label="Issue" value={chosen?.label ?? NOT_PICKED} onPress={() => setPicking('issue')} /> : null}
+        <Choice label="Repository" value={repo ? repoLabel(repo) : NOT_PICKED} onPress={() => setPicking(true)} />
       </View>
       <View style={styles.fields}>
         {plan ? (
           <Input label={PLAN_INPUT} helper={PLAN_HELP} placeholder={PLAN_PLACEHOLDER} value={goal}
             onChangeText={setGoal} maxLength={CHAT_LIMITS.textChars} editable={!pending} multiline textAlignVertical="top" style={styles.text} />
         ) : <>
-          {type === 'issue' ? null : <Input label="Title" placeholder={type === 'fix' ? 'What is wrong' : 'What to build'} value={title} onChangeText={setTitle} maxLength={200} editable={!pending} returnKeyType="next" />}
+          {type === 'issue' ? (
+            <Input label={ITEM_INPUT} placeholder={ITEM_PLACEHOLDER} helper={item?.note ?? undefined} value={issue} onChangeText={setIssue} maxLength={300} editable={!pending}
+              autoCapitalize="none" autoCorrect={false} returnKeyType="next" />
+          ) : <Input label="Title" placeholder={type === 'fix' ? 'What is wrong' : 'What to build'} value={title} onChangeText={setTitle} maxLength={200} editable={!pending} returnKeyType="next" />}
           <Input
             label={type === 'issue' ? 'Instructions (optional)' : 'Instructions'}
             helper="The first message of the task's chat."
@@ -126,8 +125,7 @@ export default function NewTaskScreen() {
         ) : null}
         <Button variant="primary" label={plan ? 'Generate tasks' : type === 'issue' ? 'Start work' : 'Create task'} pending={pending} disabled={block !== null || missing !== null} onPress={() => void create()} />
       </View>
-      {picking === 'repo' ? <PickerSheet title="Repository" options={repoOptions} value={repo?.id ?? ''} onChange={setPicked} onClose={() => setPicking(null)} /> : null}
-      {picking === 'issue' ? <PickerSheet title="Issue" options={issueOptions} value={chosen?.id ?? ''} onChange={setIssue} onClose={() => setPicking(null)} /> : null}
+      {picking ? <PickerSheet title="Repository" options={repoOptions} value={repo?.id ?? ''} onChange={setPicked} onClose={() => setPicking(false)} /> : null}
     </ScrollView>
   );
 }

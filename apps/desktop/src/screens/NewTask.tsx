@@ -1,5 +1,5 @@
 import { accepted } from '@craftops/api-client';
-import { CHAT_LIMITS, isTerminal, NEW_TASK_HELP, NEW_TASK_LABELS, NEW_TASK_TYPES, PLAN_HELP, PLAN_INPUT, PLAN_PLACEHOLDER, type NewTaskType } from '@craftops/contracts';
+import { CHAT_LIMITS, ITEM_INPUT, ITEM_PLACEHOLDER, itemRefStatus, NEW_TASK_HELP, NEW_TASK_LABELS, NEW_TASK_TYPES, PLAN_HELP, PLAN_INPUT, PLAN_PLACEHOLDER, type NewTaskType } from '@craftops/contracts';
 import { Paperclip, Plus, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useSession } from '../app/session';
@@ -9,7 +9,7 @@ import { FileTray, useFiles } from './TaskChat';
 
 /**
  * Work the user asks for in their own words, in the pane a task's detail opens in. A feature or a bug fix becomes a task
- * that starts at once; an open issue is sent to work. What is written here is the first message of the task's chat.
+ * that starts at once; an issue or pull request named by its number or link is sent to work. What is written here is the first message of the task's chat.
  */
 export function NewTask({ repoId, draft, planning, onClose, onCreated }: { repoId: string; planning?: boolean; draft?: { title: string; text: string } | null; onClose: () => void; onCreated: (taskId: string) => void }) {
   const { api } = useSession().client;
@@ -31,16 +31,15 @@ export function NewTask({ repoId, draft, planning, onClose, onCreated }: { repoI
   const [issue, setIssue] = useState('');
   const [text, setText] = useState(draft?.text ?? '');
 
-  const issueOptions = useMemo<SelectOption[]>(
-    () => (type === 'issue' ? tasks.filter((t) => t.repoId === repo && t.kind === 'issue' && !isTerminal(t.state)).sort((a, b) => b.number - a.number).map((t) => ({ value: String(t.number), label: `#${t.number} ${t.title}` })) : []),
-    [type, tasks, repo],
-  );
-  const number = issueOptions.some((o) => o.value === issue) ? Number(issue) : null;
-  const missing = !repoOptions.length ? 'Enable a repository first' : !repo ? 'Pick a repository' : plan ? (goal.trim() ? null : 'Describe your goal') : type === 'issue' ? (number === null ? 'Pick an issue' : null) : title.trim() ? null : 'Give the task a title';
+  const slugs = useMemo(() => new Map(repos.filter((r) => r.enabled).map((r) => [`${r.owner}/${r.name}`.toLowerCase(), r.id])), [repos]);
+  // a link to another enabled repository picks that repository
+  const item = type === 'issue' ? itemRefStatus(issue, repo, tasks, slugs) : null;
+  const target = item?.repoId ?? repo;
+  const missing = !repoOptions.length ? 'Enable a repository first' : item ? item.problem : !repo ? 'Pick a repository' : plan ? (goal.trim() ? null : 'Describe your goal') : title.trim() ? null : 'Give the task a title';
 
   const create = async () => {
     if (missing || action.pending || gate) return;
-    const made = await action.run('create', async () => accepted(await api.createTask(plan ? { repoId: repo, type: 'plan', text: goal.trim() } : { repoId: repo, type, title, issue: number, text: text.trim(), attachments: await files.encoded() })));
+    const made = await action.run('create', async () => accepted(await api.createTask(plan ? { repoId: repo, type: 'plan', text: goal.trim() } : { repoId: target, type, title, issue: item?.number ?? null, text: text.trim(), attachments: await files.encoded() })));
     if (made) onCreated(made.taskId);
   };
 
@@ -73,7 +72,7 @@ export function NewTask({ repoId, draft, planning, onClose, onCreated }: { repoI
           <p className="text-sm text-muted">{NEW_TASK_HELP[type]}</p>
         </div>
         {repoOptions.length ? (
-          <Select searchable label="Repository" value={repo} onChange={setPicked} options={repoOptions} />
+          <Select searchable label="Repository" value={target} onChange={setPicked} options={repoOptions} />
         ) : (
           <p className="text-muted">No repository is enabled yet. Enable one in Repositories, then come back.</p>
         )}
@@ -81,11 +80,8 @@ export function NewTask({ repoId, draft, planning, onClose, onCreated }: { repoI
           <TextArea label={PLAN_INPUT} description={PLAN_HELP} placeholder={PLAN_PLACEHOLDER} autoFocus
             value={goal} onChange={setGoal} maxLength={CHAT_LIMITS.textChars} rows={9} className="min-h-36 flex-1" />
         ) : type === 'issue' ? (
-          issueOptions.length ? (
-            <Select searchable label="Issue" value={number === null ? '' : issue} onChange={setIssue} options={issueOptions} />
-          ) : (
-            <p className="text-muted">{repo ? 'This repository has no open issue in the task list.' : 'Pick a repository to see its open issues.'}</p>
-          )
+          <TextField label={ITEM_INPUT} value={issue} onChange={setIssue} maxLength={300} autoFocus placeholder={ITEM_PLACEHOLDER}
+            description={item?.note ?? undefined} error={issue.trim() && item?.problem ? item.problem : undefined} />
         ) : (
           <TextField label="Title" value={title} onChange={setTitle} maxLength={200} autoFocus placeholder={type === 'fix' ? 'What is wrong' : 'What to build'} />
         )}

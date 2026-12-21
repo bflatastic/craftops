@@ -169,14 +169,40 @@ export type SendMessageBody = z.infer<typeof SendMessage>;
  */
 export const NEW_TASK_TYPES = ['feature', 'plan', 'fix', 'issue'] as const;
 export type NewTaskType = (typeof NEW_TASK_TYPES)[number];
-export const NEW_TASK_LABELS: Record<NewTaskType, string> = { feature: 'Feature', plan: 'Plan tasks', fix: 'Bug fix', issue: 'GitHub issue' };
+export const NEW_TASK_LABELS: Record<NewTaskType, string> = { feature: 'Feature', plan: 'Plan tasks', fix: 'Bug fix', issue: 'Issue or PR' };
 /** Which rules the work follows, and what comes of it: shown where the type is picked. */
 export const NEW_TASK_HELP: Record<NewTaskType, string> = {
   plan: 'Describe a goal. An agent checks the repository and creates separate tasks with acceptance criteria and tests. You choose which to start.',
   feature: 'Builds what you describe by the rules for features, on its own branch, and opens a pull request.',
   fix: 'Finds the cause of what you describe and fixes it by the rules for issues and bug fixes, on its own branch, and opens a pull request.',
-  issue: 'Sends an open issue of the repository to work by the rules for issues: it is triaged, then implemented. What you write is added as your instructions.',
+  issue: 'Sends an issue or pull request of the repository to work, also one that was cancelled or never picked up. An issue is triaged, then implemented; a pull request is reviewed. What you write is added as your instructions.',
 };
+export const ITEM_INPUT = 'Issue or pull request';
+export const ITEM_PLACEHOLDER = '3553, #3553 or a GitHub link';
+
+/** What a person types to name an issue or pull request: its number, `#` and its number, or its link. The number, and the "owner/name" a link names. */
+export function parseItemRef(text: string): { number: number; slug: string | null } | null {
+  const match = /^\s*(?:#?(\d+)|(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?:[/?#]\S*)?)\s*$/i.exec(text);
+  const number = Number(match?.[1] ?? match?.[3]);
+  return match && Number.isSafeInteger(number) && number > 0 ? { number, slug: match[2] ?? null } : null;
+}
+
+/**
+ * Where an issue or pull request a person named stands, for the form they name it in. `tasks` is the client's task list;
+ * `slugs` maps each enabled repository's "owner/name" (lower case) to its id. `repoId` is the repository it belongs to; `problem` stops the form.
+ */
+export function itemRefStatus(text: string, repoId: string, tasks: readonly Pick<Task, 'repoId' | 'kind' | 'number' | 'title' | 'state'>[], slugs: ReadonlyMap<string, string>): { number: number | null; repoId: string; note: string | null; problem: string | null } {
+  if (!text.trim()) return { number: null, repoId, note: null, problem: 'Name an issue or pull request' };
+  const ref = parseItemRef(text);
+  if (!ref) return { number: null, repoId, note: null, problem: 'Type a number, or paste a link to an issue or pull request' };
+  const linked = ref.slug === null ? repoId : slugs.get(ref.slug.toLowerCase());
+  if (linked === undefined) return { number: null, repoId, note: null, problem: `${ref.slug} is not an enabled repository` };
+  if (!linked) return { number: ref.number, repoId, note: null, problem: 'Pick a repository' };
+  const task = tasks.filter((t) => t.repoId === linked && (t.kind === 'issue' || t.kind === 'pr_review') && t.number === ref.number).at(-1);
+  const note = !task ? 'Not in the task list yet: it is read from GitHub.'
+    : `#${task.number} ${task.title}, ${task.state.replaceAll('_', ' ')}${isTerminal(task.state) ? ': it is picked up again' : ''}`;
+  return { number: ref.number, repoId: linked, note, problem: null };
+}
 export const PLAN_PLACEHOLDER = 'Add bulk export. Let me select several items, choose a format, see progress and retry failed exports. Keep single export working.';
 export const PLAN_INPUT = 'What do you want to work on?';
 export const PLAN_HELP = 'Include constraints, examples and anything to leave unchanged.';
