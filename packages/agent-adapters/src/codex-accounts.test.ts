@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -8,7 +8,7 @@ import type { AgentEvent, AgentRunRequest, PlanLimit } from '@craftops/contracts
 import { combineAccounts } from './accounts';
 import type { AccountsCli, SignIn } from './accounts';
 import { createClaudeAccounts } from './claude-accounts';
-import { createCodexAdapter } from './codex';
+import { codexSandboxDefaults, createCodexAdapter } from './codex';
 import { codexLimits, createCodexAccounts } from './codex-accounts';
 
 const roots: string[] = [];
@@ -45,6 +45,39 @@ function setup(logins: Record<string, string> = { '': 'own@example.com' }, regis
 }
 
 describe('codex accounts', () => {
+  it('supplies a Windows sandbox only for a managed login without its own configuration', () => {
+    const { root } = setup();
+    expect(codexSandboxDefaults(undefined, 'win32')).toEqual({});
+    expect(codexSandboxDefaults(root, 'linux')).toEqual({});
+    expect(codexSandboxDefaults(root, 'win32')).toEqual({ windows: { sandbox: 'unelevated' } });
+    writeFileSync(join(root, 'config.toml'), '[windows]\nsandbox = "elevated"\n');
+    expect(codexSandboxDefaults(root, 'win32')).toEqual({});
+  });
+
+  it('selects the same lower-usage account for scheduling and execution before a refusal', async () => {
+    const { accounts, root, limits, clock } = setup({ '': 'own@example.com', 'account-a': 'second@example.com' }, ['account-a']);
+    limits[''] = [{ label: '5-hour limit', percent: 0, resetsAt: null }, { label: 'This week', percent: 91, resetsAt: null }];
+    limits['account-a'] = [{ label: 'This week', percent: 0, resetsAt: null }];
+    await accounts.refresh();
+    expect(accounts.list().map((a) => a.active)).toEqual([false, true]);
+    expect(accounts.pick()).toMatchObject({ id: 'codex:account-a', dir: join(root, 'account-a') });
+    expect(accounts.pick(new Set(['codex:account-a']))?.id).toBe(OWN);
+    accounts.out('codex:account-a', 60_000);
+    expect(accounts.pick()?.id).toBe(OWN);
+    clock.now += 60_001;
+    expect(accounts.pick()?.id).toBe('codex:account-a');
+  });
+
+  it('ignores expired windows, ranks unknown usage last and breaks ties in registration order', async () => {
+    const { accounts, limits, clock } = setup({ '': 'own@example.com', 'account-a': 'second@example.com' }, ['account-a']);
+    limits[''] = [{ label: 'This week', percent: 91, resetsAt: new Date(clock.now).toISOString() }];
+    await accounts.refresh();
+    expect(accounts.pick()?.id).toBe('codex:account-a');
+    limits[''].push({ label: '5-hour limit', percent: 40, resetsAt: null });
+    await accounts.refresh();
+    expect(accounts.pick()?.id).toBe(OWN);
+  });
+
   it('names a plan’s limits by their window, shortest first', () => {
     expect(codexLimits({ primary: { usedPercent: 52, windowDurationMins: 10_080, resetsAt: 1_797_655_038 }, secondary: { usedPercent: 7, windowDurationMins: 300, resetsAt: null } })).toEqual([
       { label: '5-hour limit', percent: 7, resetsAt: null },
@@ -138,6 +171,7 @@ describe('codex adapter with several accounts', () => {
     const dirs: Record<string, string | undefined> = { own: undefined, second: 'D:/codex/second' };
     const out: [string, number | null][] = [];
     const homes: (string | undefined)[] = [];
+    const attempts: string[] = [];
     const events: AgentEvent[] = [];
     const adapter = createCodexAdapter({
       auth: 'cli',
@@ -160,10 +194,20 @@ describe('codex adapter with several accounts', () => {
             })(),
           }),
         };
-        return { startThread: () => thread, resumeThread: () => thread };
+        return {
+          startThread(options) {
+            attempts.push(`new ${options?.sandboxMode} ${options?.workingDirectory}`);
+            return thread;
+          },
+          resumeThread(id) {
+            attempts.push(`resume ${id}`);
+            return thread;
+          },
+        };
       },
     });
-    const result = await adapter.run(request, { signal: new AbortController().signal, onEvent: (e) => void events.push(e) });
+    const result = await adapter.run({ ...request, role: 'implement', readOnly: false, resumeSession: 'previous' }, { signal: new AbortController().signal, onEvent: (e) => void events.push(e) });
+    expect(attempts).toEqual(['resume previous', `new workspace-write ${request.cwd}`]);
     expect(result.status).toBe('succeeded');
     expect(homes[1]).toBe('D:/codex/second');
     expect(homes[0]).not.toBe('D:/codex/second');

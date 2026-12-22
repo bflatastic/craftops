@@ -2,7 +2,7 @@ import { mkdirSync, readdirSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AccountProvider, AccountsPort, AgentAccount, AgentAdapter, AgentRunRequest, AgentRunResult, PlanLimit } from '@craftops/contracts';
-import { ACCOUNT_PROVIDERS, OWN_ACCOUNT, ownAccountId } from '@craftops/contracts';
+import { ACCOUNT_PROVIDERS, OWN_ACCOUNT, accountUsage, ownAccountId } from '@craftops/contracts';
 
 /* Several subscriptions of one provider on one computer: each registered account is a configuration folder of the provider's CLI, signed in by the CLI itself. */
 
@@ -48,7 +48,7 @@ export interface AccountsOptions {
 
 export interface Accounts extends AccountsPort {
   readonly provider: AccountProvider;
-  /** The account the next run uses: the first one that is signed in and not out. With all of them out, the one that is back first; null only when `except` leaves none. */
+  /** The next eligible account, preferring more available quota on Codex. */
   pick(except?: ReadonlySet<string>): { id: string; dir: string | undefined; name: string } | null;
   /** The provider refused this account: no run is given to it for that long. */
   out(id: string, retryAfterMs: number | null): void;
@@ -73,14 +73,26 @@ export function createAccounts({ provider, site, cli: providerCli, stopsAll }: A
   /** an account's id says whose it is: its folder's name, behind what its provider puts before every id */
   const idOf = (name: string) => `${ownId.slice(0, -OWN_ACCOUNT.length)}${name}`;
   const entry = (id: string, dir: string | undefined, state: Entry['state']): Entry => ({ id, provider, dir, email: null, plan: null, state, signInUrl: null, signInCode: null, detail: null, limits: [], outUntil: 0, signIn: null });
-  // a registered account counts once its first check found it signed in. Folder names sort by when they were made: the order accounts take over in.
+  // a registered account counts once its first check found it signed in. Folder names sort by when they were made: the tie-break order.
   const registered = readdirSync(root, { withFileTypes: true }).filter((item) => item.isDirectory()).map((item) => item.name).sort();
   const entries = new Map<string, Entry>([[ownId, entry(ownId, undefined, 'ready')], ...registered.map((name) => [idOf(name), entry(idOf(name), join(root, name), 'signed_out')] as const)]);
   const own = entries.get(ownId)!;
 
   const pick = (except?: ReadonlySet<string>): Entry | null => {
     const ready = [...entries.values()].filter((e) => e.state === 'ready' && !except?.has(e.id));
-    const free = ready.find((e) => e.outUntil <= now());
+    const at = now();
+    let free: Entry | undefined;
+    let lowest = Infinity;
+    for (const e of ready) {
+      if (e.outUntil > at) continue;
+      // Codex windows cover every model. Unknown usage comes last and ties keep registration order.
+      const used = provider === 'codex' ? accountUsage(e, at) ?? Infinity : 0;
+      if (!free || used < lowest) {
+        free = e;
+        lowest = used;
+        if (used === 0) break;
+      }
+    }
     if (free || except?.size) return free ?? null;
     // every account is out: the one that is back first, so a run that tries anyway waits no longer than it must
     return ready.sort((a, b) => a.outUntil - b.outUntil)[0] ?? own;
@@ -262,6 +274,8 @@ export async function runOnAccounts(
     // a sign-in that fails with nobody to take over is reported as it is, not as an account that is resting
     if (next || result.failureClass !== 'auth') accounts.out(account.id, result.retryAfterMs);
     if (!next) return result;
+    // A Codex thread belongs to its CODEX_HOME. Keep the worktree and prompt, but start a fresh thread on handoff.
+    if (accounts.provider === 'codex' && request.resumeSession) request = { ...request, resumeSession: null };
     ctx.onEvent({ type: 'log', line: `${ACCOUNT_PROVIDERS[accounts.provider].label} refused ${account.name} (${why}); continuing on ${next.name}.` });
   }
 }

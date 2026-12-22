@@ -1,6 +1,6 @@
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { tracingChannel } from 'node:diagnostics_channel';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { CodexOptions, ThreadEvent, ThreadOptions, TurnOptions, Usage as CodexUsage } from '@openai/codex-sdk';
@@ -81,6 +81,12 @@ export function parseCodexPrices(raw: string | undefined): Record<string, ModelP
 
 const codexHome = () => process.env.CODEX_HOME || join(homedir(), '.codex');
 
+/** A separate CLI login does not inherit the desktop's Windows sandbox setup. */
+export function codexSandboxDefaults(dir: string | undefined, platform = process.platform): NonNullable<CodexOptions['config']> {
+  if (platform !== 'win32' || !dir || existsSync(join(dir, 'config.toml'))) return {};
+  return { windows: { sandbox: 'unelevated' } };
+}
+
 // The SDK writes the prompt without a stdin error listener or a spawn hook. An early CLI exit can
 // therefore crash the server with write EOF/EPIPE. Match only our own CLI by its per-turn signal,
 // even when a cancelled turn is still preparing its schema file and hasn't spawned the CLI yet.
@@ -129,7 +135,11 @@ export function createCodexAdapter(opts: CodexAdapterOptions = {}): AgentAdapter
         ...(key && { apiKey: key }),
         env: codexEnv(dir, buildEnv(req.builds, 'direct')),
         // the trusted instructions go in as developer instructions; AGENTS.md from the untrusted checkout is not loaded
-        config: { developer_instructions: req.cwd === null ? req.system : `${req.system}\n\n${webPrompt(req.web)}`, project_doc_max_bytes: 0 },
+        config: {
+          ...codexSandboxDefaults(dir),
+          developer_instructions: req.cwd === null ? req.system : `${req.system}\n\n${webPrompt(req.web)}`,
+          project_doc_max_bytes: 0,
+        },
       };
       const threadOptions: ThreadOptions = {
         model: modelOf(req),
