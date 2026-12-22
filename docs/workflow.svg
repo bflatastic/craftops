@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="275" viewBox="0 0 720 220" role="img" aria-labelledby="title desc">
+  <title id="title">CraftOps workflow</title>
+  <desc id="desc">Follow the top row from Discover to Implement, then the bottom row from Validate back to Merge. If review finds problems, revise and validate again.</desc>
+  <style>
+    text { font: 600 21px system-ui, sans-serif; text-anchor: middle; fill: #24292f }
+    rect { fill: #f6f8fa; stroke: #d0d7de }
+    path { fill: none; stroke: #656d76; stroke-width: 2; marker-end: url(#tip) }
+    polygon { fill: #656d76 }
+    .merge rect { fill: #dafbe1; stroke: #82cf96 }
+    .merge text { fill: #116329 }
+    .revision { font-size: 18px; font-weight: 500; fill: #59636e }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #e6edf3 }
+      rect { fill: #161b22; stroke: #3d444d }
+      path { stroke: #9198a1 }
+      polygon, .revision { fill: #b1bac4 }
+      .merge rect { fill: #10291c; stroke: #286440 }
+      .merge text { fill: #7ee2a1 }
+    }
+  </style>
+  <defs>
+    <marker id="tip" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
+      <polygon points="0,0 6,3 0,6"/>
+    </marker>
+    <rect id="step" width="146" height="54" rx="9"/>
+    <path id="next" d="M0 0h24"/>
+  </defs>
+
+  <g transform="translate(8 8)">
+    <use href="#step"/><text x="73" y="34">Discover</text>
+    <use href="#next" x="154" y="27"/>
+    <use href="#step" x="186"/><text x="259" y="34">Triage</text>
+    <use href="#next" x="340" y="27"/>
+    <use href="#step" x="372"/><text x="445" y="34">Schedule</text>
+    <use href="#next" x="526" y="27"/>
+    <use href="#step" x="558"/><text x="631" y="34">Implement</text>
+    <path d="M631 61v26"/>
+  </g>
+
+  <g transform="translate(8 102)">
+    <use href="#step" x="558"/><text x="631" y="34">Validate</text>
+    <use href="#next" transform="translate(550 27) rotate(180)"/>
+    <use href="#step" x="372"/><text x="445" y="34">Review</text>
+    <use href="#next" transform="translate(364 27) rotate(180)"/>
+    <use href="#step" x="186"/><text x="259" y="34">Publish</text>
+    <use href="#next" transform="translate(178 27) rotate(180)"/>
+    <g class="merge">
+      <rect width="146" height="54" rx="9"/><text x="73" y="34">Merge</text>
+    </g>
+    <path d="M445 54v33q0 10 10 10h166q10 0 10-10V62"/>
+    <text class="revision" x="538" y="88">Revise</text>
+  </g>
+</svg>
