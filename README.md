@@ -50,11 +50,9 @@ Open http://localhost:1420 and choose **Try the demo → Connect to the demo**.
 
 ## How it works
 
-```
-discovered → triaged → queued → planning → implementing → validating → reviewing → draft PR → waiting for CI → ready for merge review → completed
-                                                              ▲              │
-                                                              └── revising ◀─┘  (at most 2 loops by default)
-```
+![Discover → Triage → Schedule → Implement → Validate → Review → Publish → Merge. Revisions return to validation.](docs/workflow.svg)
+
+If a check fails or a reviewer requests changes, CraftOps revises the code and runs the checks again. After the configured revision limit, the task waits for you.
 
 | Step | What happens |
 |---|---|

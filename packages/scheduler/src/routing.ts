@@ -1,4 +1,5 @@
-import type { AgentAccount, AgentRole, ModelPerformance, Policy, RoleModel, SchedulerInput, Task } from '@craftops/contracts';
+import { accountUsage } from '@craftops/contracts';
+import type { AgentRole, ModelPerformance, Policy, RoleModel, SchedulerInput, Task } from '@craftops/contracts';
 
 type Role = Exclude<AgentRole, 'validate'>;
 type Context = Pick<SchedulerInput, 'accounts' | 'now' | 'performance' | 'providerBackoffUntil'>;
@@ -12,20 +13,6 @@ export function assignment(policy: Policy, task: Task, role: Role): RoleModel {
     return models.allowComplexEscalation && large ? models.implementComplex : models.implement;
   }
   return role === 'review' && large && review.escalateComplexReview ? models.reviewComplex : models[role];
-}
-
-/** Only the account that will receive the next request counts. In particular,
- * a separate Claude family allowance must not throttle unrelated models. */
-function usage(account: AgentAccount | undefined, model: string, now: number): number | null {
-  if (!account) return null;
-  let used: number | null = null;
-  for (const limit of account.limits) {
-    if (limit.resetsAt && Date.parse(limit.resetsAt) <= now) continue;
-    const family = account.provider === 'claude' && limit.label.match(/\b(opus|sonnet|haiku|fable)\b/i)?.[1];
-    if (family && !model.toLowerCase().includes(family.toLowerCase())) continue;
-    used = Math.max(used ?? 0, limit.percent);
-  }
-  return used;
 }
 
 // Stable assignment across retries, independent of application restarts and queue order.
@@ -57,7 +44,7 @@ export function routeModel(input: Context, policy: Policy, task: Task, role: Rol
   const limited = (provider: string) => (providerBackoffUntil[provider] ?? 0) > now;
   const active = (m: RoleModel) => accounts?.find(a => a.provider === m.provider && a.active && a.state === 'ready');
   const adaptive = models.adaptive && !!accounts?.length && own.provider !== 'mock';
-  const pressure = (m: RoleModel) => usage(active(m), m.model, now);
+  const pressure = (m: RoleModel) => accountUsage(active(m), now, m.model);
   const reserve = 100 - models.reviewReservePercent;
   const blocked = (m: RoleModel): string | undefined => {
     if (limited(m.provider)) return `${m.provider} is rate limited`;

@@ -92,6 +92,19 @@ export const AgentAccount = z.object({
   active: z.boolean(),
 });
 export type AgentAccount = z.infer<typeof AgentAccount>;
+
+/** Highest usage across current windows applicable to the model, or null without readings. */
+export function accountUsage(account: Pick<AgentAccount, 'provider' | 'limits'> | undefined, now: number, model = ''): number | null {
+  if (!account) return null;
+  let used: number | null = null;
+  for (const limit of account.limits) {
+    if (limit.resetsAt && Date.parse(limit.resetsAt) <= now) continue;
+    const family = account.provider === 'claude' && limit.label.match(/\b(opus|sonnet|haiku|fable)\b/i)?.[1];
+    if (family && !model.toLowerCase().includes(family.toLowerCase())) continue;
+    used = Math.max(used ?? 0, limit.percent);
+  }
+  return used;
+}
 export const AccountSignIn = z.object({
   /** the account to sign in again; without it a new one is registered */
   id: z.string().max(80).optional(),

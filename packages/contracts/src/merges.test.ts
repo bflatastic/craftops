@@ -1,10 +1,35 @@
 import { describe, expect, it } from 'vitest';
-import { dailyMergeGoal } from './merges';
+import { dailyMergeGoal, dailyMerges } from './merges';
 import { mergedEarlyReason } from './task';
 
 const at = '2026-12-15T01:15:35Z';
 const now = Date.parse(at);
 const row = { kind: 'pr_review', state: 'completed', stateReason: null, repoId: 'one', number: 3, prNumber: null, finishedAt: at } as const;
+
+describe('daily merges', () => {
+  const midday = new Date(2026, 2, 10, 12).getTime();
+  const on = (day: number) => ({ ...row, finishedAt: new Date(2026, 2, day).toISOString() });
+
+  it('includes the first local midnight, fills empty days and counts a PR once per repo', () => {
+    const { days, peak, summary } = dailyMerges([
+      on(3), on(4), { ...on(4), kind: 'feature', prNumber: 3 },
+      { ...on(4), repoId: 'two', state: 'closed', stateReason: mergedEarlyReason(3) },
+      { ...on(10), number: 4 }, { ...on(10), number: 5, state: 'closed' },
+      { ...row, finishedAt: null }, { ...row, finishedAt: 'bad' }, on(11),
+    ], 7, midday);
+    expect(days.map(d => d.count)).toEqual([2, 0, 0, 0, 0, 0, 1]);
+    expect(peak).toBe(2);
+    expect(summary).toBe('3 total · 0.4 per day');
+  });
+
+  it('shows 30 calendar days across a month boundary and handles an empty archive', () => {
+    const month = dailyMerges([on(10 - 29), { ...on(10 - 30), number: 4 }], 30, midday);
+    expect(month.days).toHaveLength(30);
+    expect(month.days[0]).toMatchObject({ date: 'Feb 9', count: 1 });
+    expect(month.days.at(-1)?.date).toBe('Mar 10');
+    expect(dailyMerges([], 30, midday)).toMatchObject({ peak: 0, summary: '0 total · 0.0 per day' });
+  });
+});
 
 describe('rolling merge goal', () => {
   it('counts unique PRs across repositories and includes early merges across midnight', () => {
