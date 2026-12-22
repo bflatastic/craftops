@@ -1,9 +1,9 @@
 import { ApiRequestError } from '@craftops/api-client';
-import { dailyMergeGoal, type Task } from '@craftops/contracts';
+import { dailyMergeGoal, dailyMerges, MERGE_RANGES, type MergeRange, type Task } from '@craftops/contracts';
 import { space } from '@craftops/design-tokens';
 import { Stack, useFocusEffect } from 'expo-router';
 import { memo, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 import type { SearchBarCommands } from 'react-native-screens';
 
 import { FilteredList } from '@/components/FilteredList';
@@ -33,6 +33,39 @@ const MergeGoal = memo(function MergeGoal({ archive }: { archive: Task[] }) {
         <Bar percent={100 * goal.count / goal.target} tone={goal.remaining ? 'accent' : 'success'} />
       </View>
     </View>
+  );
+});
+
+const MergeChart = memo(function MergeChart({ rows }: { rows: Task[] }) {
+  const c = useColors();
+  const now = useMinute();
+  const [range, setRange] = useState<MergeRange>(7);
+  const [selected, select] = useState<number>();
+  const { days, peak, summary, ticks } = useMemo(() => dailyMerges(rows, range), [rows, range, now]);
+  const active = days.find(day => day.start === selected) ?? days[days.length - 1]!;
+  return (
+    <>
+      <SectionHeader title="Daily merges" detail={summary} />
+      <Chips label="Merge history range" options={MERGE_RANGES} value={range} onChange={setRange} />
+      <View style={styles.chart}>
+        <View style={[styles.columns, { borderBottomColor: c.border }]}>
+          {days.map(day => (
+            <Pressable key={day.start} accessibilityRole="button" accessibilityLabel={`${day.date}, ${day.count} merged`}
+              accessibilityState={{ selected: active === day }} onPress={() => select(day.start)}
+              style={[styles.column, active === day && { backgroundColor: c.accentSubtle }]}>
+              {range === 7 && <T variant="caption" weight="medium">{day.count}</T>}
+              <View style={[styles.bar, { backgroundColor: c.accent, height: day.count ? Math.max(2, 76 * day.count / peak) : 0 }]} />
+            </Pressable>
+          ))}
+        </View>
+        <View style={styles.axis}>
+          {range === 7
+            ? days.map(day => <T key={day.start} variant="caption" color="textMuted" style={styles.tick}>{day.weekday}</T>)
+            : ticks.map(date => <T key={date} variant="caption" color="textMuted">{date}</T>)}
+        </View>
+        <T variant="secondary" color="accentText" weight="medium">{active.date} · {active.count} merged</T>
+      </View>
+    </>
   );
 });
 
@@ -117,6 +150,7 @@ export default function MergedScreen() {
                 {!error && status === 'live' && <MergeGoal archive={history} />}
                 <SectionHeader title="All-time merges" detail={filtered ? `${visible.length} shown` : undefined} />
                 <Chips label="Merges by repository" options={options} value={selected} onChange={setRepoId} />
+                <MergeChart rows={visible} />
               </>
             ) : null}
           </View>
@@ -139,6 +173,12 @@ export default function MergedScreen() {
 const styles = StyleSheet.create({
   content: { paddingBottom: space[8] },
   header: { borderBottomWidth: StyleSheet.hairlineWidth },
+  chart: { marginHorizontal: space[6], paddingVertical: space[3], gap: space[2] },
+  columns: { flexDirection: 'row', minHeight: 104, borderBottomWidth: StyleSheet.hairlineWidth },
+  column: { flex: 1, alignItems: 'center', justifyContent: 'flex-end', gap: space[1] },
+  bar: { width: '70%', maxWidth: 44, borderTopLeftRadius: 3, borderTopRightRadius: 3 },
+  axis: { flexDirection: 'row', justifyContent: 'space-between' },
+  tick: { flex: 1, textAlign: 'center' },
   goal: { paddingHorizontal: space[6], paddingTop: space[6], gap: space[2] },
   progress: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: space[3], alignItems: 'center' },
 });

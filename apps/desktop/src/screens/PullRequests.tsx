@@ -1,4 +1,4 @@
-import { dailyMergeGoal, mergedCountsByRepo, mergedEarly, openedAtOf, type Task } from '@craftops/contracts';
+import { dailyMergeGoal, dailyMerges, MERGE_RANGES, mergedCountsByRepo, mergedEarly, openedAtOf, type MergeRange, type Task } from '@craftops/contracts';
 import { CircleCheck, CircleDashed, CircleHelp, ExternalLink as ExternalIcon, GitMerge, MessageSquareWarning, Minus, PanelRight, TriangleAlert } from 'lucide-react';
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { navigate, prTaskPath, useHashSearch } from '../app/router';
@@ -153,9 +153,39 @@ const byNeed = (a: Task, b: Task) =>
 const prText = (t: Task) => fullText(t, `#${t.prNumber ?? t.number}`);
 const EMPTY_FILTERS = { q: '', repo: '', source: '', early: '' };
 
+function MergeChart({ rows, now }: { rows: Task[]; now: number }) {
+  const [range, setRange] = useState<MergeRange>(7);
+  const { days, peak, summary, ticks } = useMemo(() => dailyMerges(rows, range), [rows, range, now]);
+  return (
+    <figure className="m-0 flex flex-col gap-1 text-sm text-muted tabular-nums">
+      <figcaption className="flex flex-wrap items-center gap-x-3">
+        <strong className="font-medium text-fg">Daily merges</strong>
+        <span>{summary}</span>
+        <div role="group" aria-label="Merge history range" className="ml-auto flex gap-1">
+          {MERGE_RANGES.map(({ id, label }) => (
+            <Button key={id} variant="ghost" aria-pressed={range === id} onClick={() => setRange(id)}
+              className={cn(range === id && 'bg-accent-subtle text-accent-text!')}>{label}</Button>
+          ))}
+        </div>
+      </figcaption>
+      <div className="flex border-b border-line-strong" role="img" aria-label={days.map(d => `${d.date}: ${d.count}`).join(', ')}>
+        {days.map(day => (
+          <div key={day.start} title={`${day.date} · ${day.count} merged`} className="flex h-20 min-w-0 flex-1 flex-col items-center justify-end gap-0.5 hover:bg-active">
+            <span className={cn('text-xs', range === 30 && '@max-3xl:sr-only')}>{day.count}</span>
+            <div className="w-2/3 max-w-12 rounded-t-sm bg-accent" style={{ height: day.count ? Math.max(2, 56 * day.count / peak) : 0 }} />
+          </div>
+        ))}
+      </div>
+      {range === 7
+        ? <div className="flex">{days.map(day => <span key={day.start} className="flex-1 text-center">{day.weekday}</span>)}</div>
+        : <div className="flex justify-between">{ticks.map(date => <span key={date}>{date}</span>)}</div>}
+    </figure>
+  );
+}
+
 /** Counts use the current search and source across repos, so switching repo is always one click. */
-function MergeStats({ archive, matches, selected, repo, early, onRepo, onEarly }: {
-  archive: Task[] | null; matches: Task[]; selected: Task[]; repo: string; early: boolean; onRepo: (id: string) => void; onEarly: () => void;
+function MergeStats({ archive, matches, selected, visible, repo, early, onRepo, onEarly }: {
+  archive: Task[] | null; matches: Task[]; selected: Task[]; visible: Task[]; repo: string; early: boolean; onRepo: (id: string) => void; onEarly: () => void;
 }) {
   const names = useRepoNames();
   const repos = useRepos();
@@ -182,7 +212,7 @@ function MergeStats({ archive, matches, selected, repo, early, onRepo, onEarly }
     return { today, week, beforeReady };
   }, [now, selected]);
   return (
-    <section aria-label="Merge statistics" className="flex shrink-0 flex-col gap-1.5 border-b border-line px-4 py-2.5">
+    <section aria-label="Merge statistics" className="flex max-h-[45vh] shrink-0 flex-col gap-1.5 overflow-y-auto border-b border-line px-4 py-2.5 [&>*]:shrink-0">
       {goal && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted tabular-nums" title="Based on when CraftOps recorded each PR merge">
           <span>{goal.label}</span>
@@ -219,6 +249,7 @@ function MergeStats({ archive, matches, selected, repo, early, onRepo, onEarly }
           );
         })}
       </div>
+      {archive && <MergeChart rows={visible} now={now} />}
     </section>
   );
 }
@@ -326,7 +357,7 @@ function PullRequestList() {
             {segment === 'merged' ? (
               <DataState query={history}>
                 {(archive) => <>
-                  <MergeStats archive={history.error ? null : archive} matches={matches} selected={selectedRepo} repo={repo} early={early}
+                  <MergeStats archive={history.error ? null : archive} matches={matches} selected={selectedRepo} visible={merged} repo={repo} early={early}
                     onRepo={(repo) => update({ repo, early: '' })} onEarly={() => update({ early: early ? '' : '1' })} />
                   {grid}
                 </>}
